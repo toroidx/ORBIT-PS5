@@ -2,7 +2,8 @@
 
 This document tracks **exactly** what builds, what has been tested on desktop, what is stubbed, what upstream PS5LM verified on ≤13.60, and what still requires testing on your **PS5 Digital Edition (Firmware 14.42)**.
 
-> **Phase 1.1 Reliability Hardening Complete (Desktop Verified).** All `orbit-ps5` host builds, **11/11** automated test groups, and `ps5_entry_stub.cpp` host link checks passed with zero `-Wall -Wextra -Wpedantic` warnings. `make -C orbit-ps5 SQLITE=1 test` could **not** run because `/usr/include/sqlite3.h` (`libsqlite3-dev`) is unavailable in this container (only runtime `libsqlite3.so.0` is present). No PS5 FW 14.42 hardware tests have been run.
+> **Phase 2.0 PS5LM Integration Audit Complete (Docs Only — Zero App Source Changes).** Completed direct source audit of `source/ps5lm/PS5LM-main/` (14 architecture areas, 75 patches, dependencies/licenses, FW 14.42 risk matrix, Approach 1 vs 2 comparison, 8-step minimal native POC). See `docs/PHASE_2_ARCHITECTURE.md`, `docs/PHASE_2_DEPENDENCIES.md`, `docs/PHASE_2_FW_COMPATIBILITY.md`, and `docs/PHASE_2_BUILD_PLAN.md`.  
+> **Desktop Baseline (Phase 1.1 Code, Untouched):** `orbit-ps5` host builds, **11/11** automated test groups, and `ps5_entry_stub.cpp` host link checks pass with zero `-Wall -Wextra -Wpedantic` warnings. `make -C orbit-ps5 SQLITE=1 test` could **not** run because `/usr/include/sqlite3.h` (`libsqlite3-dev`) is unavailable in this container (only runtime `libsqlite3.so.0` is present). No PS5 cross-build or FW 14.42 hardware tests have been run.
 
 ---
 
@@ -34,7 +35,7 @@ This document tracks **exactly** what builds, what has been tested on desktop, w
 | **`orbit-ps5/CMakeLists.txt`** | **Not executed** (no `cmake`) | N/A | Not run | N/A | N/A | Updated with `config_store.cpp` & `Threads::Threads`; `Makefile` used for host build. |
 | **Root React/Vite Prototype (`src/`, `server.ts`)** | `vite build` + `tsc --noEmit` passed* | Manual/dev only | N/A (not for PS5) | N/A | N/A | Reference UI & future seed for `orbit-client` (untouched in Phase 1 & 1.1). |
 | **PS5LM `v0.13.0` (`source/ps5lm/PS5LM-main/`)** | **Not built** (missing submodules/deps) | **Not run** | **Not run** | **Verified by upstream** (`docs/CONSOLE.md`, `docs/AUDIT.md`, FW 13.60) | **Unverified** | Upstream tested `Qwen3.5 9B` (55 tok/s), `0.8B` (207 tok/s), `Ornith-1.5-9B`, `Qwen3.8-27B`, `ftpsrv`, `LoadExec`. |
-| **Unified `orbit-inference` (ORBIT + PS5LM `llama.cpp`)** | Phase 1 HTTP bridge done | Phase 1 & 1.1 passed | Not started | Not started | **Unverified** | Native PS5 RADV integration planned in Phase 3. |
+| **Unified `orbit-inference` (ORBIT + PS5LM `llama.cpp`)** | Phase 1 HTTP bridge done | Phase 1 & 1.1 passed | Not started (Phase 2.0 design complete) | Not started | **Unverified** | Phase 2.0 selected Approach 1 (in-process `llama-server` on `127.0.0.1:8081` + loopback `OpenAiHttpProvider`); native POC scheduled in Phase 2.1 (`docs/PHASE_2_BUILD_PLAN.md`). |
 | **Unified `orbit-server` (Authenticated LAN API)** | Not started | Not started | Not started | Not started | **Unverified** | Planned Phase 5. |
 | **Unified `orbit-vision` (`stb_image` + `mmproj`)** | Not started | Not started | Not started | PS5LM `mmproj` verified on Gemma/MiniCPM-V/d1 | **Unverified** | Planned Phase 6. |
 | **DualSense Audio Out (speaker) / Audio In (mic)** | Not started | Not started | Not started | **Absent in PS5LM** (TV/standard `AudioOut` cues only) | **Unverified** | Planned Phase 7 hardware probe. |

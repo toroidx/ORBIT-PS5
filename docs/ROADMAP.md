@@ -3,7 +3,7 @@
 Each phase produces a **buildable, testable milestone**. Do not advance past a blocking hardware verification gate without recording real console measurements.
 
 > **Target Console:** PS5 Digital Edition · Firmware **14.42** (`UNVERIFIED / REQUIRES HARDWARE TEST`)  
-> **Current Position:** **Phase 1.1 Complete** — HTTP EOF completion checks, persistent JSON `GameNotesManager`, automatic model identification, and **11/11** host regression test groups passing with zero warnings. PS5LM native PS5 merge has **not** started yet.
+> **Current Position:** **Phase 2.0 PS5LM Integration Audit Complete (Docs Only)** — zero application source changes since Phase 1.1 (**11/11** host regression tests passing, 0 warnings). Unified architecture selected **Approach 1** (in-process `llama-server` on `127.0.0.1:8081` + loopback `OpenAiHttpProvider`). Next coding milestone: **Phase 2.1 minimal native POC** (`docs/PHASE_2_BUILD_PLAN.md`) on a dedicated Linux PS5 build host.
 
 ---
 
@@ -77,9 +77,18 @@ Each phase produces a **buildable, testable milestone**. Do not advance past a b
 
 ---
 
+## Phase 2.0 — PS5LM Integration Audit & Native Runtime Preparation *(COMPLETE — Docs Only)*
+
+**Deliverables:** `docs/PHASE_2_ARCHITECTURE.md`, `docs/PHASE_2_DEPENDENCIES.md`, `docs/PHASE_2_FW_COMPATIBILITY.md`, `docs/PHASE_2_BUILD_PLAN.md`.
+- Completed direct source audit across all 14 PS5LM architectural areas, all 75 patches (`52` root, `10` fleet, `4` ftpsrv, `4` mesa, `5` sdk), missing submodules/deps/licenses, and FW 14.42 compatibility categories.
+- Selected **Approach 1** (in-process `llama-server` thread + loopback `127.0.0.1:8081` `OpenAiHttpProvider`) and defined the 8-step smallest native POC (`Qwen3.5-0.8B` → `2B` → `4B` → `9B` ladder).
+- Zero PS5/Vulkan/firmware or app source edits were made.
+
+---
+
 ## Phase 3 — PS5 Inference & Runtime Integration (`orbit-inference` + Platform Base)
 
-**Goal:** Run PS5LM's GPU inference engine and `orbit-core` together on **FW 14.42** hardware (headless/minimal log screen first).
+**Goal:** Run PS5LM's GPU inference engine and `orbit-core` together on **FW 14.42** hardware (Phase 2.1 smallest native POC first, headless/minimal log screen).
 
 - **Components / Files:**
   - Reused from PS5LM: `ps5/app/compat_app.c`, `ps5/app/model_plan.hpp/.cpp`, `ps5/app/heap_info.hpp/.cpp`, `ps5/app/storage.hpp/.cpp`, `ps5/app/ftp_writer.hpp/.cpp`, `ps5/app/toolchain.cmake`, `patches/` (`llama.cpp`, `mesa`, `sdk`, `ftpsrv`)
