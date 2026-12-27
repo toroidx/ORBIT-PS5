@@ -1,0 +1,48 @@
+cmake_minimum_required(VERSION 3.16)
+project(orbit_ps5 VERSION 0.1.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+option(ORBIT_ENABLE_SQLITE "Enable SQLite3 persistent memory backend" OFF)
+option(ORBIT_BUILD_TESTS "Build portable unit test suite" ON)
+option(ORBIT_BUILD_CLI "Build interactive host CLI harness" ON)
+option(ORBIT_BUILD_PS5_STUB "Compile PS5 entry stub (no invented SDK headers)" OFF)
+
+set(ORBIT_CORE_SOURCES
+    src/core/json_min.cpp
+    src/core/personality.cpp
+    src/core/memory_store.cpp
+    src/core/game_notes.cpp
+    src/core/conversation_manager.cpp
+    src/providers/posix_http_transport.cpp
+    src/providers/openai_http_provider.cpp
+)
+
+add_library(orbit_core STATIC ${ORBIT_CORE_SOURCES})
+target_include_directories(orbit_core PUBLIC src)
+target_compile_options(orbit_core PRIVATE -Wall -Wextra -Wpedantic)
+
+if(ORBIT_ENABLE_SQLITE)
+    find_package(SQLite3 REQUIRED)
+    target_compile_definitions(orbit_core PUBLIC ORBIT_HAVE_SQLITE3)
+    target_link_libraries(orbit_core PUBLIC SQLite::SQLite3)
+endif()
+
+if(ORBIT_BUILD_CLI)
+    add_executable(orbit_cli src/app/main_cli.cpp)
+    target_link_libraries(orbit_cli PRIVATE orbit_core)
+endif()
+
+if(ORBIT_BUILD_TESTS)
+    enable_testing()
+    add_executable(orbit_tests tests/orbit_core_tests.cpp)
+    target_link_libraries(orbit_tests PRIVATE orbit_core)
+    add_test(NAME orbit_core_tests COMMAND orbit_tests)
+endif()
+
+if(ORBIT_BUILD_PS5_STUB)
+    add_executable(orbit_ps5_stub src/platform/ps5/ps5_entry_stub.cpp)
+    target_link_libraries(orbit_ps5_stub PRIVATE orbit_core)
+endif()
