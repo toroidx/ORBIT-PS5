@@ -63,6 +63,7 @@
 #include "stats.hpp"
 #include "suggested.hpp"
 #include "usb_input.hpp"
+#include "orbit_app.hpp"
 #include "version.hpp"
 
 #include "heap_info.hpp"
@@ -240,6 +241,8 @@ std::string open_data(const std::string & title) {
     return std::string("closed (") + strerror(err) + "), the HEN did not open it";
 }
 
+orbit::ps5::OrbitApp * g_orbit_app = nullptr;
+
 // A quit request from the PC (scripts/ps5lm-app.sh close): the app ends
 // itself the way the system expects; killing a title that is rendering has
 // been followed by lost consoles (ps5-homebrew-ui's AGENTS.md).
@@ -249,6 +252,10 @@ void quit_if_asked() {
     }
     unlink(g_files.quit.c_str());
     ps5lm::log_line("quit requested\n");
+    if (g_orbit_app != nullptr) {
+        g_orbit_app->shutdown();
+        g_orbit_app = nullptr;
+    }
     std::fflush(nullptr);
     log_sink_flush(1000);
     sceSystemServiceLoadExec("exit", nullptr);
@@ -1186,6 +1193,19 @@ int main(int, char **) {
     set_activity_sink(&stats);  // llama-server's request hooks (patches/0007) report here
     Models models;
     models.settings = load_settings(g_files.settings.c_str());
+
+    orbit::ps5::OrbitApp orbit_app;
+    {
+        orbit::ps5::Ps5HostCallbacks orbit_cb;
+        orbit_cb.log = [](const std::string & msg) { ps5lm::log_line("%s\n", msg.c_str()); };
+        orbit_cb.notify = [](const std::string & msg) { notify(msg.c_str()); };
+        std::string orbit_err;
+        if (!orbit_app.init(data_root(), static_cast<std::uint16_t>(kPort), std::move(orbit_cb), orbit_err)) {
+            ps5lm::log_line("ORBIT core init failed: %s\n", orbit_err.c_str());
+        } else {
+            g_orbit_app = &orbit_app;
+        }
+    }
     if (models.settings.disk_cache == "off") {
         clear_prompt_cache_dir();
     }
@@ -1394,6 +1414,12 @@ int main(int, char **) {
             }
         }
         const bool serving = live.state == ServerState::ready || live.state == ServerState::generating;
+        if (serving != was_serving) {
+            const char *       env_key_raw = std::getenv("LLAMA_API_KEY");
+            const std::string  env_key     = env_key_raw ? env_key_raw : "";
+            const std::string  active_key  = own_api_key(models.settings, g_server_args, env_key);
+            orbit_app.sync_runtime_endpoint(static_cast<std::uint16_t>(kPort), live.model_label, active_key, serving);
+        }
         if (serving && !was_serving) {
             notify(live.decision.empty() ? "ORBIT: ready, serving local inference on this network" : "ORBIT: ready for decisions at /v1/systemone");
             log_memory("when ready");  // the weights, the cache and the compute buffers are all allocated by now
@@ -1472,6 +1498,23 @@ int main(int, char **) {
         // nobody sees could load or unload a model. The PC's request files
         // below still work.
         if (ui_ok) {
+            orbit::ps5::PadInputSnapshot snap;
+            snap.connected = in.connected;
+            snap.nav_up    = (in.pressed & hui::action_bit(hui::Action::up)) != 0;
+            snap.nav_down  = (in.pressed & hui::action_bit(hui::Action::down)) != 0;
+            snap.nav_left  = (in.pressed & hui::action_bit(hui::Action::left)) != 0;
+            snap.nav_right = (in.pressed & hui::action_bit(hui::Action::right)) != 0;
+            snap.confirm   = (in.pressed & hui::action_bit(hui::Action::confirm)) != 0;
+            snap.cancel    = (in.pressed & hui::action_bit(hui::Action::back)) != 0;
+            snap.north     = (in.pressed & hui::action_bit(hui::Action::north)) != 0;
+            snap.west      = (in.pressed & hui::action_bit(hui::Action::west)) != 0;
+            snap.page_prev = (in.pressed & hui::action_bit(hui::Action::page_prev)) != 0;
+            snap.page_next = (in.pressed & hui::action_bit(hui::Action::page_next)) != 0;
+            snap.jump_prev = (in.pressed & hui::action_bit(hui::Action::jump_prev)) != 0;
+            snap.jump_next = (in.pressed & hui::action_bit(hui::Action::jump_next)) != 0;
+            orbit_app.platform().input().push_snapshot(snap);
+            (void) orbit_app.process_input();
+
             const InputActivity activity{ pad_in.connected, pad_active, usb.keyboard_connected || usb.mouse_connected,
                                           usb.keyboard_activity || usb.mouse_activity };
             dash.update(in, dt, feedback, usb.text, usb.pointer, activity);
@@ -1535,6 +1578,8 @@ int main(int, char **) {
         if (restart_at != 0 && n >= restart_at) {
             std::fflush(nullptr);
             models.stop();
+            orbit_app.shutdown();
+            g_orbit_app = nullptr;
             log_sink_flush(1000);
             sceSystemServiceLoadExec("/app0/eboot.bin", nullptr);
         }
@@ -1705,6 +1750,21 @@ int main(int, char **) {
                 std::thread(probe_memory, !models.running.empty()).detach();
             } else if (std::string q = take_request_file(data_path("search")); !q.empty()) {
                 market.search(q == "-" ? std::string() : q);  // a query typed on the PC
+            } else if (std::string prompt = take_request_file(data_path("orbit-ask")); !prompt.empty() && prompt != "-") {
+                std::string reject;
+                if (!orbit_app.submit_ask_async(prompt, &reject)) {
+                    ps5lm::log_line("orbit-ask rejected: %s\n", reject.c_str());
+                }
+            } else if (std::string mem = take_request_file(data_path("orbit-remember")); !mem.empty() && mem != "-") {
+                std::string mem_err;
+                if (!orbit_app.remember(mem, "general", false, mem_err)) {
+                    ps5lm::log_line("orbit-remember failed: %s\n", mem_err.c_str());
+                }
+            } else if (!take_request_file(data_path("orbit-status")).empty()) {
+                std::string st_err;
+                orbit_app.write_status_file(st_err);
+                ps5lm::log_line("orbit-status: %s%s\n", orbit_app.status_summary().c_str(),
+                                st_err.empty() ? "" : (" write_err=" + st_err).c_str());
             }
         }
         if (req.kind == Dashboard::Request::unload || req.kind == Dashboard::Request::load) {

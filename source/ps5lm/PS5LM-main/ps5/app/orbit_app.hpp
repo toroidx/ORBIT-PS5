@@ -1,0 +1,145 @@
+// ORBIT application-level owner for the unified PS5 native homebrew binary.
+//
+// Integrates ORBIT's portable C++17 core (RuntimeConfig, FileMemoryStore,
+// GameNotesManager, ConversationManager, PosixHttpTransport, OpenAiHttpProvider,
+// OfflineFallbackProvider) with the forked PS5LM llama-server-impl runtime over
+// internal loopback HTTP (127.0.0.1:<port>/v1) without duplicating the inference
+// engine or persisting runtime API keys to disk.
+//
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+
+#include <atomic>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <string>
+
+#include "core/config_store.hpp"
+#include "core/conversation_manager.hpp"
+#include "core/game_notes.hpp"
+#include "core/memory_store.hpp"
+#include "orbit_ps5_adapter.hpp"
+#include "platform/platform_interfaces.hpp"
+#include "providers/offline_fallback_provider.hpp"
+#include "providers/openai_http_provider.hpp"
+#include "providers/posix_http_transport.hpp"
+
+namespace orbit::ps5 {
+
+// Single application shell owning ORBIT state, config, memory, game notes,
+// conversation lifecycle, input dispatch, and clean shutdown.
+class OrbitApp {
+ public:
+  OrbitApp();
+  ~OrbitApp();
+
+  OrbitApp(const OrbitApp&) = delete;
+  OrbitApp& operator=(const OrbitApp&) = delete;
+
+  // Initializes storage paths, config, JSON memory store, game notes, conversation
+  // history, loopback inference provider, and PS5 platform adapters.
+  bool init(const std::string& data_root,
+            std::uint16_t server_port,
+            Ps5HostCallbacks callbacks,
+            std::string& error_out);
+
+  // Updates the active loopback llama-server endpoint and in-memory API key.
+  // The API key is never written to orbit_config.json.
+  void sync_runtime_endpoint(std::uint16_t port,
+                             const std::string& loaded_model_hint,
+                             const std::string& runtime_api_key,
+                             bool server_serving);
+
+  // Drains one queued controller/USB action from the PS5 input adapter.
+  orbit::platform::InputAction process_input();
+
+  // Sends a turn synchronously (useful for unit tests and CLI/diagnostic callers).
+  orbit::SendTurnResult ask_sync(const std::string& user_text,
+                                 std::function<void(const std::string&)> on_delta = nullptr);
+
+  // Dispatches a turn on a dedicated worker thread so the 60 Hz UI loop never blocks.
+  // Returns false (with optional reason) if uninitialized, shutting down, or busy.
+  bool submit_ask_async(const std::string& user_text, std::string* rejected_reason = nullptr);
+
+  // Persists a local memory entry via ConversationManager + FileMemoryStore.
+  bool remember(const std::string& text,
+                const std::string& category,
+                bool pinned,
+                std::string& error_out);
+
+  // Switches active game profile by ID or exact title (case-sensitive).
+  bool set_active_game(const std::string& id_or_title, std::string& error_out);
+
+  // Updates ORBIT personality tone preset and persists orbit_config.json.
+  bool set_tone(const std::string& tone_name, std::string& error_out);
+
+  // Builds a UI snapshot describing current ORBIT state and recent messages.
+  orbit::platform::UiFrameModel build_frame_model() const;
+
+  // Plain-text single-line status summary for app.log and diagnostics.
+  std::string status_summary() const;
+
+  // Writes a human-readable snapshot to <data_root>/orbit_runtime_status.txt.
+  bool write_status_file(std::string& error_out) const;
+
+  // Joins any in-flight worker thread and persists config/game notes safely before LoadExec.
+  void shutdown();
+
+  bool is_initialized() const { return initialized_.load(); }
+  bool is_busy() const { return busy_.load(); }
+  bool is_server_serving() const { return server_serving_.load(); }
+
+  Ps5PlatformBridge& platform() { return platform_; }
+  const Ps5PlatformBridge& platform() const { return platform_; }
+
+ private:
+  void join_worker_if_needed();
+  void set_status_banner_locked(const std::string& banner);
+  void refresh_snapshot_locked();
+  void emit_core_state(orbit::CoreState state);
+  bool save_config_without_secret_locked(std::string& error_out) const;
+  std::string write_status_report_locked() const;
+
+  mutable std::mutex mutex_;   // Protects snapshot/status/config fields; never held during HTTP I/O.
+  std::mutex turn_mutex_;      // Serializes access to conversation_ and game_notes_ across turns and mutations.
+  std::atomic<bool> initialized_{false};
+  std::atomic<bool> busy_{false};
+  std::atomic<bool> shutting_down_{false};
+  std::atomic<bool> server_serving_{false};
+  std::atomic<bool> worker_active_{false};
+
+  // Opaque worker handle so we can request a larger stack on __PROSPERO__.
+  struct WorkerState;
+  std::unique_ptr<WorkerState> worker_;
+
+  Ps5PlatformBridge platform_;
+  orbit::RuntimeConfig config_;
+  std::uint16_t server_port_ = 8081;
+  std::string runtime_api_key_;      // Strictly in memory; never persisted to JSON.
+  std::string loaded_model_hint_;
+  std::string discovered_model_;
+  std::string status_banner_ = "Initializing ORBIT core";
+  orbit::EndpointStatus last_endpoint_status_;
+  std::string last_assistant_reply_;
+  std::string last_error_;
+
+  // Cached snapshot fields updated after mutations so build_frame_model()/status_summary()
+  // never read conversation_ or game_notes_ while an HTTP turn is executing.
+  orbit::CoreState cached_core_state_ = orbit::CoreState::Idle;
+  std::string cached_active_game_title_;
+  std::size_t cached_memories_count_ = 0;
+  std::size_t cached_messages_count_ = 0;
+  std::size_t cached_games_count_ = 0;
+  std::vector<orbit::ChatMessage> cached_visible_messages_;
+
+  std::unique_ptr<orbit::FileMemoryStore> memory_store_;
+  std::unique_ptr<orbit::GameNotesManager> game_notes_;
+  std::unique_ptr<orbit::ConversationManager> conversation_;
+  std::unique_ptr<orbit::PosixHttpTransport> transport_;
+  std::unique_ptr<orbit::OpenAiHttpProvider> llm_provider_;
+  std::unique_ptr<orbit::OfflineFallbackProvider> offline_provider_;
+};
+
+}  // namespace orbit::ps5

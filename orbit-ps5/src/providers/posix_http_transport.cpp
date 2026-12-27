@@ -57,7 +57,11 @@ int connect_with_timeout(const std::string& host,
   struct addrinfo* res = nullptr;
   const int gai = getaddrinfo(host.c_str(), port_str.c_str(), &hints, &res);
   if (gai != 0) {
+#if defined(__PROSPERO__)
+    error_out = "Host lookup failed (gai=" + std::to_string(gai) + ")";
+#else
     error_out = std::string("Host lookup failed: ") + gai_strerror(gai);
+#endif
     return -1;
   }
 

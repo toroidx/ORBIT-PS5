@@ -1,0 +1,648 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "orbit_app.hpp"
+
+#include <cstdio>
+#include <fstream>
+#include <sstream>
+#include <utility>
+#include <vector>
+
+#if defined(__PROSPERO__)
+#include <pthread.h>
+#else
+#include <thread>
+#endif
+
+namespace orbit::ps5 {
+
+namespace {
+
+bool atomic_write_text(const std::string& path, const std::string& contents, std::string& error_out) {
+  const std::string tmp = path + ".tmp";
+  {
+    std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+    if (!out) {
+      error_out = "Unable to open temp file for writing: " + tmp;
+      return false;
+    }
+    out.write(contents.data(), static_cast<std::streamsize>(contents.size()));
+    out.flush();
+    if (!out) {
+      error_out = "Failed while writing temp file: " + tmp;
+      std::remove(tmp.c_str());
+      return false;
+    }
+  }
+  if (std::rename(tmp.c_str(), path.c_str()) != 0) {
+    error_out = "Failed to rename temp file into place: " + path;
+    std::remove(tmp.c_str());
+    return false;
+  }
+  return true;
+}
+
+bool file_exists(const std::string& path) {
+  std::ifstream in(path, std::ios::binary);
+  return static_cast<bool>(in);
+}
+
+std::string truncate_for_log(const std::string& text, std::size_t max_len) {
+  std::string out;
+  out.reserve(text.size() < max_len ? text.size() : max_len);
+  for (char c : text) {
+    if (out.size() >= max_len) {
+      out += "...";
+      break;
+    }
+    out.push_back((c == '\n' || c == '\r') ? ' ' : c);
+  }
+  return out;
+}
+
+}  // namespace
+
+struct OrbitApp::WorkerState {
+#if defined(__PROSPERO__)
+  pthread_t thread{};
+  bool joinable = false;
+  std::function<void()> fn;
+
+  static void* entry(void* arg) {
+    auto* self = static_cast<WorkerState*>(arg);
+    if (self && self->fn) self->fn();
+    return nullptr;
+  }
+
+  bool start(std::function<void()> task) {
+    fn = std::move(task);
+    pthread_attr_t attr;
+    if (pthread_attr_init(&attr) != 0) return false;
+    // Console default pthread stack is small; allocate 2 MiB for HTTP + JSON + conversation work.
+    pthread_attr_setstacksize(&attr, 2u << 20);
+    const int rc = pthread_create(&thread, &attr, &WorkerState::entry, this);
+    pthread_attr_destroy(&attr);
+    if (rc != 0) return false;
+    joinable = true;
+    return true;
+  }
+
+  void join() {
+    if (joinable) {
+      pthread_join(thread, nullptr);
+      joinable = false;
+    }
+    fn = nullptr;
+  }
+#else
+  std::thread thread;
+
+  bool start(std::function<void()> task) {
+    thread = std::thread(std::move(task));
+    return true;
+  }
+
+  void join() {
+    if (thread.joinable()) {
+      thread.join();
+    }
+  }
+#endif
+};
+
+OrbitApp::OrbitApp() = default;
+
+OrbitApp::~OrbitApp() {
+  shutdown();
+}
+
+bool OrbitApp::init(const std::string& data_root,
+                    std::uint16_t server_port,
+                    Ps5HostCallbacks callbacks,
+                    std::string& error_out) {
+  shutdown();
+  shutting_down_.store(false);
+
+  std::lock_guard<std::mutex> lock(mutex_);
+  platform_.configure(data_root, std::move(callbacks));
+  server_port_ = server_port;
+  runtime_api_key_.clear();
+  loaded_model_hint_.clear();
+  server_serving_.store(false);
+  last_error_.clear();
+
+  const auto& paths = platform_.paths();
+
+  // Initialize platform adapters (audio honestly reports unverified capabilities).
+  std::string adapter_note;
+  platform_.input().init(adapter_note);
+  if (!platform_.audio_output().init(adapter_note)) {
+    platform_.log("audio_out adapter: " + adapter_note);
+  }
+  if (!platform_.audio_input().init(adapter_note)) {
+    platform_.log("audio_in adapter: " + adapter_note);
+  }
+
+  // Load or initialize portable ORBIT runtime config.
+  config_ = orbit::RuntimeConfig{};
+  config_.memory_path = paths.memory_file;
+  config_.games_path = paths.game_notes_file;
+  config_.conversation_id = "ps5-main";
+  config_.provider.host = "127.0.0.1";
+  config_.provider.port = server_port_;
+  config_.provider.path_prefix = "/v1";
+  config_.provider.model.clear();  // Always auto-discover via /v1/models on loopback.
+  config_.provider.api_key.clear();
+  config_.provider.connect_timeout_ms = 2000;
+  config_.provider.read_timeout_ms = 30000;
+  config_.provider.max_retries = 1;
+  config_.provider.retry_backoff_ms = 250;
+  config_.provider.auto_fallback_offline = true;
+
+  if (file_exists(paths.config_file)) {
+    std::string cfg_err;
+    if (!orbit::load_runtime_config(paths.config_file, config_, cfg_err)) {
+      platform_.log("config load warning (" + paths.config_file + "): " + cfg_err + "; using defaults");
+    }
+  }
+
+  // Enforce integrated runtime ownership: loopback llama-server-impl and title-scoped storage.
+  config_.memory_path = paths.memory_file;
+  config_.games_path = paths.game_notes_file;
+  config_.conversation_id = "ps5-main";
+  config_.provider.host = "127.0.0.1";
+  config_.provider.port = server_port_;
+  config_.provider.path_prefix = "/v1";
+  config_.provider.model.clear();
+  config_.provider.api_key.clear();  // Never loaded from or persisted to orbit_config.json.
+
+  // Persist initial defaults if config file does not yet exist.
+  if (!file_exists(paths.config_file)) {
+    std::string save_err;
+    if (!save_config_without_secret_locked(save_err)) {
+      platform_.log("config save warning: " + save_err);
+    }
+  }
+
+  // Open JSON-only memory store (SQLite3 is not linked on PS5).
+  memory_store_ = std::make_unique<orbit::FileMemoryStore>(paths.memory_file);
+  if (!memory_store_->open(error_out)) {
+    last_error_ = error_out;
+    platform_.log("memory store init failed: " + error_out);
+    return false;
+  }
+
+  // Open atomic JSON game notes store.
+  game_notes_ = std::make_unique<orbit::GameNotesManager>();
+  if (!game_notes_->open(paths.game_notes_file, error_out)) {
+    last_error_ = error_out;
+    platform_.log("game notes init failed: " + error_out);
+    return false;
+  }
+
+  // Initialize conversation manager with ORBIT personality.
+  conversation_ = std::make_unique<orbit::ConversationManager>(*memory_store_, *game_notes_, config_.conversation_id);
+  conversation_->set_personality(config_.personality);
+  if (!conversation_->load(error_out)) {
+    last_error_ = error_out;
+    platform_.log("conversation load failed: " + error_out);
+    return false;
+  }
+
+  // Create HTTP transport + OpenAI-compatible provider targeting loopback llama-server-impl.
+  transport_ = std::make_unique<orbit::PosixHttpTransport>();
+  llm_provider_ = std::make_unique<orbit::OpenAiHttpProvider>(*transport_, config_.provider);
+  offline_provider_ = std::make_unique<orbit::OfflineFallbackProvider>();
+
+  last_endpoint_status_ = orbit::EndpointStatus{};
+  last_endpoint_status_.state = orbit::EndpointState::Disconnected;
+  last_endpoint_status_.message = "Waiting for local llama-server runtime";
+  set_status_banner_locked("ORBIT core ready (waiting for local model)");
+
+  refresh_snapshot_locked();
+  initialized_.store(true);
+  platform_.log("core initialized: backend=" + std::string(memory_store_->backend_name()) +
+                " endpoint=127.0.0.1:" + std::to_string(server_port_) +
+                "/v1 memories=" + std::to_string(cached_memories_count_) +
+                " messages=" + std::to_string(cached_messages_count_) +
+                " games=" + std::to_string(cached_games_count_) +
+                " tone=" + orbit::tone_to_string(config_.personality.tone));
+
+  std::string status_err;
+  if (!atomic_write_text(paths.status_file, write_status_report_locked(), status_err)) {
+    platform_.log("status write warning: " + status_err);
+  }
+  return true;
+}
+
+void OrbitApp::sync_runtime_endpoint(std::uint16_t port,
+                                     const std::string& loaded_model_hint,
+                                     const std::string& runtime_api_key,
+                                     bool server_serving) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!initialized_.load()) return;
+
+  server_port_ = port;
+  loaded_model_hint_ = loaded_model_hint;
+  runtime_api_key_ = runtime_api_key;
+  const bool was_serving = server_serving_.exchange(server_serving);
+
+  config_.provider.host = "127.0.0.1";
+  config_.provider.port = server_port_;
+  config_.provider.path_prefix = "/v1";
+  config_.provider.model.clear();  // Discover live server model ID via /v1/models.
+
+  orbit::ProviderConfig live_cfg = config_.provider;
+  live_cfg.api_key = runtime_api_key_;  // In-memory only.
+  if (llm_provider_ && !busy_.load()) {
+    llm_provider_->update_config(live_cfg);
+  }
+
+  if (server_serving) {
+    last_endpoint_status_.state = orbit::EndpointState::Connected;
+    last_endpoint_status_.active_model = !loaded_model_hint_.empty() ? loaded_model_hint_
+                                       : discovered_model_;
+    last_endpoint_status_.message = "Local llama-server ready on 127.0.0.1:" + std::to_string(server_port_);
+    set_status_banner_locked("Local inference ready");
+    if (!was_serving) {
+      platform_.log("runtime endpoint ready: 127.0.0.1:" + std::to_string(server_port_) +
+                    "/v1 model=" + (loaded_model_hint_.empty() ? "(auto)" : loaded_model_hint_) +
+                    " auth=" + (runtime_api_key_.empty() ? "none" : "bearer-in-memory"));
+    }
+  } else {
+    discovered_model_.clear();
+    last_endpoint_status_.state = orbit::EndpointState::Disconnected;
+    last_endpoint_status_.message = loaded_model_hint_.empty()
+                                        ? "No local model loaded (offline fallback available)"
+                                        : "Loading local model (" + loaded_model_hint_ + ")";
+    set_status_banner_locked(last_endpoint_status_.message);
+    if (was_serving) {
+      platform_.log("runtime endpoint offline; fallback recall active");
+    }
+  }
+}
+
+orbit::platform::InputAction OrbitApp::process_input() {
+  if (!initialized_.load()) return orbit::platform::InputAction::None;
+  const auto action = platform_.input().poll_action();
+  return action;
+}
+
+orbit::SendTurnResult OrbitApp::ask_sync(const std::string& user_text,
+                                         std::function<void(const std::string&)> on_delta) {
+  orbit::SendTurnResult result;
+  if (!initialized_.load() || shutting_down_.load()) {
+    result.ok = false;
+    result.error = "ORBIT core is not active";
+    return result;
+  }
+  if (user_text.empty()) {
+    result.ok = false;
+    result.error = "Empty prompt";
+    return result;
+  }
+
+  std::lock_guard<std::mutex> turn_lock(turn_mutex_);
+  emit_core_state(orbit::CoreState::Thinking);
+
+  orbit::ConversationManager* conv = nullptr;
+  orbit::IInferenceProvider* primary = nullptr;
+  orbit::IInferenceProvider* fallback = nullptr;
+  bool auto_fallback = true;
+  bool need_probe = false;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (shutting_down_.load() || !conversation_ || !llm_provider_ || !offline_provider_) {
+      result.ok = false;
+      result.error = "ORBIT core shutting down";
+      return result;
+    }
+    orbit::ProviderConfig live_cfg = config_.provider;
+    live_cfg.api_key = runtime_api_key_;
+    llm_provider_->update_config(live_cfg);
+
+    conversation_->set_core_state(orbit::CoreState::Thinking);
+    cached_core_state_ = orbit::CoreState::Thinking;
+    set_status_banner_locked("Thinking...");
+    conv = conversation_.get();
+    primary = server_serving_.load() ? static_cast<orbit::IInferenceProvider*>(llm_provider_.get())
+                                     : static_cast<orbit::IInferenceProvider*>(offline_provider_.get());
+    fallback = offline_provider_.get();
+    auto_fallback = config_.provider.auto_fallback_offline;
+    need_probe = server_serving_.load() && discovered_model_.empty();
+  }
+
+  // Probe /v1/models off the 60 Hz UI loop on the first turn after a model starts serving.
+  if (need_probe && llm_provider_) {
+    const auto probed = llm_provider_->probe();
+    std::lock_guard<std::mutex> lock(mutex_);
+    last_endpoint_status_ = probed;
+    if (probed.state == orbit::EndpointState::Connected) {
+      discovered_model_ = llm_provider_->discovered_model();
+    }
+  }
+
+  bool spoke = false;
+  auto wrapped_delta = [&](const std::string& chunk) {
+    if (!spoke) {
+      spoke = true;
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        cached_core_state_ = orbit::CoreState::Speaking;
+      }
+      emit_core_state(orbit::CoreState::Speaking);
+    }
+    if (on_delta) on_delta(chunk);
+  };
+
+  result = conv->send_user_message(user_text, *primary, fallback, auto_fallback, wrapped_delta);
+
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (conversation_) {
+      conversation_->set_core_state(orbit::CoreState::Idle);
+    }
+    if (llm_provider_) {
+      discovered_model_ = llm_provider_->discovered_model();
+    }
+    if (result.ok) {
+      last_error_.clear();
+      last_assistant_reply_ = result.assistant_message.content;
+      last_endpoint_status_ = result.provider_status;
+      if (result.assistant_message.is_fallback) {
+        set_status_banner_locked("Offline fallback replied");
+      } else {
+        set_status_banner_locked("Local model replied");
+      }
+      if (!server_serving_.load() && primary == offline_provider_.get()) {
+        // Make fallback labeling explicit even when offline provider acted as primary.
+        last_endpoint_status_.state = orbit::EndpointState::Disconnected;
+        last_endpoint_status_.message = "Served by offline recall (no local model loaded)";
+      }
+    } else {
+      last_error_ = result.error;
+      last_endpoint_status_ = result.provider_status;
+      set_status_banner_locked("Inference error: " + truncate_for_log(result.error, 64));
+    }
+    refresh_snapshot_locked();
+    std::string status_err;
+    atomic_write_text(platform_.paths().status_file, write_status_report_locked(), status_err);
+  }
+
+  emit_core_state(orbit::CoreState::Idle);
+
+  if (result.ok) {
+    platform_.log("ask ok: provider=" + result.assistant_message.provider_id +
+                  " model=" + (result.assistant_message.model_id.empty() ? "(none)" : result.assistant_message.model_id) +
+                  " fallback=" + (result.assistant_message.is_fallback ? "yes" : "no") +
+                  " reply=\"" + truncate_for_log(result.assistant_message.content, 160) + "\"");
+  } else {
+    platform_.log("ask failed: " + result.error);
+  }
+  return result;
+}
+
+bool OrbitApp::submit_ask_async(const std::string& user_text, std::string* rejected_reason) {
+  if (!initialized_.load() || shutting_down_.load()) {
+    if (rejected_reason) *rejected_reason = "ORBIT core is not active";
+    return false;
+  }
+  if (user_text.empty()) {
+    if (rejected_reason) *rejected_reason = "Empty prompt";
+    return false;
+  }
+
+  // Reap a previously finished worker before starting a new one.
+  if (!busy_.load() && worker_active_.load()) {
+    join_worker_if_needed();
+  }
+
+  bool expected = false;
+  if (!busy_.compare_exchange_strong(expected, true)) {
+    if (rejected_reason) *rejected_reason = "ORBIT is already answering a request";
+    return false;
+  }
+
+  join_worker_if_needed();
+  worker_ = std::make_unique<WorkerState>();
+  worker_active_.store(true);
+
+  const bool started = worker_->start([this, user_text]() {
+    const auto res = ask_sync(user_text);
+    if (res.ok) {
+      platform_.notify(res.assistant_message.is_fallback
+                           ? "ORBIT (offline): reply saved to orbit_runtime_status.txt"
+                           : "ORBIT: reply saved to orbit_runtime_status.txt");
+    } else {
+      platform_.notify("ORBIT: request failed, see app.log");
+    }
+    busy_.store(false);
+  });
+
+  if (!started) {
+    worker_active_.store(false);
+    busy_.store(false);
+    worker_.reset();
+    if (rejected_reason) *rejected_reason = "Failed to spawn ORBIT worker thread";
+    return false;
+  }
+  return true;
+}
+
+bool OrbitApp::remember(const std::string& text,
+                        const std::string& category,
+                        bool pinned,
+                        std::string& error_out) {
+  std::lock_guard<std::mutex> turn_lock(turn_mutex_);
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!initialized_.load() || !conversation_) {
+    error_out = "ORBIT core is not initialized";
+    return false;
+  }
+  const bool ok = conversation_->add_memory(text, category, pinned, error_out);
+  if (ok) {
+    refresh_snapshot_locked();
+    platform_.log("memory saved (" + category + "): \"" + truncate_for_log(text, 96) + "\"");
+    std::string status_err;
+    atomic_write_text(platform_.paths().status_file, write_status_report_locked(), status_err);
+  }
+  return ok;
+}
+
+bool OrbitApp::set_active_game(const std::string& id_or_title, std::string& error_out) {
+  std::lock_guard<std::mutex> turn_lock(turn_mutex_);
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!initialized_.load() || !game_notes_) {
+    error_out = "ORBIT core is not initialized";
+    return false;
+  }
+  if (game_notes_->set_active_game(id_or_title)) {
+    refresh_snapshot_locked();
+    return true;
+  }
+  for (const auto& g : game_notes_->games()) {
+    if (g.title == id_or_title && game_notes_->set_active_game(g.id)) {
+      refresh_snapshot_locked();
+      return true;
+    }
+  }
+  error_out = "Game profile not found: " + id_or_title;
+  return false;
+}
+
+bool OrbitApp::set_tone(const std::string& tone_name, std::string& error_out) {
+  std::lock_guard<std::mutex> turn_lock(turn_mutex_);
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!initialized_.load() || !conversation_) {
+    error_out = "ORBIT core is not initialized";
+    return false;
+  }
+  orbit::TonePreset parsed{};
+  if (!orbit::parse_tone_preset(tone_name, parsed)) {
+    error_out = "Unknown tone preset: " + tone_name;
+    return false;
+  }
+  config_.personality.tone = parsed;
+  conversation_->set_personality(config_.personality);
+  return save_config_without_secret_locked(error_out);
+}
+
+orbit::platform::UiFrameModel OrbitApp::build_frame_model() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  orbit::platform::UiFrameModel model;
+  model.endpoint_label = "127.0.0.1:" + std::to_string(server_port_) + "/v1";
+  model.endpoint_state = last_endpoint_status_.state;
+  model.status_banner = status_banner_;
+  model.active_model = !discovered_model_.empty() ? discovered_model_ : loaded_model_hint_;
+  model.active_game_title = cached_active_game_title_;
+  model.core_state = cached_core_state_;
+  model.visible_messages = cached_visible_messages_;
+  return model;
+}
+
+std::string OrbitApp::status_summary() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  std::ostringstream oss;
+  oss << "init=" << (initialized_.load() ? "yes" : "no")
+      << " serving=" << (server_serving_.load() ? "yes" : "no")
+      << " busy=" << (busy_.load() ? "yes" : "no")
+      << " endpoint=127.0.0.1:" << server_port_ << "/v1"
+      << " state=" << orbit::to_string(last_endpoint_status_.state)
+      << " model=" << (loaded_model_hint_.empty() ? "(none)" : loaded_model_hint_)
+      << " tone=" << orbit::tone_to_string(config_.personality.tone)
+      << " memories=" << cached_memories_count_
+      << " messages=" << cached_messages_count_
+      << " games=" << cached_games_count_
+      << " backend=" << (memory_store_ ? memory_store_->backend_name() : "none");
+  return oss.str();
+}
+
+bool OrbitApp::write_status_file(std::string& error_out) const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!initialized_.load()) {
+    error_out = "ORBIT core is not initialized";
+    return false;
+  }
+  return atomic_write_text(platform_.paths().status_file, write_status_report_locked(), error_out);
+}
+
+void OrbitApp::shutdown() {
+  if (!initialized_.load() && !worker_active_.load()) {
+    return;
+  }
+  shutting_down_.store(true);
+  join_worker_if_needed();
+
+  std::lock_guard<std::mutex> turn_lock(turn_mutex_);
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (initialized_.load()) {
+    std::string err;
+    save_config_without_secret_locked(err);
+    if (game_notes_) {
+      game_notes_->save(err);
+    }
+    refresh_snapshot_locked();
+    atomic_write_text(platform_.paths().status_file, write_status_report_locked(), err);
+    platform_.input().shutdown();
+    platform_.audio_output().shutdown();
+    platform_.audio_input().shutdown();
+    platform_.log("core shutdown complete");
+  }
+  runtime_api_key_.clear();
+  initialized_.store(false);
+}
+
+void OrbitApp::join_worker_if_needed() {
+  if (worker_) {
+    worker_->join();
+    worker_.reset();
+  }
+  worker_active_.store(false);
+}
+
+void OrbitApp::set_status_banner_locked(const std::string& banner) {
+  status_banner_ = banner;
+}
+
+void OrbitApp::refresh_snapshot_locked() {
+  if (conversation_) {
+    cached_core_state_ = conversation_->core_state();
+    cached_memories_count_ = conversation_->memories().size();
+    const auto& hist = conversation_->history();
+    cached_messages_count_ = hist.size();
+    const std::size_t kMaxVisible = 12;
+    const std::size_t start = hist.size() > kMaxVisible ? hist.size() - kMaxVisible : 0;
+    cached_visible_messages_.assign(hist.begin() + static_cast<std::ptrdiff_t>(start), hist.end());
+  } else {
+    cached_core_state_ = orbit::CoreState::Idle;
+    cached_memories_count_ = 0;
+    cached_messages_count_ = 0;
+    cached_visible_messages_.clear();
+  }
+  if (game_notes_) {
+    cached_games_count_ = game_notes_->games().size();
+    cached_active_game_title_ =
+        game_notes_->active_game() != nullptr ? game_notes_->active_game()->title : std::string();
+  } else {
+    cached_games_count_ = 0;
+    cached_active_game_title_.clear();
+  }
+}
+
+void OrbitApp::emit_core_state(orbit::CoreState state) {
+  platform_.audio_output().emit_state_cue(state);
+}
+
+bool OrbitApp::save_config_without_secret_locked(std::string& error_out) const {
+  orbit::RuntimeConfig sanitized = config_;
+  sanitized.provider.api_key.clear();  // Defensive guarantee: never write secrets to disk.
+  return orbit::save_runtime_config(platform_.paths().config_file, sanitized, error_out);
+}
+
+std::string OrbitApp::write_status_report_locked() const {
+  std::ostringstream oss;
+  oss << "ORBIT Native Core Status\n"
+      << "storage_root: " << platform_.paths().root << "\n"
+      << "backend: " << (memory_store_ ? memory_store_->backend_name() : "none") << "\n"
+      << "endpoint: 127.0.0.1:" << server_port_ << "/v1\n"
+      << "server_serving: " << (server_serving_.load() ? "true" : "false") << "\n"
+      << "endpoint_state: " << orbit::to_string(last_endpoint_status_.state) << "\n"
+      << "endpoint_message: " << last_endpoint_status_.message << "\n"
+      << "model_hint: " << (loaded_model_hint_.empty() ? "(none)" : loaded_model_hint_) << "\n"
+      << "discovered_model: "
+      << (discovered_model_.empty() ? "(none)" : discovered_model_) << "\n"
+      << "auth_mode: " << (runtime_api_key_.empty() ? "none" : "bearer-in-memory") << "\n"
+      << "tone: " << orbit::tone_to_string(config_.personality.tone) << "\n"
+      << "memories: " << cached_memories_count_ << "\n"
+      << "messages: " << cached_messages_count_ << "\n"
+      << "games: " << cached_games_count_ << "\n"
+      << "banner: " << status_banner_ << "\n";
+  if (!last_error_.empty()) {
+    oss << "last_error: " << last_error_ << "\n";
+  }
+  if (!last_assistant_reply_.empty()) {
+    oss << "last_reply:\n" << last_assistant_reply_ << "\n";
+  }
+  return oss.str();
+}
+
+}  // namespace orbit::ps5

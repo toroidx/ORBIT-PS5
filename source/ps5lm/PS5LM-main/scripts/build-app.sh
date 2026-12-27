@@ -28,8 +28,10 @@ headers="$root/.deps/ps5-vk-headers"
 glsdk=${PS5_OPENGL_SDK:-$(bash "$root/third_party/ps5-homebrew-ui/tools/fetch-opengl-sdk.sh")}
 sce_sys="$root/ps5/app/sce_sys"
 param="$sce_sys/param.json"
+orbit_core="${ORBIT_CORE_ROOT:-$root/../../../orbit-ps5}"
 
-for f in "$archive" "$tool" "$vk/runtime/libc.prx" "$sdk/bin/prospero-lld" "$glsdk/lib/libPS5OpenGL.a"; do
+for f in "$archive" "$tool" "$vk/runtime/libc.prx" "$sdk/bin/prospero-lld" "$glsdk/lib/libPS5OpenGL.a" \
+         "$orbit_core/src/core/conversation_manager.cpp" "$orbit_core/src/providers/openai_http_provider.cpp"; do
     [ -e "$f" ] || { echo "build-app: missing $f" >&2; exit 2; }
 done
 # patches/mesa is applied by hand, not here. Without 0010 a blocked write of the
@@ -140,7 +142,7 @@ fi
 # -target x86_64-sie-ps5 already enables -target-cpu znver2 (AVX2/SSE4.2/CRC32/PCLMUL/BMI2).
 cxx() { "$root/ps5/app/ps5cxx" -std=c++17 -O3 -ffunction-sections -fdata-sections "${heap_cflags[@]}" "$@"; }
 cxx -std=c++20 -fexceptions -fcxx-exceptions -frtti -I "$headers/include" -I "$llama/ggml/include" -I "$root/third_party/ps5-homebrew-ui/src" \
-    -I "$glsdk/include" -DGL_GLEXT_PROTOTYPES=1 \
+    -I "$glsdk/include" -I "$orbit_core/src" -DGL_GLEXT_PROTOTYPES=1 \
     -c "$root/ps5/app/main.cpp" -o "$obj/main.o"
 cxx -fexceptions -fcxx-exceptions -c "$root/ps5/app/model_plan.cpp" -o "$obj/model_plan.o"
 cxx -fexceptions -fcxx-exceptions -I "$llama/ggml/include" \
@@ -158,6 +160,27 @@ cxx -std=c++20 -fexceptions -fcxx-exceptions -c "$root/ps5/app/rpc_park_writer.c
 cxx -std=c++20 -fexceptions -fcxx-exceptions -c "$root/ps5/app/heap_info.cpp" -o "$obj/heap_info.o"
 cxx -std=c++20 -fexceptions -fcxx-exceptions -c "$root/ps5/app/prompt_cache_writer.cpp" -o "$obj/prompt_cache_writer.o"
 cxx -std=c++20 -fexceptions -fcxx-exceptions -I "$llama/vendor" -I "$root/ps5/app" -I "$root/third_party/ps5-homebrew-ui/src" -c "$root/ps5/app/activity.cpp" -o "$obj/activity.o"
+# Portable ORBIT C++17 core (JSON-only FileMemoryStore; SQLite3 is not linked on PS5).
+mkdir -p "$obj/orbit"
+orbit_objs=()
+for rel in \
+    src/core/json_min.cpp \
+    src/core/personality.cpp \
+    src/core/config_store.cpp \
+    src/core/memory_store.cpp \
+    src/core/game_notes.cpp \
+    src/core/conversation_manager.cpp \
+    src/providers/posix_http_transport.cpp \
+    src/providers/openai_http_provider.cpp; do
+    out_o="$obj/orbit/$(echo "${rel#src/}" | tr '/' '_').o"
+    cxx -fexceptions -fcxx-exceptions -I "$orbit_core/src" -c "$orbit_core/$rel" -o "$out_o"
+    orbit_objs+=("$out_o")
+done
+cxx -fexceptions -fcxx-exceptions -I "$orbit_core/src" -I "$root/ps5/app" \
+    -c "$root/ps5/app/orbit_ps5_adapter.cpp" -o "$obj/orbit_ps5_adapter.o"
+cxx -fexceptions -fcxx-exceptions -I "$orbit_core/src" -I "$root/ps5/app" \
+    -c "$root/ps5/app/orbit_app.cpp" -o "$obj/orbit_app.o"
+orbit_objs+=("$obj/orbit_ps5_adapter.o" "$obj/orbit_app.o")
 "$root/ps5/app/ps5cc" -O3 -I "$llama/vendor/hash" -c "$llama/vendor/hash/sha256/sha256.c" -o "$obj/sha256.o"
 "$root/ps5/app/ps5cc" -O2 -c "$root/ps5/app/compat_app.c" -o "$obj/compat_app.o"
 # In an archive, so --exclude-libs keeps them local: a stub module defines some
@@ -297,7 +320,7 @@ mapfile -t libs < <(find "$out/llama" -name '*.a' | sort)
 "$sdk/bin/prospero-lld" "${radv_linker_script[@]}" --eh-frame-hdr "${radv_link_flags[@]}" \
     --version-script "$vk/tooling/native/app-symbols.map" --exclude-libs=ALL "${heap_link[@]}" \
     -e _start -o "$out/llvm-pie.elf" \
-    "$obj/app_crt.o" "$obj/app_cpp_runtime.o" "$obj/main.o" "$obj/display.o" "$obj/model_plan.o" "$obj/fleet_worker.o" "$obj/settings.o" "$obj/report.o" "$obj/storage.o" "$obj/log_sink.o" "$obj/probes.o" "$obj/fetch.o" "$obj/market.o" "$obj/ftp_writer.o" "$obj/rpc_cache_writer.o" "$obj/rpc_park_writer.o" "$obj/prompt_cache_writer.o" "$obj/heap_info.o" "$obj/activity.o" "$obj/sha256.o" "$obj/dashboard.o" "$obj/stats.o" "$obj/usb_input.o" \
+    "$obj/app_crt.o" "$obj/app_cpp_runtime.o" "$obj/main.o" "$obj/display.o" "$obj/model_plan.o" "$obj/fleet_worker.o" "$obj/settings.o" "$obj/report.o" "$obj/storage.o" "$obj/log_sink.o" "$obj/probes.o" "$obj/fetch.o" "$obj/market.o" "$obj/ftp_writer.o" "$obj/rpc_cache_writer.o" "$obj/rpc_park_writer.o" "$obj/prompt_cache_writer.o" "$obj/heap_info.o" "$obj/activity.o" "$obj/sha256.o" "$obj/dashboard.o" "$obj/stats.o" "$obj/usb_input.o" "${orbit_objs[@]}" \
     --start-group "${libs[@]}" "$obj/libps5lm_kit.a" "$obj/libps5app_compat.a" "${heap_lib[@]}" "$out/gl/libps5lm_gl.a" --end-group \
     "$out/stubs/libSceAgc.so" "$out/stubs/libSceAgcDriver.so" "$out/stubs/libSceAmpr.so" "$out/stubs/libSceMouse.so" \
     "${radv_link_inputs[@]}" \

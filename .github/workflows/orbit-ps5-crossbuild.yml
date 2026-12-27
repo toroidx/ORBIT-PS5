@@ -41,6 +41,7 @@ jobs:
           make -C orbit-ps5 clean
           make -C orbit-ps5 all
           ./orbit-ps5/build/orbit_tests
+          bash scripts/test-orbit-app-host.sh
 
   ps5-crossbuild:
     name: PS5 Cross-Build (Stock PS5LM Baseline + ORBIT Foundation)

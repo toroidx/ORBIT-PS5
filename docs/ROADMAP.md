@@ -3,7 +3,7 @@
 Each phase produces a **buildable, testable milestone**. Do not advance past a blocking hardware verification gate without recording real console measurements.
 
 > **Target Console:** PS5 Digital Edition · Firmware **14.42** (`UNVERIFIED / REQUIRES HARDWARE TEST`)  
-> **Current Position:** **Phase 2.1A.1 Cross-Build Pipeline Hardened** — Docker digest, all 40 Debian trixie packages, exact `PS5_Mesa` commit `97859a72269931a8e03df0de999c6960dc21eed0`, and all 3 archive SHA-256 hashes empirically verified; `.github/workflows/orbit-ps5-crossbuild.yml` prepared for Target A (stock `PPSA99575`) + Target B (ORBIT `PPSA94700`). Desktop regression: **11/11** passing, 0 warnings. Gate: run the GitHub Actions workflow (or Docker on Linux) and confirm both Target A & B succeed **before** Phase 2.1B core integration.
+> **Current Position:** **Phase 2.1B ORBIT Core Integration (Host-Verified, CI Cross-Build Pending)** — Baseline commit `b0e77a6` **PASSED** GitHub Actions for Target A (`PPSA99575`) and Target B (`PPSA94700`) with valid FSELF and Kstuff recognition. Portable C++17 `orbit-ps5` core, `Ps5PlatformBridge`, and `OrbitApp` shell are now wired into Target B (`main.cpp` + `build-app.sh`). Host tests: `orbit_tests` **11/11** + `orbit_app_ps5_host_test` **8/8** passing, 0 warnings. Next gate: run GitHub Actions on updated `main` to verify Target B links cleanly with the integrated ORBIT core before FW 14.42 console testing.
 
 ---
 
@@ -97,12 +97,20 @@ Each phase produces a **buildable, testable milestone**. Do not advance past a b
 
 ---
 
-## Phase 2.1A.1 — Cross-Build Verification & Build Pipeline *(TARGET A PASSED — Target B Fix Ready for Rerun)*
+## Phase 2.1A.1 — Cross-Build Verification & Build Pipeline *(COMPLETE — Both Targets Passed on `b0e77a6`)*
 
 **Deliverables:** `docs/PHASE_2_1A_1_BUILD_REPORT.md`, `.github/workflows/orbit-ps5-crossbuild.yml`, hardened `scripts/setup-ps5-deps.sh`, `scripts/build-orbit-ps5.sh`, `scripts/test-crossbuild-logging.sh`.
-- Run #2 (`1131a04`) **PASSED** desktop tests (`22s`), shared SDK/libc/patched RADV (`6m 48s`), and **Target A stock PS5LM (`PPSA99575`, `8m 18s`)**, confirming the entire pinned toolchain and cross-build pipeline end-to-end.
-- Target B (`PPSA94700`) failed in `1s` (`exit 126`: `apply-patches.sh: Permission denied`) because 31 executable files from `PS5LM.zip` (incl. `apply-patches.sh`, `ps5cc`, `ps5cxx`) were committed as `0644`. Fixed locally and guarded defensively in `scripts/build-orbit-ps5.sh`.
-- **Gate for Phase 2.1B:** **NO-GO until Target B rerun passes** (Target A is green; Target B awaiting rerun).
+- Run #3 (`b0e77a6`) **PASSED** both **Target A (`PPSA99575`)** and **Target B (`PPSA94700`)** with valid ELF/FSELF inspection and Kstuff recognition.
+
+---
+
+## Phase 2.1B — ORBIT Core Integration *(COMPLETE LOCALLY — Updated Target B CI Pending)*
+
+**Deliverables:** `docs/PHASE_2_1B_INTEGRATION_REPORT.md`, `source/ps5lm/PS5LM-main/ps5/app/orbit_ps5_adapter.{hpp,cpp}`, `source/ps5lm/PS5LM-main/ps5/app/orbit_app.{hpp,cpp}`, `orbit-ps5/tests/orbit_app_ps5_host_test.cpp`, `scripts/test-orbit-app-host.sh`.
+- Wired `OrbitApp` as application-level owner inside `main.cpp` and linked all 8 portable `orbit-ps5` core `.cpp` files (JSON-only `FileMemoryStore`) + adapter/shell in Target B `build-app.sh` (Target A untouched).
+- Preserved `llama-server-impl` loopback runtime (`127.0.0.1:8081/v1`), in-memory Bearer key sync (never persisted to JSON), `Dashboard`, and all 75 patches.
+- Host verification: `orbit_tests` **11/11**, `orbit_app_ps5_host_test` **8/8**, `test-crossbuild-logging.sh` **8/8**, 0 warnings.
+- **Next gate:** Run GitHub Actions on updated `main` to confirm Target B links cleanly with `prospero-lld`, then proceed to FW 14.42 console smoke testing.
 
 ---
 

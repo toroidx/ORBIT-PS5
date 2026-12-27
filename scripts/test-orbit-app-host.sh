@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Compiles and runs the host integration test for ORBIT's unified PS5 OrbitApp
+# shell and Ps5PlatformBridge against the portable orbit-ps5 C++17 core.
+set -euo pipefail
+
+REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+ORBIT_CORE="$REPO_ROOT/orbit-ps5"
+PS5_APP="$REPO_ROOT/source/ps5lm/PS5LM-main/ps5/app"
+OUT_DIR="$ORBIT_CORE/build"
+BIN="$OUT_DIR/orbit_app_ps5_host_test"
+
+mkdir -p "$OUT_DIR"
+
+CXX="${CXX:-g++}"
+"$CXX" -std=c++17 -O2 -Wall -Wextra -Wpedantic -pthread \
+  -I"$ORBIT_CORE/src" \
+  -I"$PS5_APP" \
+  "$ORBIT_CORE/src/core/json_min.cpp" \
+  "$ORBIT_CORE/src/core/personality.cpp" \
+  "$ORBIT_CORE/src/core/config_store.cpp" \
+  "$ORBIT_CORE/src/core/memory_store.cpp" \
+  "$ORBIT_CORE/src/core/game_notes.cpp" \
+  "$ORBIT_CORE/src/core/conversation_manager.cpp" \
+  "$ORBIT_CORE/src/providers/posix_http_transport.cpp" \
+  "$ORBIT_CORE/src/providers/openai_http_provider.cpp" \
+  "$PS5_APP/orbit_ps5_adapter.cpp" \
+  "$PS5_APP/orbit_app.cpp" \
+  "$ORBIT_CORE/tests/orbit_app_ps5_host_test.cpp" \
+  -o "$BIN"
+
+"$BIN"
