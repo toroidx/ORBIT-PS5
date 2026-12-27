@@ -16,10 +16,10 @@
 | **Pinned archive SHA-256 hashes (3/3)** | **VERIFIED** | Downloaded to `/tmp/sha-check/`, hashed, and deleted immediately: `zlib-1.3.2.tar.gz` (`1,502,830` B), `ps5-exporter.elf` (`155,352` B), and `ps5-opengl-sdk-1.0.0.tar.gz` (`40,776,869` B) all matched **exact SHA-256**. |
 | **Hidden asset dependency discovery** | **VERIFIED** | Identified `richgel999/bc7enc_rdo` (`b9438627eef73a1157e84201b6fa6eb2ffd6d9f0`), invoked by `PS5_Vulkan/tools/setup-asset-dependencies.sh` to generate `pic0.dds`/`pic1.dds` (absent from `ps5/app/sce_sys/`). |
 | **Script syntax & preflight checks** | **VERIFIED** | `bash -n` passed on `scripts/setup-ps5-deps.sh` and `scripts/build-orbit-ps5.sh`; `build-orbit-ps5.sh --check-only` exited `2` listing the exact missing host tools. |
-| **GitHub Actions workflow** | **CREATED (NOT RUN)** | `.github/workflows/orbit-ps5-crossbuild.yml` (195 lines, 0 tabs, pinned SHA actions, Target A + Target B + desktop tests). Must be pushed and executed on GitHub Actions. |
-| **Docker image build** | **NOT RUN** | AI Studio container is Debian 12 (`bookworm`), `uid=1000(appuser)`, no `sudo`, no `docker`. |
-| **Target A (stock PS5LM `PPSA99575`)** | **NOT RUN** | Blocked locally by missing LLVM 19, `cmake`, `ninja`, `meson`, SPIR-V tooling, `patch`, `docker`, `sudo`. |
-| **Target B (ORBIT foundation `PPSA94700`)** | **NOT RUN** | Same host blocker. Ready to run inside `orbit-ps5-crossbuild.yml` or a Docker-capable Linux host. |
+| **GitHub Actions workflow** | **RUN 52107006297 FAILED → FIXED** | `.github/workflows/orbit-ps5-crossbuild.yml` ran on commit `88139747239a95f2e8857400644499cd39281df6`. Desktop tests passed; dependency build ran 4m43s (`12:16:10Z`→`12:20:53Z`) and exited `1` because `actions/checkout` wiped `logs/` created in Step 3, causing `tee` to fail with `ENOENT`. Fixed and ready to rerun (see §7). |
+| **Docker image build** | **NOT RUN LOCALLY** | AI Studio container is Debian 12 (`bookworm`), `uid=1000(appuser)`, no `sudo`, no `docker`. GitHub Actions used the pinned Debian trixie container successfully (Step 2 & Step 3 passed). |
+| **Target A (stock PS5LM `PPSA99575`)** | **NOT BUILT (SKIPPED)** | Skipped in Run `52107006297` due to Step 6 `tee` exit code `1`. Never started yet. |
+| **Target B (ORBIT foundation `PPSA94700`)** | **NOT BUILT (SKIPPED)** | Skipped in Run `52107006297` due to Step 6 `tee` exit code `1`. Never started yet. |
 | **PS5 Firmware 14.42 compatibility** | **UNVERIFIED** | Zero console tests executed. |
 
 ---
@@ -42,6 +42,7 @@
 4. **Missing `ps5-exporter-0.2.0.elf` & `bc7enc_rdo` pre-fetch:** Added SHA-verified `ps5-exporter-0.2.0.elf` fetch and pinned `richgel999/bc7enc_rdo` (`b9438627eef73a1157e84201b6fa6eb2ffd6d9f0`) to `scripts/setup-ps5-deps.sh`. Also added `verify_clean_repo` and SHA-256 verification even for cached archives.
 5. **Incomplete `build-orbit-ps5.sh` checks & artifact path bug:** Added full tool list (`ld.lld`, `llvm-config`, `patch`, `rsync`, `wget`, `unzip`, `ffmpeg`, `xxd`, etc.), dependency/Mesa/SDK/RADV checks, env exports, and fixed JSON manifest collection so `eboot-ppr.bin` and `launch-<TITLE_ID>.elf` are read from `build/app-ps5/` (where `build-app.sh:325, 330` writes them) instead of `title/<TITLE_ID>/`.
 6. **Target B stale patch stamp prevention:** Updated `.github/workflows/orbit-ps5-crossbuild.yml` to delete copied `.git/ps5lm-patches` stamp files alongside `git reset --hard && git clean -fd` when reusing `llama.cpp` and `ftpsrv` for Target B.
+7. **Workflow `logs/` wipe before `tee` (Run `52107006297`):** Step 3 created `logs/` before Step 4 (`actions/checkout@v4`), which wiped `$GITHUB_WORKSPACE`. Fixed by moving `logs/` creation after checkout, adding `mkdir -p logs` + `PIPESTATUS` diagnostics to every logged step, and adding `ERR` traps to `scripts/setup-ps5-deps.sh` & `scripts/build-orbit-ps5.sh`.
 
 ---
 
@@ -78,3 +79,21 @@ Trigger `.github/workflows/orbit-ps5-crossbuild.yml` on GitHub Actions (or run `
 2. **Target B** (ORBIT foundation `PPSA94700`) compiles, links, signs, validates `param.json`, and produces `orbit-ps5-PPSA94700-static` artifacts.
 
 Only after Target A and Target B succeed should Phase 2.1B begin integrating `orbit-ps5` C++17 core into the PS5 entry point.
+
+---
+
+## 7. GitHub Actions Run `52107006297` Root-Cause Diagnosis
+
+- **Run:** `52107006297` on `main`, commit `88139747239a95f2e8857400644499cd39281df6`.
+- **Evidence checked:** Public GitHub REST API (`runs`, `jobs`, `artifacts`, `check-runs/161121004622/annotations`) plus exact local GNU `tee` reproduction. Note: raw `/actions/jobs/161121004622/logs` returned HTTP `403` (requires repo admin permissions), so diagnosis used API metadata, annotations, and local reproduction.
+- **Exact root cause:**
+  1. Step 3 (`Install verified Debian trixie LLVM 19 cross-build toolchain`) created `logs/` and wrote `logs/environment.txt` inside `$GITHUB_WORKSPACE`.
+  2. Step 4 (`actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5`) ran **after** Step 3 and cleaned `$GITHUB_WORKSPACE`, deleting `logs/`.
+  3. Step 6 (`Fetch pinned deps and build SDK/libc/patched RADV once (shared)`) ran `bash scripts/setup-ps5-deps.sh ... 2>&1 | tee logs/setup-shared-deps.log` under `set -o pipefail`. GNU `tee` reported `No such file or directory`, continued forwarding stdout (so `setup-ps5-deps.sh` completed and printed `=== ORBIT-PS5 dependency build complete ===`), and exited `1`. `pipefail` propagated `tee`'s exit code `1` as the step failure.
+  4. Step 11 (`Upload logs and static build manifests`) emitted `No files were found with the provided path: logs/` and uploaded **`0` artifacts**.
+- **Fix applied:**
+  - Moved `logs/` creation and `logs/environment.txt` snapshot to **after** `actions/checkout` in `.github/workflows/orbit-ps5-crossbuild.yml`.
+  - Added `set -euo pipefail`, `mkdir -p logs`, and explicit `PIPESTATUS` exit-code diagnostics (without suppressing failures or forcing `exit 0`) to every logged step, including `metadata-validation.txt` (which previously lacked `pipefail`).
+  - Added `set -Eeuo pipefail` + `ERR` line/command/exit-code traps to `scripts/setup-ps5-deps.sh` and `scripts/build-orbit-ps5.sh` (preserving real exit codes).
+  - Added `scripts/test-crossbuild-logging.sh` reproducing Run `52107006297` and verifying `cmd_exit`/`tee_exit` propagation, `ERR` trap diagnostics, and workflow invariants (**all checks passed**).
+- **Status:** Ready to rerun on GitHub Actions. **Neither Target A nor Target B has built yet.**

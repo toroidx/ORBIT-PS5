@@ -2,8 +2,8 @@
 
 This document tracks **exactly** what builds, what has been tested on desktop, what is stubbed, what upstream PS5LM verified on ≤13.60, and what still requires testing on your **PS5 Digital Edition (Firmware 14.42)**.
 
-> **Phase 2.1A.1 Cross-Build Pipeline Hardened (`docs/PHASE_2_1A_1_BUILD_REPORT.md`).** Empirically verified the pinned Debian trixie Docker digest (`sha256:62bd423a...`), all 40 apt packages (HTTP 200), exact `PS5_Mesa` patched commit (`97859a72269931a8e03df0de999c6960dc21eed0`, `4/4` reverse checks clean), and all 3 downloadable archive SHA-256 hashes (`zlib-1.3.2`, `ps5-exporter v0.2.0`, `ps5-opengl-sdk-1.0.0`). Hardened `scripts/setup-ps5-deps.sh` & `scripts/build-orbit-ps5.sh`, discovered/pinned `bc7enc_rdo`, fixed 6 bugs, and created `.github/workflows/orbit-ps5-crossbuild.yml` (Target A stock `PPSA99575` + Target B ORBIT `PPSA94700`).  
-> **Build Boundary:** AI Studio lacks LLVM 19, `cmake`, `ninja`, `meson`, SPIR-V tooling, `patch`, `docker`, and `sudo`, so **Docker build, GitHub Actions workflow, Target A, and Target B have NOT been executed yet**. **Desktop Baseline:** `orbit-ps5` host builds and **11/11** test groups pass with zero warnings (`libsqlite3-dev` absent, so `SQLITE=1` untested). **Zero FW 14.42 hardware tests have been run.**
+> **Phase 2.1A.1 Cross-Build Pipeline Hardened (`docs/PHASE_2_1A_1_BUILD_REPORT.md`).** GitHub Actions Run `52107006297` (`88139747239a95f2e8857400644499cd39281df6`) passed desktop tests, toolchain install, dep fetches, SDK/libc, Mesa patch `97859a72...`, and RADV build, then failed with `exit code 1` because Step 3 created `logs/` **before** `actions/checkout` wiped it, causing `tee` to fail with `ENOENT`. Fixed ordering, added `PIPESTATUS` & `ERR`-trap diagnostics, and verified via `scripts/test-crossbuild-logging.sh`.  
+> **Build Boundary:** **Neither Target A (`PPSA99575`) nor Target B (`PPSA94700`) has started/built yet** (both were skipped in Run `52107006297`). **Desktop Baseline:** `orbit-ps5` host builds and **11/11** test groups pass with zero warnings (`libsqlite3-dev` absent, so `SQLITE=1` untested). **Zero FW 14.42 hardware tests have been run.**
 
 ---
 

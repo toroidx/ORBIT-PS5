@@ -18,8 +18,14 @@
 # Environment overrides:
 #   ORBIT_PS5_DEPS_SRC   shared source dir for PS5_Vulkan, PS5_PayloadSDK, PS5_Mesa
 #   BUILD_JOBS           parallel compiler/ninja job limit (default: 2)
-set -euo pipefail
+set -Eeuo pipefail
 export LC_ALL=C
+
+on_err() {
+    local rc=$?
+    echo "setup-ps5-deps: ERROR command failed (exit $rc) at line ${BASH_LINENO[0]}: $BASH_COMMAND" >&2
+}
+trap on_err ERR
 
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 FOUNDATION="$REPO_ROOT/source/ps5lm/PS5LM-main"

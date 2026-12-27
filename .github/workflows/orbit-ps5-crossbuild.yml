@@ -70,6 +70,15 @@ jobs:
             meson pkgconf flex bison python3 python3-mako python3-yaml python3-packaging python3-setuptools \
             zlib1g-dev libzstd-dev libffi-dev libedit-dev libxml2-dev libvulkan-dev glslc ffmpeg xxd patch
           echo /usr/lib/llvm-19/bin >> "$GITHUB_PATH"
+
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+
+      - name: Prepare Target A (unmodified stock PS5LM extracted from PS5LM.zip)
+        run: |
+          set -euo pipefail
+          # Create logs/ strictly AFTER actions/checkout (whose default clean removes pre-existing workspace files).
           mkdir -p logs
           {
             echo "=== Runner Snapshot ==="
@@ -83,13 +92,6 @@ jobs:
             ninja --version
             meson --version
           } | tee logs/environment.txt
-
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
-        with:
-          persist-credentials: false
-
-      - name: Prepare Target A (unmodified stock PS5LM extracted from PS5LM.zip)
-        run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           test -f PS5LM.zip
           STOCK_DIR="$RUNNER_TEMP/ps5lm-stock"
@@ -103,24 +105,51 @@ jobs:
         env:
           ORBIT_PS5_DEPS_SRC: ${{ runner.temp }}/ps5-deps-src
         run: |
-          set -o pipefail
+          set -euo pipefail
+          mkdir -p logs
+          set +e
           bash scripts/setup-ps5-deps.sh --foundation-dir "$STOCK_FOUNDATION" 2>&1 | tee logs/setup-shared-deps.log
+          pipe_rc=("${PIPESTATUS[@]}")
+          set -e
+          echo "[diag] step='setup-shared-deps' cmd_exit=${pipe_rc[0]} tee_exit=${pipe_rc[1]}"
+          if [[ "${pipe_rc[0]}" -ne 0 ]]; then
+            echo "::error::setup-ps5-deps.sh failed with exit code ${pipe_rc[0]}"
+            exit "${pipe_rc[0]}"
+          fi
+          if [[ "${pipe_rc[1]}" -ne 0 ]]; then
+            echo "::error::tee logs/setup-shared-deps.log failed with exit code ${pipe_rc[1]}"
+            exit "${pipe_rc[1]}"
+          fi
 
       - name: Target A — Build unmodified stock PS5LM baseline (PPSA99575)
         env:
           ORBIT_PS5_DEPS_SRC: ${{ runner.temp }}/ps5-deps-src
         run: |
-          set -o pipefail
+          set -euo pipefail
+          mkdir -p logs
+          set +e
           bash scripts/build-orbit-ps5.sh \
             --foundation-dir "$STOCK_FOUNDATION" \
             --output-json logs/target-a-stock-result.json \
             2>&1 | tee logs/target-a-stock-build.log
+          pipe_rc=("${PIPESTATUS[@]}")
+          set -e
+          echo "[diag] step='target-a-stock-build' cmd_exit=${pipe_rc[0]} tee_exit=${pipe_rc[1]}"
+          if [[ "${pipe_rc[0]}" -ne 0 ]]; then
+            echo "::error::Target A build-orbit-ps5.sh failed with exit code ${pipe_rc[0]}"
+            exit "${pipe_rc[0]}"
+          fi
+          if [[ "${pipe_rc[1]}" -ne 0 ]]; then
+            echo "::error::tee logs/target-a-stock-build.log failed with exit code ${pipe_rc[1]}"
+            exit "${pipe_rc[1]}"
+          fi
 
       - name: Fetch & link verified third_party sources for Target B (ORBIT foundation)
         env:
           ORBIT_PS5_DEPS_SRC: ${{ runner.temp }}/ps5-deps-src
         run: |
-          set -o pipefail
+          set -euo pipefail
+          mkdir -p logs
           # Reuse exact verified checkouts and archives already fetched for Target A.
           ORBIT_DIR="$GITHUB_WORKSPACE/source/ps5lm/PS5LM-main"
           rm -rf "$ORBIT_DIR/third_party/llama.cpp" "$ORBIT_DIR/third_party/ps5-homebrew-ui" "$ORBIT_DIR/third_party/ftpsrv"
@@ -135,21 +164,49 @@ jobs:
           done
           mkdir -p "$ORBIT_DIR/.deps"
           cp -a "$STOCK_FOUNDATION/.deps/ps5-exporter-0.2.0.elf" "$ORBIT_DIR/.deps/ps5-exporter-0.2.0.elf"
+          set +e
           bash scripts/setup-ps5-deps.sh --fetch-only --foundation-dir "$ORBIT_DIR" 2>&1 | tee logs/setup-orbit-deps.log
+          pipe_rc=("${PIPESTATUS[@]}")
+          set -e
+          echo "[diag] step='setup-orbit-deps' cmd_exit=${pipe_rc[0]} tee_exit=${pipe_rc[1]}"
+          if [[ "${pipe_rc[0]}" -ne 0 ]]; then
+            echo "::error::Target B setup-ps5-deps.sh --fetch-only failed with exit code ${pipe_rc[0]}"
+            exit "${pipe_rc[0]}"
+          fi
+          if [[ "${pipe_rc[1]}" -ne 0 ]]; then
+            echo "::error::tee logs/setup-orbit-deps.log failed with exit code ${pipe_rc[1]}"
+            exit "${pipe_rc[1]}"
+          fi
 
       - name: Target B — Build ORBIT-identified foundation (PPSA94700)
         env:
           ORBIT_PS5_DEPS_SRC: ${{ runner.temp }}/ps5-deps-src
         run: |
-          set -o pipefail
+          set -euo pipefail
+          mkdir -p logs
+          set +e
           bash scripts/build-orbit-ps5.sh \
             --foundation-dir "$GITHUB_WORKSPACE/source/ps5lm/PS5LM-main" \
             --output-json logs/target-b-orbit-result.json \
             2>&1 | tee logs/target-b-orbit-build.log
+          pipe_rc=("${PIPESTATUS[@]}")
+          set -e
+          echo "[diag] step='target-b-orbit-build' cmd_exit=${pipe_rc[0]} tee_exit=${pipe_rc[1]}"
+          if [[ "${pipe_rc[0]}" -ne 0 ]]; then
+            echo "::error::Target B build-orbit-ps5.sh failed with exit code ${pipe_rc[0]}"
+            exit "${pipe_rc[0]}"
+          fi
+          if [[ "${pipe_rc[1]}" -ne 0 ]]; then
+            echo "::error::tee logs/target-b-orbit-build.log failed with exit code ${pipe_rc[1]}"
+            exit "${pipe_rc[1]}"
+          fi
 
       - name: Validate Target B param.json and artifact sizes
         run: |
-          python3 - <<'PY' | tee logs/metadata-validation.txt
+          set -euo pipefail
+          mkdir -p logs
+          set +e
+          python3 - <<'PY' 2>&1 | tee logs/metadata-validation.txt
           import json
           from pathlib import Path
           p = Path("source/ps5lm/PS5LM-main/build/app-ps5/title/PPSA94700/sce_sys/param.json")
@@ -163,6 +220,17 @@ jobs:
           assert d["downloadDataSize"] == 16384
           print("Target B param.json OK:", d["titleId"], d["contentId"], d["localizedParameters"]["en-US"]["titleName"])
           PY
+          pipe_rc=("${PIPESTATUS[@]}")
+          set -e
+          echo "[diag] step='metadata-validation' cmd_exit=${pipe_rc[0]} tee_exit=${pipe_rc[1]}"
+          if [[ "${pipe_rc[0]}" -ne 0 ]]; then
+            echo "::error::Target B param.json validation failed with exit code ${pipe_rc[0]}"
+            exit "${pipe_rc[0]}"
+          fi
+          if [[ "${pipe_rc[1]}" -ne 0 ]]; then
+            echo "::error::tee logs/metadata-validation.txt failed with exit code ${pipe_rc[1]}"
+            exit "${pipe_rc[1]}"
+          fi
 
       - name: Upload logs and static build manifests (always)
         if: always()

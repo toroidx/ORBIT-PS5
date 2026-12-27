@@ -97,12 +97,12 @@ Each phase produces a **buildable, testable milestone**. Do not advance past a b
 
 ---
 
-## Phase 2.1A.1 — Cross-Build Verification & Build Pipeline *(HARDENED — Awaiting GitHub Actions / Docker Run)*
+## Phase 2.1A.1 — Cross-Build Verification & Build Pipeline *(FIX READY — Awaiting Rerun on GitHub Actions)*
 
-**Deliverables:** `docs/PHASE_2_1A_1_BUILD_REPORT.md`, `.github/workflows/orbit-ps5-crossbuild.yml`, hardened `scripts/setup-ps5-deps.sh` & `scripts/build-orbit-ps5.sh`, updated `docs/ORBIT_BUILD_ENVIRONMENT.md`, `docs/BUILD_STATUS.md`.
+**Deliverables:** `docs/PHASE_2_1A_1_BUILD_REPORT.md`, `.github/workflows/orbit-ps5-crossbuild.yml`, hardened `scripts/setup-ps5-deps.sh`, `scripts/build-orbit-ps5.sh`, `scripts/test-crossbuild-logging.sh`, updated `docs/ORBIT_BUILD_ENVIRONMENT.md`, `docs/BUILD_STATUS.md`.
 - Empirically verified Debian trixie Docker digest, all 40 apt packages (HTTP 200), exact `PS5_Mesa` patched SHA `97859a72269931a8e03df0de999c6960dc21eed0` (`4/4` reverse checks clean), and all 3 archive SHA-256 hashes (`zlib-1.3.2`, `ps5-exporter v0.2.0`, `ps5-opengl-sdk-1.0.0`).
-- Caught and fixed 6 pipeline bugs (Mesa `git am` identity, `ps5-native-tool` copy, `NINJA` wrapper, `ps5-exporter` + `bc7enc_rdo` pre-fetch, `build-orbit-ps5.sh` checks & `eboot-ppr.bin` / `launch-<TITLE_ID>.elf` manifest paths, Target B patch stamp cleanup).
-- **Gate for Phase 2.1B:** **NO-GO until executed** — run `.github/workflows/orbit-ps5-crossbuild.yml` on GitHub Actions (or Docker on x86-64 Linux) and confirm both Target A (stock `PPSA99575`) and Target B (ORBIT `PPSA94700`) pass.
+- Run `52107006297` (`88139747239a95f2e8857400644499cd39281df6`) completed desktop tests, toolchain install, dep fetches, SDK/libc, Mesa verification, and RADV build, then exited `1` because `actions/checkout` wiped `logs/` created before it, causing `tee` to fail with `ENOENT`. Fixed ordering, added `PIPESTATUS` + `ERR`-trap diagnostics, and added `scripts/test-crossbuild-logging.sh` (all checks passing).
+- **Gate for Phase 2.1B:** **NO-GO until rerun passes** — neither Target A (`PPSA99575`) nor Target B (`PPSA94700`) has built yet.
 
 ---
 

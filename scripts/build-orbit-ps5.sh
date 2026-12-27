@@ -12,8 +12,14 @@
 #   ORBIT_PS5_DEPS_SRC   shared dir containing PS5_Vulkan, PS5_PayloadSDK, PS5_Mesa
 #   ORBIT_PREBUILT_UI    OFF (default) or ON (mapped to PS5LM_PREBUILT_UI)
 #   BUILD_JOBS           parallel compiler jobs (default: 2)
-set -euo pipefail
+set -Eeuo pipefail
 export LC_ALL=C
+
+on_err() {
+    local rc=$?
+    echo "build-orbit-ps5: ERROR command failed (exit $rc) at line ${BASH_LINENO[0]}: $BASH_COMMAND" >&2
+}
+trap on_err ERR
 
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 FOUNDATION="$REPO_ROOT/source/ps5lm/PS5LM-main"
