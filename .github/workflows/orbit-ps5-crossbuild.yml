@@ -1,0 +1,195 @@
+name: ORBIT-PS5 Cross-Build (Target A Stock + Target B ORBIT)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'source/ps5lm/PS5LM-main/**'
+      - 'orbit-ps5/**'
+      - 'scripts/Dockerfile.ps5-build'
+      - 'scripts/setup-ps5-deps.sh'
+      - 'scripts/build-orbit-ps5.sh'
+      - '.github/workflows/orbit-ps5-crossbuild.yml'
+  pull_request:
+    paths:
+      - 'source/ps5lm/PS5LM-main/**'
+      - 'orbit-ps5/**'
+      - 'scripts/Dockerfile.ps5-build'
+      - 'scripts/setup-ps5-deps.sh'
+      - 'scripts/build-orbit-ps5.sh'
+      - '.github/workflows/orbit-ps5-crossbuild.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: orbit-ps5-crossbuild-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  orbit-desktop-tests:
+    name: ORBIT C++17 Desktop Regression Tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - name: Build and run orbit-ps5 tests
+        run: |
+          make -C orbit-ps5 clean
+          make -C orbit-ps5 all
+          ./orbit-ps5/build/orbit_tests
+
+  ps5-crossbuild:
+    name: PS5 Cross-Build (Stock PS5LM Baseline + ORBIT Foundation)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    container:
+      # Digest verified HTTP 200 on Docker Hub (matches PS5LM CI Debian trixie + LLVM 19).
+      image: debian:trixie-20261020-slim@sha256:62bd423aeee912639ca8ee681c2b762cb3e25137e0a92b20be455898a9f034ad
+      options: --cpus 2
+    defaults:
+      run:
+        shell: bash
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      LC_ALL: C
+      LLVM_CONFIG: /usr/bin/llvm-config-19
+      BUILD_JOBS: '2'
+      ORBIT_PREBUILT_UI: 'OFF'
+    steps:
+      - name: Install verified Debian trixie LLVM 19 cross-build toolchain
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential git ca-certificates wget curl zip unzip rsync cmake ninja-build \
+            clang-19 llvm-19-dev lld-19 libclang-rt-19-dev libclang-19-dev libclang-cpp19-dev \
+            libllvmspirvlib-19-dev libclc-19-dev spirv-tools spirv-headers glslang-tools \
+            meson pkgconf flex bison python3 python3-mako python3-yaml python3-packaging python3-setuptools \
+            zlib1g-dev libzstd-dev libffi-dev libedit-dev libxml2-dev libvulkan-dev glslc ffmpeg xxd patch
+          echo /usr/lib/llvm-19/bin >> "$GITHUB_PATH"
+          mkdir -p logs
+          {
+            echo "=== Runner Snapshot ==="
+            uname -a
+            nproc
+            free -h
+            df -h .
+            /usr/lib/llvm-19/bin/clang --version | head -n 2
+            /usr/lib/llvm-19/bin/ld.lld --version | head -n 1
+            cmake --version | head -n 1
+            ninja --version
+            meson --version
+          } | tee logs/environment.txt
+
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+
+      - name: Prepare Target A (unmodified stock PS5LM extracted from PS5LM.zip)
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          test -f PS5LM.zip
+          STOCK_DIR="$RUNNER_TEMP/ps5lm-stock"
+          rm -rf "$STOCK_DIR"
+          mkdir -p "$STOCK_DIR"
+          unzip -q PS5LM.zip -d "$STOCK_DIR"
+          echo "STOCK_FOUNDATION=$STOCK_DIR/PS5LM-main" >> "$GITHUB_ENV"
+          echo "SHARED_DEPS=$RUNNER_TEMP/ps5-deps-src" >> "$GITHUB_ENV"
+
+      - name: Fetch pinned deps and build SDK/libc/patched RADV once (shared)
+        env:
+          ORBIT_PS5_DEPS_SRC: ${{ runner.temp }}/ps5-deps-src
+        run: |
+          set -o pipefail
+          bash scripts/setup-ps5-deps.sh --foundation-dir "$STOCK_FOUNDATION" 2>&1 | tee logs/setup-shared-deps.log
+
+      - name: Target A — Build unmodified stock PS5LM baseline (PPSA99575)
+        env:
+          ORBIT_PS5_DEPS_SRC: ${{ runner.temp }}/ps5-deps-src
+        run: |
+          set -o pipefail
+          bash scripts/build-orbit-ps5.sh \
+            --foundation-dir "$STOCK_FOUNDATION" \
+            --output-json logs/target-a-stock-result.json \
+            2>&1 | tee logs/target-a-stock-build.log
+
+      - name: Fetch & link verified third_party sources for Target B (ORBIT foundation)
+        env:
+          ORBIT_PS5_DEPS_SRC: ${{ runner.temp }}/ps5-deps-src
+        run: |
+          set -o pipefail
+          # Reuse exact verified checkouts and archives already fetched for Target A.
+          ORBIT_DIR="$GITHUB_WORKSPACE/source/ps5lm/PS5LM-main"
+          rm -rf "$ORBIT_DIR/third_party/llama.cpp" "$ORBIT_DIR/third_party/ps5-homebrew-ui" "$ORBIT_DIR/third_party/ftpsrv"
+          cp -a "$STOCK_FOUNDATION/third_party/llama.cpp" "$ORBIT_DIR/third_party/llama.cpp"
+          cp -a "$STOCK_FOUNDATION/third_party/ps5-homebrew-ui" "$ORBIT_DIR/third_party/ps5-homebrew-ui"
+          cp -a "$STOCK_FOUNDATION/third_party/ftpsrv" "$ORBIT_DIR/third_party/ftpsrv"
+          # Ensure clean unpatched llama.cpp/ftpsrv (and no copied patch stamps) before Target B build applies patches.
+          for repo in llama.cpp ftpsrv; do
+            rm -f "$ORBIT_DIR/third_party/$repo/.git/ps5lm-patches"
+            git -C "$ORBIT_DIR/third_party/$repo" reset -q --hard HEAD
+            git -C "$ORBIT_DIR/third_party/$repo" clean -q -fd
+          done
+          mkdir -p "$ORBIT_DIR/.deps"
+          cp -a "$STOCK_FOUNDATION/.deps/ps5-exporter-0.2.0.elf" "$ORBIT_DIR/.deps/ps5-exporter-0.2.0.elf"
+          bash scripts/setup-ps5-deps.sh --fetch-only --foundation-dir "$ORBIT_DIR" 2>&1 | tee logs/setup-orbit-deps.log
+
+      - name: Target B — Build ORBIT-identified foundation (PPSA94700)
+        env:
+          ORBIT_PS5_DEPS_SRC: ${{ runner.temp }}/ps5-deps-src
+        run: |
+          set -o pipefail
+          bash scripts/build-orbit-ps5.sh \
+            --foundation-dir "$GITHUB_WORKSPACE/source/ps5lm/PS5LM-main" \
+            --output-json logs/target-b-orbit-result.json \
+            2>&1 | tee logs/target-b-orbit-build.log
+
+      - name: Validate Target B param.json and artifact sizes
+        run: |
+          python3 - <<'PY' | tee logs/metadata-validation.txt
+          import json
+          from pathlib import Path
+          p = Path("source/ps5lm/PS5LM-main/build/app-ps5/title/PPSA94700/sce_sys/param.json")
+          d = json.loads(p.read_text())
+          assert d["titleId"] == "PPSA94700", d["titleId"]
+          assert d["contentId"] == "UP9000-PPSA94700_00-ORBITCOMPANION01", d["contentId"]
+          assert len(d["contentId"]) == 36
+          assert d["localizedParameters"]["en-US"]["titleName"] == "ORBIT"
+          assert "amm" not in d
+          assert d["kernel"]["flexibleMemorySize"] == 268435456
+          assert d["downloadDataSize"] == 16384
+          print("Target B param.json OK:", d["titleId"], d["contentId"], d["localizedParameters"]["en-US"]["titleName"])
+          PY
+
+      - name: Upload logs and static build manifests (always)
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: orbit-ps5-crossbuild-logs
+          path: |
+            logs/
+            source/ps5lm/PS5LM-main/build/app-ps5/*.log
+          if-no-files-found: warn
+
+      - name: Upload Target B ORBIT static title artifacts
+        if: success()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: orbit-ps5-PPSA94700-static
+          path: |
+            source/ps5lm/PS5LM-main/build/app-ps5/title/PPSA94700/
+            source/ps5lm/PS5LM-main/build/app-ps5/launch-PPSA94700.elf
+          if-no-files-found: error
+
+      - name: Validation boundary summary
+        if: always()
+        run: |
+          {
+            echo "## ORBIT-PS5 Cross-Build Validation Boundary"
+            echo "- Static compilation and ELF/fSELF inspection ONLY."
+            echo "- Does NOT download GGUF model weights."
+            echo "- Does NOT prove installation, boot, RADV stability, or inference on PS5 Firmware 14.42."
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -3,7 +3,7 @@
 Each phase produces a **buildable, testable milestone**. Do not advance past a blocking hardware verification gate without recording real console measurements.
 
 > **Target Console:** PS5 Digital Edition · Firmware **14.42** (`UNVERIFIED / REQUIRES HARDWARE TEST`)  
-> **Current Position:** **Phase 2.1A Foundation Fork & Build Preparation Complete** — working PS5 foundation established with provisional ORBIT identity (`PPSA94700`, `/data/ORBIT`, `ORBIT_VERSION 0.2.1`) and reproducible pinned Docker/setup scripts created (`scripts/`). Full PS5 cross-build requires a Debian trixie / LLVM 19 Linux host. Desktop regression: **11/11** passing, 0 warnings. Next: **Phase 2.1B** (integrate `orbit-ps5` C++17 core + first real cross-build).
+> **Current Position:** **Phase 2.1A.1 Cross-Build Pipeline Hardened** — Docker digest, all 40 Debian trixie packages, exact `PS5_Mesa` commit `97859a72269931a8e03df0de999c6960dc21eed0`, and all 3 archive SHA-256 hashes empirically verified; `.github/workflows/orbit-ps5-crossbuild.yml` prepared for Target A (stock `PPSA99575`) + Target B (ORBIT `PPSA94700`). Desktop regression: **11/11** passing, 0 warnings. Gate: run the GitHub Actions workflow (or Docker on Linux) and confirm both Target A & B succeed **before** Phase 2.1B core integration.
 
 ---
 
@@ -93,7 +93,16 @@ Each phase produces a **buildable, testable milestone**. Do not advance past a b
 - Confirmed all 6 upstream repos + archives return HTTP 200 and recorded exact 40-char SHAs & SHA-256 checksums.
 - **Not run here:** PS5 cross-compilation (AI Studio container lacks LLVM 19 / `cmake` / `ninja` / `meson` / SPIR-V tooling / `sudo`).
 
-**Next — Phase 2.1B:** Run `setup-ps5-deps.sh` + baseline & ORBIT-identified builds inside `Dockerfile.ps5-build`, then wire `orbit-ps5` C++17 core into the native PS5 build.
+**Next — Phase 2.1A.1 (below):** Harden and verify the cross-build pipeline before integrating ORBIT core into `main.cpp`.
+
+---
+
+## Phase 2.1A.1 — Cross-Build Verification & Build Pipeline *(HARDENED — Awaiting GitHub Actions / Docker Run)*
+
+**Deliverables:** `docs/PHASE_2_1A_1_BUILD_REPORT.md`, `.github/workflows/orbit-ps5-crossbuild.yml`, hardened `scripts/setup-ps5-deps.sh` & `scripts/build-orbit-ps5.sh`, updated `docs/ORBIT_BUILD_ENVIRONMENT.md`, `docs/BUILD_STATUS.md`.
+- Empirically verified Debian trixie Docker digest, all 40 apt packages (HTTP 200), exact `PS5_Mesa` patched SHA `97859a72269931a8e03df0de999c6960dc21eed0` (`4/4` reverse checks clean), and all 3 archive SHA-256 hashes (`zlib-1.3.2`, `ps5-exporter v0.2.0`, `ps5-opengl-sdk-1.0.0`).
+- Caught and fixed 6 pipeline bugs (Mesa `git am` identity, `ps5-native-tool` copy, `NINJA` wrapper, `ps5-exporter` + `bc7enc_rdo` pre-fetch, `build-orbit-ps5.sh` checks & `eboot-ppr.bin` / `launch-<TITLE_ID>.elf` manifest paths, Target B patch stamp cleanup).
+- **Gate for Phase 2.1B:** **NO-GO until executed** — run `.github/workflows/orbit-ps5-crossbuild.yml` on GitHub Actions (or Docker on x86-64 Linux) and confirm both Target A (stock `PPSA99575`) and Target B (ORBIT `PPSA94700`) pass.
 
 ---
 

@@ -2,8 +2,8 @@
 
 This document tracks **exactly** what builds, what has been tested on desktop, what is stubbed, what upstream PS5LM verified on ≤13.60, and what still requires testing on your **PS5 Digital Edition (Firmware 14.42)**.
 
-> **Phase 2.1A Foundation Fork & Build Preparation Complete.** Transformed `source/ps5lm/PS5LM-main/` into ORBIT's single working PS5 foundation (provisional identity `PPSA94700` / `ORBIT` / `/data/ORBIT` / `orbit-app:` / `ORBIT_VERSION 0.2.1`; original ZIP backups untouched), created reproducible build scripts (`scripts/Dockerfile.ps5-build`, `scripts/setup-ps5-deps.sh`, `scripts/build-orbit-ps5.sh`), and added `docs/ORBIT_FORK_ARCHITECTURE.md`, `docs/ORBIT_BUILD_ENVIRONMENT.md`, `docs/ORBIT_PS5_IDENTITY.md`.  
-> **Build Boundary:** AI Studio container lacks LLVM 19, `cmake`, `ninja`, `meson`, SPIR-V tooling, and `sudo`, so **neither stock PS5LM nor ORBIT-identified PS5 cross-builds were executed here**. **Desktop Baseline:** `orbit-ps5` host builds and **11/11** test groups pass with zero warnings (`libsqlite3-dev` absent, so `SQLITE=1` untested). **Zero FW 14.42 hardware tests have been run.**
+> **Phase 2.1A.1 Cross-Build Pipeline Hardened (`docs/PHASE_2_1A_1_BUILD_REPORT.md`).** Empirically verified the pinned Debian trixie Docker digest (`sha256:62bd423a...`), all 40 apt packages (HTTP 200), exact `PS5_Mesa` patched commit (`97859a72269931a8e03df0de999c6960dc21eed0`, `4/4` reverse checks clean), and all 3 downloadable archive SHA-256 hashes (`zlib-1.3.2`, `ps5-exporter v0.2.0`, `ps5-opengl-sdk-1.0.0`). Hardened `scripts/setup-ps5-deps.sh` & `scripts/build-orbit-ps5.sh`, discovered/pinned `bc7enc_rdo`, fixed 6 bugs, and created `.github/workflows/orbit-ps5-crossbuild.yml` (Target A stock `PPSA99575` + Target B ORBIT `PPSA94700`).  
+> **Build Boundary:** AI Studio lacks LLVM 19, `cmake`, `ninja`, `meson`, SPIR-V tooling, `patch`, `docker`, and `sudo`, so **Docker build, GitHub Actions workflow, Target A, and Target B have NOT been executed yet**. **Desktop Baseline:** `orbit-ps5` host builds and **11/11** test groups pass with zero warnings (`libsqlite3-dev` absent, so `SQLITE=1` untested). **Zero FW 14.42 hardware tests have been run.**
 
 ---
 
@@ -14,10 +14,10 @@ This document tracks **exactly** what builds, what has been tested on desktop, w
 | `g++` (GCC 12.2, C++17) / `make` | Yes | Built `orbit_cli`, `orbit_tests`, and `ps5_entry_stub.cpp` cleanly with zero warnings. |
 | Node.js `v22.24.0` / npm / Vite 8 / TS | Yes | Used to verify root React prototype prior to native pivot. |
 | CPU / RAM / Disk | 2 cores / 4.0 GiB / 283 GB free | Sufficient for `Qwen3.5-0.8B-Q4_K_M` CPU verification (~1.16 GiB peak RSS). |
-| `clang` / `lld` / `cmake` / `ninja` / `meson` | **No** | Required for PS5 cross-compilation (`docs/BUILDING.md`). |
+| `clang` / `ld.lld` / `llvm-config` / `cmake` / `ninja` / `meson` / `patch` / `docker` | **No** | Required for PS5 cross-compilation (`docs/ORBIT_BUILD_ENVIRONMENT.md`). |
 | `libsqlite3-dev` (`sqlite3.h`) / `libcurl` | **No** | Runtime `libsqlite3.so.0` exists, but headers are absent; `SQLITE=1` build could not be executed. |
-| `PS5_PAYLOAD_SDK` / `PS5_Vulkan` / `PS5_Mesa` | **No** | Must be provisioned on an x86-64 Linux build machine. |
-| `PS5LM` git submodules (`third_party/*`) | **No** | Not bundled inside `PS5LM.zip`. |
+| `PS5_PAYLOAD_SDK` / `PS5_Vulkan` / `PS5_Mesa` | **No** | Must be provisioned via `.github/workflows/orbit-ps5-crossbuild.yml` or Docker on x86-64 Linux. |
+| `PS5LM` git submodules (`third_party/*`) | **No** | Not bundled inside `PS5LM.zip`; fetched directly by `scripts/setup-ps5-deps.sh`. |
 | PS5 Digital Edition (FW **14.42**) | **No** | Hardware tests must be executed on user's console. |
 
 ---
