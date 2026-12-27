@@ -1866,7 +1866,7 @@ void Dashboard::draw_chat(gfx::DrawList & l) const {
 
     put(l, f.semibold, "Chat", kLeft, kTitleY, 44, kInk);
     draw_orbit_core(l, kLeft + 150.0f, kTitleY - 14.0f, 16.0f, clock_, rv.severity, orbit_.busy, rv.is_loading);
-    put(l, f.regular, orbit_ui::tone_display_label(orbit_.tone) + "  \xC2\xB7  " + rv.title,
+    put(l, f.regular, std::string(orbit_ui::tone_display_label(orbit_.tone)) + "  \xC2\xB7  " + rv.title,
         kLeft + 184.0f, kTitleY - 6.0f, 21, sc);
     put(l, f.mono, orbit_.endpoint_label, kRight, kTitleY - 6.0f, 19, kInk3, gfx::Align::right);
 
