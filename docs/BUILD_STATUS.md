@@ -2,7 +2,7 @@
 
 This document tracks **exactly** what builds, what has been tested on desktop, what is stubbed, what upstream PS5LM verified on ≤13.60, and what still requires testing on your **PS5 Digital Edition (Firmware 14.42)**.
 
-> **No application source code was modified or rebuilt during this documentation task.**
+> **Phase 1 Desktop Verification Complete.** All `orbit-ps5` host builds, 8/8 automated test groups, `ps5_entry_stub.cpp` host link check, and live `llama-server b12602` + `Qwen3.5-0.8B-Q4_K_M.gguf` tests were executed in this container. No PS5 FW 14.42 hardware tests have been run.
 
 ---
 
@@ -10,8 +10,9 @@ This document tracks **exactly** what builds, what has been tested on desktop, w
 
 | Tool / Dependency | Present? | Notes |
 | :--- | :---: | :--- |
-| `g++` (GCC 12.2, C++17) / `make` | Yes | Used to verify `orbit-ps5` host builds prior to this turn. |
+| `g++` (GCC 12.2, C++17) / `make` | Yes | Built `orbit_cli`, `orbit_tests`, and `ps5_entry_stub.cpp` cleanly with zero warnings. |
 | Node.js `v22.24.0` / npm / Vite 8 / TS | Yes | Used to verify root React prototype prior to native pivot. |
+| CPU / RAM / Disk | 2 cores / 4.0 GiB / 283 GB free | Sufficient for `Qwen3.5-0.8B-Q4_K_M` CPU verification (~1.16 GiB peak RSS). |
 | `clang` / `lld` / `cmake` / `ninja` / `meson` | **No** | Required for PS5 cross-compilation (`docs/BUILDING.md`). |
 | `libsqlite3-dev` / `libcurl` | **No** | `SqliteMemoryStore` is compile-gated (`ORBIT_HAVE_SQLITE3`). |
 | `PS5_PAYLOAD_SDK` / `PS5_Vulkan` / `PS5_Mesa` | **No** | Must be provisioned on an x86-64 Linux build machine. |
@@ -24,21 +25,22 @@ This document tracks **exactly** what builds, what has been tested on desktop, w
 
 | Component / Target | Host Build | Host Tests | PS5 Cross-Build | PS5 ≤13.60 (Upstream) | PS5 **14.42** (ORBIT) | Notes |
 | :--- | :---: | :---: | :---: | :---: | :---: | :--- |
-| **`orbit-ps5` Core (`json_min`, `personality`, `FileMemoryStore`, `game_notes`, `conversation_manager`)** | Built cleanly* | 4/4 test groups passed* | Not run | N/A | **Untested** | *Prior host run: `-std=c++17 -O2 -Wall -Wextra -Wpedantic`, zero warnings. Game notes are in-memory only. |
+| **`orbit-ps5` Core (`json_min`, `personality`, `config_store`, `FileMemoryStore`, `game_notes`, `conversation_manager`)** | **Built cleanly** (0 warnings) | **8/8 groups passed** | Not run | N/A | **Untested** | `-std=c++17 -O2 -Wall -Wextra -Wpedantic`. `ConfigStore` never persists API keys. Game notes are still in-memory only. |
 | **`orbit-ps5` `SqliteMemoryStore`** | **Not built** (no `libsqlite3-dev`) | **Untested** | Not run | N/A | **Untested** | Compile-gated by `ORBIT_HAVE_SQLITE3`. Parameterized queries verified in source. |
-| **`orbit-ps5` `OpenAiHttpProvider` + `PosixHttpTransport`** | Built cleanly* | Mocked transport only | Not run | N/A | **Untested** | **2 bugs found** during audit (`chunked+SSE` interleaving; dropped `Content-Type` header) + no live loopback socket test yet. |
-| **`orbit-ps5` `LlamaCppFutureProvider`** | Header stub | Tested returns `ModelUnavailable` | N/A | N/A | **Untested** | Honest stub — no `llama.cpp` linked yet. |
-| **`orbit-ps5` `ps5_entry_stub.cpp`** | Compiled w/ host `g++`* | N/A | Not run (`prospero-clang++` missing) | N/A | **Untested** | Honest stub with `NullAudioOutput`/`NullAudioInput` and no `libSce*` calls. |
-| **`orbit-ps5/CMakeLists.txt`** | **Not executed** (no `cmake`) | N/A | Not run | N/A | N/A | Written cleanly; `Makefile` was used for host build. |
-| **Root React/Vite Prototype (`src/`, `server.ts`)** | `vite build` + `tsc --noEmit` passed* | Manual/dev only | N/A (not for PS5) | N/A | N/A | Reference UI & future seed for `orbit-client`. |
+| **`orbit-ps5` `OpenAiHttpProvider` + `PosixHttpTransport`** | **Built cleanly** (0 warnings) | **Passed (mock + loopback TCP)** | Not run | N/A | **Untested** | Both audited bugs **fixed & tested** (incremental RFC 7230 chunked decode before SSE emission + preserved response headers). |
+| **`orbit-ps5` `main_cli` + `llama-server b12602` + `Qwen3.5-0.8B-Q4_K_M.gguf`** | **Built cleanly** (0 warnings) | **Live CPU test passed** | N/A | N/A | **Untested** | Load `3,331 ms`, prompt eval `43.35 tok/s`, gen `12.51 tok/s`, RSS `933–1,188 MiB` (`2` cores, `-ngl 0`, `--reasoning off`). Streaming, non-stream JSON, `/remember`, `/tone`, and offline fallback verified. |
+| **`orbit-ps5` `LlamaCppFutureProvider`** | Header stub | Tested returns `ModelUnavailable` | N/A | N/A | **Untested** | Honest stub — no in-process `llama.cpp` linked yet. |
+| **`orbit-ps5` `ps5_entry_stub.cpp`** | **Compiled & linked w/ host `g++`** (0 warnings) | N/A | Not run (`prospero-clang++` missing) | N/A | **Untested** | Honest stub with `NullAudioOutput`/`NullAudioInput` and no `libSce*` calls. |
+| **`orbit-ps5/CMakeLists.txt`** | **Not executed** (no `cmake`) | N/A | Not run | N/A | N/A | Updated with `config_store.cpp` & `Threads::Threads`; `Makefile` used for host build. |
+| **Root React/Vite Prototype (`src/`, `server.ts`)** | `vite build` + `tsc --noEmit` passed* | Manual/dev only | N/A (not for PS5) | N/A | N/A | Reference UI & future seed for `orbit-client` (untouched in Phase 1). |
 | **PS5LM `v0.13.0` (`source/ps5lm/PS5LM-main/`)** | **Not built** (missing submodules/deps) | **Not run** | **Not run** | **Verified by upstream** (`docs/CONSOLE.md`, `docs/AUDIT.md`, FW 13.60) | **Unverified** | Upstream tested `Qwen3.5 9B` (55 tok/s), `0.8B` (207 tok/s), `Ornith-1.5-9B`, `Qwen3.8-27B`, `ftpsrv`, `LoadExec`. |
-| **Unified `orbit-inference` (ORBIT + PS5LM `llama.cpp`)** | Not started | Not started | Not started | Not started | **Unverified** | Planned Phase 1 & Phase 3. |
+| **Unified `orbit-inference` (ORBIT + PS5LM `llama.cpp`)** | Phase 1 HTTP bridge done | Phase 1 passed | Not started | Not started | **Unverified** | Native PS5 RADV integration planned in Phase 3. |
 | **Unified `orbit-server` (Authenticated LAN API)** | Not started | Not started | Not started | Not started | **Unverified** | Planned Phase 5. |
 | **Unified `orbit-vision` (`stb_image` + `mmproj`)** | Not started | Not started | Not started | PS5LM `mmproj` verified on Gemma/MiniCPM-V/d1 | **Unverified** | Planned Phase 6. |
 | **DualSense Audio Out (speaker) / Audio In (mic)** | Not started | Not started | Not started | **Absent in PS5LM** (TV/standard `AudioOut` cues only) | **Unverified** | Planned Phase 7 hardware probe. |
 | **In-Game Overlay / Live Framebuffer Capture** | Not started | Not started | Not started | Absent in both repos | **Unverified** | Planned Phase 8 R&D. |
 
-*\*Verified in this workspace before the current read-only audit turn; not re-executed here to avoid generating build outputs.*
+*\*React prototype was verified prior to the Phase 1 C++ milestone and was not modified in Phase 1.*
 
 ---
 

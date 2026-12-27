@@ -8,8 +8,8 @@
 
 The final product is **ORBIT**, a single unified, offline-first PS5 companion application — not a rebranded PS5LM clone and not a browser-only dashboard.
 
-> **Current Phase: Architecture, Source Audit & Documentation Only.**  
-> PS5LM and existing ORBIT have **not** been merged yet. No application source code has been modified.
+> **Current Phase: Phase 1 Complete (Desktop-Hosted Local Qwen Inference Prototype).**  
+> ORBIT's portable C++17 core now talks to a real local `llama-server` (`b12602`) running `Qwen3.5-0.8B-Q4_K_M.gguf` with SSE streaming, persistent memories, and all 4 personality presets. Native PS5 integration (`PS5LM` merge / FW 14.42 testing) has **not** started yet.
 
 ---
 
@@ -88,8 +88,9 @@ Both original source archives currently reside in the **repository root** (not i
 
 | Capability | Status | Notes |
 | :--- | :--- | :--- |
-| Portable C++17 ORBIT Core (`personality`, `memory_store`, `game_notes`, `conversation_manager`, `json_min`) | **Implemented (host-only prototype)** | Inside `orbit-ps5/src/core/`; game notes are not yet persisted to disk. |
-| OpenAI-compatible HTTP client (`OpenAiHttpProvider` + `PosixHttpTransport`) | **Implemented (host-only, 2 bugs found)** | Chunked+SSE interleaving & missing `Content-Type` capture logged in [docs/TECHNICAL_AUDIT.md](docs/TECHNICAL_AUDIT.md). |
+| Portable C++17 ORBIT Core (`personality`, `memory_store`, `game_notes`, `conversation_manager`, `config_store`, `json_min`) | **Implemented (desktop verified)** | Inside `orbit-ps5/src/core/`; runtime JSON config (env-only API key) added; game notes are still in-memory only. |
+| OpenAI-compatible HTTP client (`OpenAiHttpProvider` + `PosixHttpTransport`) | **Implemented (desktop verified; 2 audited bugs fixed)** | Incremental RFC 7230 chunked decoding before SSE emission + response header preservation (`Content-Type`). Verified against real loopback TCP tests and live `llama-server b12602`. |
+| Local Qwen inference integration (`llama-server b12602` + `Qwen3.5-0.8B-Q4_K_M.gguf`) | **Verified on desktop CPU** | Streaming SSE, non-streaming JSON, multi-turn `/remember` + `/tone`, and offline fallback verified locally (`12.51 tok/s` gen, `43.35 tok/s` prompt eval on 2 CPU cores). No weights bundled in repo. |
 | SQLite3 memory backend (`SqliteMemoryStore`) | **Implemented (compile-gated, untested here)** | Behind `ORBIT_HAVE_SQLITE3`; `libsqlite3-dev` not installed in container. |
 | React/Vite web prototype (`src/`) | **Implemented (visual/client reference)** | Verified web build prior to native pivot; future seed for `orbit-client`. |
 | PS5 native `llama.cpp` / RADV integration (`orbit-inference`) | **Not started (audit complete)** | Currently reserved behind `LlamaCppFutureProvider` stub; PS5LM reference audited. |
@@ -105,9 +106,9 @@ Full build matrix: [docs/BUILD_STATUS.md](docs/BUILD_STATUS.md).
 
 ## Development Roadmap (Summary)
 
-- **Phase 0:** Source verification & environment preparation *(audit done; fetch missing PS5LM submodules/SDK dependencies)*
-- **Phase 1:** Desktop-hosted ORBIT inference prototype using real `llama.cpp` (`d2bceda3d`) + Qwen 3.5 GGUF
-- **Phase 2:** Harden `orbit-core`, fix `PosixHttpTransport` bugs, persist `GameNotesManager`, add `ConfigStore`
+- **Phase 0:** Source verification & environment preparation *(audit complete; PS5 submodules/SDK still needed for Phase 3)*
+- **Phase 1:** Desktop-hosted ORBIT inference prototype using real `llama.cpp` (`b12602`) + `Qwen3.5-0.8B-Q4_K_M.gguf` *(complete — verified end-to-end on desktop CPU)*
+- **Phase 2:** Finish hardening `orbit-core` (`ConfigStore` & HTTP transport fixes done; persist `GameNotesManager` & SQLite verification remaining)
 - **Phase 3:** PS5 inference & runtime integration (`compat_app.c`, RADV, `ftpsrv`, `model_plan`, FW 14.42 bring-up)
 - **Phase 4:** Native ORBIT TV interface (animated core, expandable chat, DualSense + USB keyboard)
 - **Phase 5:** Authenticated phone/laptop remote clients (`orbit-server` + adapted `orbit-client`)
@@ -128,10 +129,15 @@ Requires `g++` (C++17) and `make` (optional: `libsqlite3-dev` for `SQLITE=1`):
 ```sh
 make -C orbit-ps5 all
 make -C orbit-ps5 test
-./orbit-ps5/build/orbit_cli <lan-host> <port> [model]
+# Start a local llama-server (weights are not bundled in this repo):
+LLAMA_SERVER_BIN=/path/to/llama-server ./orbit-ps5/scripts/run-llama-server.sh /path/to/Qwen3.5-0.8B-Q4_K_M.gguf
+# In a second terminal:
+./orbit-ps5/build/orbit_cli --config orbit-ps5/config/orbit.example.json
+# Optional env-only API key (never written to JSON config):
+ORBIT_API_KEY="your-local-key" ./orbit-ps5/build/orbit_cli --config orbit-ps5/config/orbit.example.json --probe-only
 ```
 
-*Status:* `orbit_cli` and `orbit_tests` compile cleanly with `-std=c++17 -O2 -Wall -Wextra -Wpedantic` and pass all 4 unit test groups (`VERIFIED` in container environment prior to this documentation turn; not re-run in this read-only turn to avoid touching build artifacts).
+*Status:* `orbit_cli`, `orbit_tests`, and `ps5_entry_stub.cpp` compile cleanly with `-std=c++17 -O2 -Wall -Wextra -Wpedantic` (zero warnings) and pass **8/8** test groups including loopback TCP chunked/SSE framing, `ConfigStore`, and all 4 tone presets. End-to-end local inference was verified against `llama-server b12602` (`418fe97b5`) and `Qwen3.5-0.8B-Q4_K_M.gguf`.
 
 ### Desktop / Host — Existing React Reference UI (`src/`)
 

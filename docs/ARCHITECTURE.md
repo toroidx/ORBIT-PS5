@@ -3,7 +3,7 @@
 This document defines the target architecture for **ORBIT**, integrating **Qwen** (local weights), **PS5LM `v0.13.0` technology** (native PS5 GPU inference runtime), and **ORBIT** (companion intelligence, memory, game context, UI, voice, vision, and remote LAN access).
 
 > **Evidence Labels:** `VERIFIED IN SOURCE`, `DOCUMENTED BY UPSTREAM`, `EXTERNALLY REPORTED`, `ESTIMATED`, `UNVERIFIED / REQUIRES HARDWARE TEST`.  
-> **Status:** Target design — PS5LM and ORBIT have **not** been merged yet.
+> **Status:** Target PS5 architecture — **Phase 1 desktop-hosted prototype is complete** (`orbit-ps5/` connects cleanly to local `llama-server b12602` + Qwen 3.5). PS5LM native PS5 integration has **not** started yet.
 
 ---
 
@@ -102,7 +102,7 @@ flowchart TB
 
 | Module | Language / Runtime | Core Responsibilities | Reuses From |
 | :--- | :--- | :--- | :--- |
-| **`orbit-core`** | Portable C++17 | `ConversationManager`, `PersonalityConfig` & system prompt builder, `IMemoryStore` (`SqliteMemoryStore` / `FileMemoryStore`), `GameNotesManager`, `ConfigStore`, `IInferenceProvider`, `json_min`, unit tests. | `orbit-ps5/src/core/` & `orbit-ps5/src/providers/` |
+| **`orbit-core`** | Portable C++17 | `ConversationManager`, `PersonalityConfig` & system prompt builder, `IMemoryStore` (`SqliteMemoryStore` / `FileMemoryStore`), `GameNotesManager`, `ConfigStore` *(implemented in Phase 1)*, `IInferenceProvider`, `json_min`, `PosixHttpTransport` *(chunked+SSE & headers fixed)*, unit & loopback tests *(8/8 passing)*. | `orbit-ps5/src/core/` & `orbit-ps5/src/providers/` |
 | **`orbit-inference`** | C++17/C++20 + PS5LM patches | Loads GGUF + optional `mmproj` onto RDNA 2 via `ggml-vulkan` & RADV; applies `model_plan` memory/context/`-ub` planning; handles clean model switches via `LoadExec` (`sceSystemServiceLoadExec`); exposes `IInferenceProvider` to `orbit-core` and loopback inference to `orbit-server`. | `source/ps5lm/PS5LM-main/` (`llama.cpp` `d2bceda3d`, `patches/`, `model_plan.hpp/.cpp`, `PS5_Vulkan`, `PS5_Mesa`) |
 | **`orbit-server`** | C++17/C++20 (single public port) | Single authenticated LAN HTTP/SSE server for phones, laptops, and external OpenAI/Anthropic clients. Handles pairing token auth, request validation, rate/concurrency caps (`1` active generation), ORBIT context injection (opt-in header or dedicated `/orbit/v1/*` routes), memory/game sync, and screenshot upload. | Adapts PS5LM's `cpp-httplib` / `llama-server-impl` activity hooks (`patches/0007`) |
 | **`orbit-ps5`** | C++20 / C (Prospero title) | Native TV UI (minimalist dark canvas, animated circular cyan core, expandable chat drawer, game notes view, virtual keyboard), DualSense + USB keyboard/mouse/CEC input, modular `IAudioOutput`/`IAudioInput`, `compat_app.c` POSIX shims, loopback `ftpsrv` (2123) for large model writes, storage fallback (`/data/ORBIT` vs `/download0/ORBIT`), telemetry (`ps5-exporter` if compatible on 14.42). | `compat_app.c`, `usb_input.hpp/.cpp`, `ftp_writer.hpp/.cpp`, `storage.hpp/.cpp`, `ps5-homebrew-ui` + `ps5-opengl` (symbol-isolated) |

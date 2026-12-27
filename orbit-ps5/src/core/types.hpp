@@ -131,6 +131,7 @@ struct ProviderConfig {
   std::string api_key;  // Optional Bearer token; loaded from runtime config/env, never hardcoded.
   double temperature = 0.5;
   int max_tokens = 512;
+  int context_size = 4096;
   bool stream = true;
   int connect_timeout_ms = 4000;
   int read_timeout_ms = 30000;

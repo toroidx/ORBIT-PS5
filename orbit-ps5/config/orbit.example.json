@@ -1,0 +1,27 @@
+{
+  "model_preset": "qwen3.5-0.8b",
+  "memory_path": "orbit_local_memory.json",
+  "conversation_id": "cli-session",
+  "api_key_env": "ORBIT_API_KEY",
+  "provider": {
+    "host": "127.0.0.1",
+    "port": 8080,
+    "path_prefix": "/v1",
+    "model": "",
+    "temperature": 0.5,
+    "max_tokens": 384,
+    "context_size": 4096,
+    "stream": true,
+    "connect_timeout_ms": 4000,
+    "read_timeout_ms": 60000,
+    "max_retries": 1,
+    "retry_backoff_ms": 300,
+    "auto_fallback_offline": true
+  },
+  "personality": {
+    "assistant_name": "ORBIT",
+    "tone": "quiet_jarvis",
+    "verbosity": "brief",
+    "custom_instructions": "Never claim to read live PS5 gameplay frames or DualSense hardware unless a verified platform module provides them."
+  }
+}

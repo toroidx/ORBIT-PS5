@@ -24,6 +24,7 @@ BUILD_DIR := build
 CORE_SRCS := \
 	src/core/json_min.cpp \
 	src/core/personality.cpp \
+	src/core/config_store.cpp \
 	src/core/memory_store.cpp \
 	src/core/game_notes.cpp \
 	src/core/conversation_manager.cpp \
@@ -46,7 +47,7 @@ cli: $(CORE_OBJS) src/app/main_cli.cpp
 
 test: $(CORE_OBJS) tests/orbit_core_tests.cpp
 	@mkdir -p $(BUILD_DIR)
-	$(CXX) $(CXXFLAGS) $(CORE_OBJS) tests/orbit_core_tests.cpp -o $(BUILD_DIR)/orbit_tests $(LDFLAGS)
+	$(CXX) $(CXXFLAGS) $(CORE_OBJS) tests/orbit_core_tests.cpp -o $(BUILD_DIR)/orbit_tests -pthread $(LDFLAGS)
 	./$(BUILD_DIR)/orbit_tests
 
 # Cross-compile entry stub using ps5-payload-sdk toolchain when present.

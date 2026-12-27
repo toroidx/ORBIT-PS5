@@ -3,7 +3,7 @@
 Each phase produces a **buildable, testable milestone**. Do not advance past a blocking hardware verification gate without recording real console measurements.
 
 > **Target Console:** PS5 Digital Edition · Firmware **14.42** (`UNVERIFIED / REQUIRES HARDWARE TEST`)  
-> **Current Position:** Audit & Documentation Complete (end of Phase 0 planning) — **no code merged yet**.
+> **Current Position:** **Phase 1 Complete** — Desktop-hosted ORBIT C++17 core verified end-to-end against real `llama-server b12602` + `Qwen3.5-0.8B-Q4_K_M.gguf`. PS5LM native PS5 merge has **not** started yet.
 
 ---
 
@@ -31,24 +31,23 @@ Each phase produces a **buildable, testable milestone**. Do not advance past a b
 
 ---
 
-## Phase 1 — Desktop-Hosted ORBIT Inference Prototype *(Smallest Meaningful Milestone)*
+## Phase 1 — Desktop-Hosted ORBIT Inference Prototype *(COMPLETE — Desktop CPU Verified)*
 
-**Goal:** Prove ORBIT Core + real `llama.cpp` (`d2bceda3d`) + **Qwen 3.5** end-to-end on desktop Linux **before** touching PS5 cross-compilation.
+**Goal:** Prove ORBIT Core + real `llama.cpp` (`b12602` baseline of PS5LM's `d2bceda3d`) + **Qwen 3.5** end-to-end on desktop Linux **before** touching PS5 cross-compilation.
 
 - **Components / Files:**
-  - `orbit-ps5/src/app/main_cli.cpp`
-  - `orbit-ps5/src/core/` (unchanged initially)
-  - `orbit-ps5/src/providers/openai_http_provider.cpp` & `posix_http_transport.cpp`
-  - Desktop-compiled `llama-server` from pinned `llama.cpp` `d2bceda3d` (with PS5LM's non-PS5 patches optional)
-- **Dependencies:** `cmake`, `clang`/`g++`, local GGUF download (`Qwen3.5-0.8B-Q4_K_M.gguf` or `Qwen3.5-4B-Q4_K_M.gguf`, then `Qwen3.5-9B-Q4_K_M.gguf`).
-- **Tasks:**
-  1. Build `llama-server` on desktop from pinned commit `d2bceda3d`.
-  2. Download `Qwen3.5-9B-Q4_K_M.gguf` (plus optional `mmproj-F16.gguf` / `mmproj-BF16.gguf`).
-  3. Run `./orbit-ps5/build/orbit_cli 127.0.0.1 8080` against desktop `llama-server` with personality, `/remember`, and active game notes.
-  4. Verify SSE streaming, Bearer API key auth (`--api-key`), and fallback behavior when `llama-server` stops.
-- **Acceptance Criteria:**
-  - Interactive multi-turn conversation with Qwen 3.5 streams tokens smoothly, recalls `/remember` facts across CLI restarts, and fails honestly when the server is stopped.
-- **Risks / Open Questions:** None platform-specific; catches protocol bugs immediately before PS5 deployment.
+  - `orbit-ps5/src/app/main_cli.cpp` *(updated with runtime config, CLI flags, `/tone`, `/remember`, `/status`, `--probe-only`, `--once`)*
+  - `orbit-ps5/src/core/config_store.hpp/.cpp` *(added — portable JSON config, model presets, env-only API key resolution)*
+  - `orbit-ps5/src/providers/http_transport.hpp`, `posix_http_transport.cpp`, `openai_http_provider.cpp` *(fixed chunked+SSE framing & header preservation)*
+  - `orbit-ps5/config/orbit.example.json` & `orbit-ps5/scripts/run-llama-server.sh`
+  - Prebuilt `llama-server` (`b12602`, commit `418fe97b5`) + `Qwen3.5-0.8B-Q4_K_M.gguf` *(tested in `/tmp/`, never bundled)*
+- **Completed Verification:**
+  1. Verified `GET /v1/models` discovery, streaming SSE (`--once`), non-streaming JSON (`--no-stream`), multi-turn `/remember` + `/tone tactical_coop` recall, and honest offline fallback on connection refused.
+  2. Verified `ConfigStore` atomic roundtrip & env-only API key handling (never writes secrets to JSON).
+  3. Measured `llama-server b12602` CPU baseline (2 cores, `-ngl 0`, `--reasoning off`): **3,331 ms** load, **43.35 tok/s** prompt eval, **12.51 tok/s** generation, **~933–1,188 MiB** RSS.
+- **Remaining Follow-ups (Optional / Larger Hardware):**
+  - Test `Qwen3.5-4B-Q4_K_M.gguf` and `Qwen3.5-9B-Q4_K_M.gguf` on a machine with sufficient RAM/GPU.
+  - Test Bearer `--api-key` live against `llama-server` (already verified via loopback TCP test in `orbit_tests`).
 
 ---
 
@@ -65,12 +64,12 @@ Each phase produces a **buildable, testable milestone**. Do not advance past a b
   - `orbit-ps5/tests/orbit_core_tests.cpp` *(add real loopback TCP integration test)*
 - **Dependencies:** `g++` (C++17), `make`, optional `libsqlite3-dev`.
 - **Tasks:**
-  1. Fix `posix_http_transport.cpp` so chunked transfer decoding happens **before** SSE line splitting.
-  2. Expose response headers (`Content-Type`) on `HttpResponse`.
-  3. Implement `ConfigStore` (atomic writes via temp-file + `std::rename`, echoing PS5LM's `write_whole()`).
+  1. ~~Fix `posix_http_transport.cpp` so chunked transfer decoding happens **before** SSE line splitting.~~ *(Done in Phase 1)*
+  2. ~~Expose response headers (`Content-Type`) on `HttpResponse`.~~ *(Done in Phase 1)*
+  3. ~~Implement `ConfigStore` (atomic writes via temp-file + `std::rename`, echoing PS5LM's `write_whole()`).~~ *(Done in Phase 1)*
   4. Persist `GameNotesManager` to JSON and SQLite3 (`games`, `game_checklists`, `game_guides` tables).
   5. Add multi-conversation ID support (separate PS5 / phone / laptop threads or shared room).
-  6. Add unit + loopback TCP integration tests (`GET /v1/models`, `POST /v1/chat/completions`, chunked SSE, 401/404, timeouts).
+  6. ~~Add unit + loopback TCP integration tests (`GET /v1/models`, `POST /v1/chat/completions`, chunked SSE, timeouts).~~ *(Done in Phase 1; add SQLite3 + `GameNotes` persistence tests next)*
 - **Acceptance Criteria:**
   - `make -C orbit-ps5 all && make -C orbit-ps5 test` (and `SQLITE=1` where available) pass with zero `-Wall -Wextra -Wpedantic` warnings.
   - Game profiles, checklists, memories, and config survive process restarts.

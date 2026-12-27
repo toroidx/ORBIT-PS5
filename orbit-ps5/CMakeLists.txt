@@ -13,6 +13,7 @@ option(ORBIT_BUILD_PS5_STUB "Compile PS5 entry stub (no invented SDK headers)" O
 set(ORBIT_CORE_SOURCES
     src/core/json_min.cpp
     src/core/personality.cpp
+    src/core/config_store.cpp
     src/core/memory_store.cpp
     src/core/game_notes.cpp
     src/core/conversation_manager.cpp
@@ -36,9 +37,10 @@ if(ORBIT_BUILD_CLI)
 endif()
 
 if(ORBIT_BUILD_TESTS)
+    find_package(Threads REQUIRED)
     enable_testing()
     add_executable(orbit_tests tests/orbit_core_tests.cpp)
-    target_link_libraries(orbit_tests PRIVATE orbit_core)
+    target_link_libraries(orbit_tests PRIVATE orbit_core Threads::Threads)
     add_test(NAME orbit_core_tests COMMAND orbit_tests)
 endif()
 

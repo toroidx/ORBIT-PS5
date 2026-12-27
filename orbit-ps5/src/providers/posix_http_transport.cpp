@@ -15,6 +15,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <sstream>
 
 namespace orbit {
@@ -29,6 +30,12 @@ std::int64_t monotonic_ms() {
 std::string to_lower(std::string s) {
   std::transform(s.begin(), s.end(), s.begin(),
                  [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  return s;
+}
+
+std::string trim_ows(std::string s) {
+  while (!s.empty() && (s.front() == ' ' || s.front() == '\t')) s.erase(s.begin());
+  while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\r')) s.pop_back();
   return s;
 }
 
@@ -80,7 +87,8 @@ int connect_with_timeout(const std::string& host,
     pfd.events = POLLOUT;
     const int pr = poll(&pfd, 1, timeout_ms);
     if (pr <= 0) {
-      error_out = pr == 0 ? "Connection timed out" : std::string("Poll failed: ") + std::strerror(errno);
+      error_out = pr == 0 ? "Connection timed out"
+                          : std::string("Poll failed: ") + std::strerror(errno);
       close(fd);
       continue;
     }
@@ -119,7 +127,8 @@ bool send_all(int fd, const std::string& data, int timeout_ms, std::string& erro
     pfd.events = POLLOUT;
     const int pr = poll(&pfd, 1, remaining);
     if (pr <= 0) {
-      error_out = pr == 0 ? "Send timed out" : std::string("Send poll failed: ") + std::strerror(errno);
+      error_out = pr == 0 ? "Send timed out"
+                          : std::string("Send poll failed: ") + std::strerror(errno);
       return false;
     }
     const ssize_t n = send(fd, data.data() + sent, data.size() - sent, 0);
@@ -133,28 +142,140 @@ bool send_all(int fd, const std::string& data, int timeout_ms, std::string& erro
   return true;
 }
 
-std::string decode_chunked(const std::string& raw) {
-  std::string out;
-  std::size_t pos = 0;
-  while (pos < raw.size()) {
-    const std::size_t crlf = raw.find("\r\n", pos);
-    if (crlf == std::string::npos) break;
-    std::string size_line = raw.substr(pos, crlf - pos);
-    const std::size_t semi = size_line.find(';');
-    if (semi != std::string::npos) size_line = size_line.substr(0, semi);
-    char* endptr = nullptr;
-    const unsigned long chunk_len = std::strtoul(size_line.c_str(), &endptr, 16);
-    if (!endptr || chunk_len == 0) break;
-    pos = crlf + 2;
-    if (pos + chunk_len > raw.size()) {
-      out.append(raw, pos, raw.size() - pos);
-      break;
+// Incremental RFC 7230 chunked transfer decoder.
+// Decodes framing strictly before body accumulation or SSE line parsing so chunk-size
+// markers and split boundaries never leak into event payloads.
+class ChunkedDecoder {
+ public:
+  bool done() const { return state_ == State::Done; }
+  bool failed() const { return state_ == State::Error; }
+  const std::string& error() const { return error_; }
+
+  void feed(const char* data, std::size_t len, std::string& decoded_out) {
+    if (len == 0 || state_ == State::Done || state_ == State::Error) return;
+    buf_.append(data, len);
+
+    while (state_ != State::Done && state_ != State::Error) {
+      if (state_ == State::ReadSize) {
+        const std::size_t lf = buf_.find('\n');
+        if (lf == std::string::npos) return;
+        std::string line = buf_.substr(0, lf);
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        buf_.erase(0, lf + 1);
+
+        const std::size_t semi = line.find(';');
+        if (semi != std::string::npos) line = line.substr(0, semi);
+        line = trim_ows(line);
+        if (line.empty()) {
+          fail("Empty HTTP chunk size line");
+          return;
+        }
+        for (unsigned char c : line) {
+          if (!std::isxdigit(c)) {
+            fail("Invalid hex digit in HTTP chunk size");
+            return;
+          }
+        }
+
+        errno = 0;
+        char* endptr = nullptr;
+        const unsigned long long chunk_len = std::strtoull(line.c_str(), &endptr, 16);
+        if (errno == ERANGE || endptr == nullptr || *endptr != '\0' ||
+            chunk_len > kMaxSingleChunkBytes) {
+          fail("HTTP chunk size out of bounds");
+          return;
+        }
+
+        if (chunk_len == 0) {
+          state_ = State::ReadTrailers;
+        } else {
+          remaining_ = static_cast<std::size_t>(chunk_len);
+          state_ = State::ReadData;
+        }
+      } else if (state_ == State::ReadData) {
+        if (buf_.empty()) return;
+        const std::size_t take = std::min(remaining_, buf_.size());
+        decoded_out.append(buf_, 0, take);
+        buf_.erase(0, take);
+        remaining_ -= take;
+        if (remaining_ == 0) {
+          state_ = State::ReadDataCrlf;
+        }
+      } else if (state_ == State::ReadDataCrlf) {
+        if (buf_.empty()) return;
+        if (buf_.front() == '\r') {
+          if (buf_.size() < 2) return;
+          if (buf_[1] != '\n') {
+            fail("Malformed CRLF after HTTP chunk data");
+            return;
+          }
+          buf_.erase(0, 2);
+        } else if (buf_.front() == '\n') {
+          buf_.erase(0, 1);
+        } else {
+          fail("Missing line terminator after HTTP chunk data");
+          return;
+        }
+        state_ = State::ReadSize;
+      } else if (state_ == State::ReadTrailers) {
+        const std::size_t lf = buf_.find('\n');
+        if (lf == std::string::npos) return;
+        std::string line = buf_.substr(0, lf);
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        buf_.erase(0, lf + 1);
+        if (line.empty()) {
+          state_ = State::Done;
+          return;
+        }
+      }
     }
-    out.append(raw, pos, chunk_len);
-    pos += chunk_len + 2;  // skip trailing CRLF
   }
-  return out;
-}
+
+ private:
+  enum class State { ReadSize, ReadData, ReadDataCrlf, ReadTrailers, Done, Error };
+  static constexpr unsigned long long kMaxSingleChunkBytes = 64ULL * 1024ULL * 1024ULL;
+
+  State state_ = State::ReadSize;
+  std::size_t remaining_ = 0;
+  std::string buf_;
+  std::string error_;
+
+  void fail(const char* msg) {
+    state_ = State::Error;
+    error_ = msg;
+  }
+};
+
+// Buffers decoded response bytes and emits complete lines (stripping trailing \r).
+// Handles multiple lines per read, lines split across reads, and trailing EOF flush.
+class LineEmitter {
+ public:
+  explicit LineEmitter(const std::function<void(const std::string&)>& cb) : cb_(cb) {}
+
+  void feed(const std::string& bytes) {
+    if (!cb_ || bytes.empty()) return;
+    buf_.append(bytes);
+    std::size_t nl = std::string::npos;
+    while ((nl = buf_.find('\n')) != std::string::npos) {
+      std::string line = buf_.substr(0, nl);
+      if (!line.empty() && line.back() == '\r') line.pop_back();
+      buf_.erase(0, nl + 1);
+      cb_(line);
+    }
+  }
+
+  void flush() {
+    if (!cb_ || buf_.empty()) return;
+    std::string line = std::move(buf_);
+    buf_.clear();
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    cb_(line);
+  }
+
+ private:
+  const std::function<void(const std::string&)>& cb_;
+  std::string buf_;
+};
 
 }  // namespace
 
@@ -198,22 +319,49 @@ HttpResponse PosixHttpTransport::execute(const HttpRequest& request) {
     return resp;
   }
 
-  std::string raw_buffer;
+  std::string header_buf;
   bool headers_parsed = false;
   bool is_chunked = false;
-  std::size_t content_length = 0;
   bool has_length = false;
-  std::string sse_line_buf;
+  std::size_t content_length = 0;
+
+  ChunkedDecoder chunk_decoder;
+  LineEmitter line_emitter(request.on_line);
+
+  auto consume_body_bytes = [&](const char* data, std::size_t len) -> bool {
+    if (len == 0) return true;
+    std::string decoded;
+    if (is_chunked) {
+      chunk_decoder.feed(data, len, decoded);
+      if (chunk_decoder.failed()) {
+        resp.error = chunk_decoder.error();
+        return false;
+      }
+    } else {
+      decoded.assign(data, len);
+      if (has_length && resp.body.size() + decoded.size() > content_length) {
+        decoded.resize(content_length - resp.body.size());
+      }
+    }
+    if (!decoded.empty()) {
+      resp.body.append(decoded);
+      if (request.on_line) {
+        line_emitter.feed(decoded);
+      }
+    }
+    return true;
+  };
 
   const std::int64_t read_deadline = monotonic_ms() + request.read_timeout_ms;
   char chunk[4096];
+  bool transport_failed = false;
 
   while (true) {
     const int remaining = static_cast<int>(read_deadline - monotonic_ms());
     if (remaining <= 0) {
-      close(fd);
       resp.error = "Read timed out";
-      return resp;
+      transport_failed = true;
+      break;
     }
 
     struct pollfd pfd {};
@@ -222,79 +370,96 @@ HttpResponse PosixHttpTransport::execute(const HttpRequest& request) {
     const int pr = poll(&pfd, 1, remaining);
     if (pr < 0) {
       if (errno == EINTR) continue;
-      close(fd);
       resp.error = std::string("Receive poll failed: ") + std::strerror(errno);
-      return resp;
+      transport_failed = true;
+      break;
     }
     if (pr == 0) {
-      close(fd);
       resp.error = "Read timed out";
-      return resp;
+      transport_failed = true;
+      break;
     }
 
     const ssize_t n = recv(fd, chunk, sizeof(chunk), 0);
     if (n < 0) {
       if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) continue;
-      close(fd);
       resp.error = std::string("Receive failed: ") + std::strerror(errno);
-      return resp;
+      transport_failed = true;
+      break;
     }
     if (n == 0) break;  // EOF
 
-    raw_buffer.append(chunk, static_cast<std::size_t>(n));
-
-    const bool was_headers_parsed = headers_parsed;
     if (!headers_parsed) {
-      const std::size_t hdr_end = raw_buffer.find("\r\n\r\n");
-      if (hdr_end != std::string::npos) {
-        headers_parsed = true;
-        const std::string header_block = raw_buffer.substr(0, hdr_end);
-        const std::string initial_body = raw_buffer.substr(hdr_end + 4);
-        raw_buffer = initial_body;
-        if (request.on_line) {
-          sse_line_buf = initial_body;
+      header_buf.append(chunk, static_cast<std::size_t>(n));
+      std::size_t hdr_end = header_buf.find("\r\n\r\n");
+      std::size_t sep_len = 4;
+      if (hdr_end == std::string::npos) {
+        hdr_end = header_buf.find("\n\n");
+        sep_len = 2;
+      }
+      if (hdr_end == std::string::npos) {
+        if (header_buf.size() > 65536) {
+          resp.error = "HTTP response headers exceeded maximum size";
+          transport_failed = true;
+          break;
         }
+        continue;
+      }
 
-        std::istringstream hss(header_block);
-        std::string line;
-        if (std::getline(hss, line)) {
-          // HTTP/1.1 200 OK
-          const std::size_t sp = line.find(' ');
-          if (sp != std::string::npos) {
-            resp.status_code = std::atoi(line.c_str() + sp + 1);
-          }
+      headers_parsed = true;
+      const std::string header_block = header_buf.substr(0, hdr_end);
+      const std::string initial_body = header_buf.substr(hdr_end + sep_len);
+      header_buf.clear();
+
+      std::istringstream hss(header_block);
+      std::string line;
+      if (std::getline(hss, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        const std::size_t sp = line.find(' ');
+        if (sp != std::string::npos) {
+          resp.status_code = std::atoi(line.c_str() + sp + 1);
         }
-        while (std::getline(hss, line)) {
-          if (!line.empty() && line.back() == '\r') line.pop_back();
-          const std::size_t colon = line.find(':');
-          if (colon == std::string::npos) continue;
-          const std::string key = to_lower(line.substr(0, colon));
-          std::string val = line.substr(colon + 1);
-          while (!val.empty() && (val.front() == ' ' || val.front() == '\t')) val.erase(val.begin());
-          if (key == "transfer-encoding" && to_lower(val).find("chunked") != std::string::npos) {
-            is_chunked = true;
-          } else if (key == "content-length") {
-            content_length = static_cast<std::size_t>(std::strtoull(val.c_str(), nullptr, 10));
+      }
+      while (std::getline(hss, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        const std::size_t colon = line.find(':');
+        if (colon == std::string::npos) continue;
+        const std::string key = to_lower(trim_ows(line.substr(0, colon)));
+        const std::string val = trim_ows(line.substr(colon + 1));
+        resp.headers.emplace_back(key, val);
+
+        if (key == "transfer-encoding" && to_lower(val).find("chunked") != std::string::npos) {
+          is_chunked = true;
+        } else if (key == "content-length") {
+          errno = 0;
+          char* endptr = nullptr;
+          const unsigned long long len = std::strtoull(val.c_str(), &endptr, 10);
+          if (errno == 0 && endptr != nullptr && *endptr == '\0' &&
+              len <= static_cast<unsigned long long>(std::numeric_limits<std::size_t>::max())) {
+            content_length = static_cast<std::size_t>(len);
             has_length = true;
           }
         }
       }
+
+      // Per RFC 7230 §3.3.3, Transfer-Encoding takes precedence over Content-Length.
+      if (is_chunked) {
+        has_length = false;
+      }
+
+      if (!consume_body_bytes(initial_body.data(), initial_body.size())) {
+        transport_failed = true;
+        break;
+      }
+    } else {
+      if (!consume_body_bytes(chunk, static_cast<std::size_t>(n))) {
+        transport_failed = true;
+        break;
+      }
     }
 
-    if (headers_parsed && request.on_line) {
-      if (was_headers_parsed) {
-        sse_line_buf.append(chunk, static_cast<std::size_t>(n));
-      }
-      std::size_t nl;
-      while ((nl = sse_line_buf.find('\n')) != std::string::npos) {
-        std::string line = sse_line_buf.substr(0, nl);
-        if (!line.empty() && line.back() == '\r') line.pop_back();
-        sse_line_buf.erase(0, nl + 1);
-        request.on_line(line);
-      }
-    }
-
-    if (headers_parsed && has_length && raw_buffer.size() >= content_length) {
+    if ((is_chunked && chunk_decoder.done()) ||
+        (has_length && resp.body.size() >= content_length)) {
       break;
     }
   }
@@ -302,13 +467,21 @@ HttpResponse PosixHttpTransport::execute(const HttpRequest& request) {
   close(fd);
   resp.latency_ms = monotonic_ms() - started;
 
+  if (transport_failed) {
+    return resp;
+  }
+
   if (!headers_parsed) {
     resp.error = "Incomplete HTTP response received";
     return resp;
   }
 
+  // Safely flush a final trailing event line that arrived without a terminating '\n'.
+  if (request.on_line) {
+    line_emitter.flush();
+  }
+
   resp.transport_ok = true;
-  resp.body = is_chunked ? decode_chunked(raw_buffer) : raw_buffer;
   return resp;
 }
 

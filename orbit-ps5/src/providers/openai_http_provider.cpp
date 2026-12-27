@@ -276,6 +276,10 @@ InferenceResponse OpenAiHttpProvider::complete(const InferenceRequest& request) 
       return out;
     }
 
+    const std::string content_type = to_lower_copy(resp.get_header("content-type"));
+    const bool is_sse_response =
+        content_type.find("text/event-stream") != std::string::npos;
+
     // Streaming SSE response succeeded.
     if (config_.stream && !streamed_text.empty()) {
       out.ok = true;
@@ -287,11 +291,18 @@ InferenceResponse OpenAiHttpProvider::complete(const InferenceRequest& request) 
       return out;
     }
 
+    if (config_.stream && is_sse_response && streamed_text.empty()) {
+      out.status.state = EndpointState::ModelUnavailable;
+      out.error = "SSE stream ended without any content tokens";
+      return out;
+    }
+
     // Standard JSON completion fallback (also handles servers that ignore stream:true).
     const auto parsed = json::parse(resp.body);
     if (!parsed.ok || !parsed.value.is_object()) {
       out.status.state = EndpointState::ModelUnavailable;
-      out.error = "Malformed JSON response from inference server";
+      out.error = is_sse_response ? "Malformed SSE response from inference server"
+                                  : "Malformed JSON response from inference server";
       return out;
     }
 

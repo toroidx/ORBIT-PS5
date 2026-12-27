@@ -25,8 +25,16 @@ struct HttpResponse {
   bool transport_ok = false;
   int status_code = 0;
   std::int64_t latency_ms = -1;
+  std::vector<std::pair<std::string, std::string>> headers;  // Lowercased header names
   std::string body;
   std::string error;
+
+  std::string get_header(const std::string& lower_name) const {
+    for (const auto& h : headers) {
+      if (h.first == lower_name) return h.second;
+    }
+    return {};
+  }
 };
 
 class IHttpTransport {
