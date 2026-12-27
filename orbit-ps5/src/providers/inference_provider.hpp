@@ -1,6 +1,9 @@
 #pragma once
 
+#include <atomic>
+#include <cstdint>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -8,11 +11,21 @@
 
 namespace orbit {
 
+struct ImageAttachment {
+  std::string mime_type;  // "image/jpeg" or "image/png"
+  std::string label;
+  std::shared_ptr<const std::vector<std::uint8_t>> encoded_bytes;
+};
+
 struct InferenceRequest {
   std::string system_prompt;
   std::vector<ChatMessage> messages;
   std::vector<MemoryEntry> memories;
   const GameProfile* active_game = nullptr;
+  // Attached strictly to the trailing user turn to preserve system/history KV prefix caching.
+  std::vector<ImageAttachment> images;
+  // Optional cooperative cancellation flag (used to preempt background visual jobs).
+  std::shared_ptr<std::atomic<bool>> cancel_flag;
   std::function<void(const std::string& delta)> on_delta;
 };
 

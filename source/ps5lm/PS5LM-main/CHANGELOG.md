@@ -7,6 +7,16 @@ Entries below `[0.13.0]` document upstream PS5LM history by cobanov.
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-27
+
+### Changed
+- Incremented `ORBIT_VERSION` from `0.2.1` to `0.2.2` and PS5 `param.json` `contentVersion` from `01.002.001` to `01.002.002` (`(major+1).minor.patch` convention; Title ID `PPSA94700` and Content ID unchanged).
+- Added `orbit_version` and `content_version` fields to CI build manifests (`scripts/build-orbit-ps5.sh`, `scripts/verify-orbit-artifact.sh`) and enforced `contentVersion` consistency during artifact verification.
+- Updated deployment, identity, and release documentation for `0.2.2` / `01.002.002`.
+
+### Added
+- Version-consistency test (`scripts/test-version-consistency.sh`, wired into `scripts/test-orbit-app-host.sh`) preventing hardcoded version drift across the dashboard, logs, diagnostics, `param.json`, changelog, scripts, and docs.
+
 ## [0.2.1] - 2026-12-27
 
 ### Added

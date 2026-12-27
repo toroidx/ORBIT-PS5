@@ -8,7 +8,7 @@ This directory (`source/ps5lm/PS5LM-main/`) is **ORBIT's working PS5 foundation*
   - Title Name: `ORBIT`
   - Title ID: `PPSA94700` *(provisional — verify non-collision on target PS5)*
   - Content ID: `UP9000-PPSA94700_00-ORBITCOMPANION01`
-  - Version: `0.2.1` (`ORBIT_VERSION`; `PS5LM_VERSION` aliased temporarily)
+  - Version: `0.2.2` (`ORBIT_VERSION`, `param.json` `contentVersion`: `01.002.002`; `PS5LM_VERSION` aliased temporarily)
   - Storage: `/data/ORBIT` (fallback `/download0/ORBIT`)
   - Log prefix: `orbit-app:`
 - **Unmodified low-level layers:** All 75 patches under `patches/` (`52` root, `10` fleet, `4` ftpsrv, `4` mesa, `5` sdk), Vulkan/RADV integration, `cpp_runtime.cpp`, `heap_info.*`, `log_sink.*`, and `model_plan.*` are preserved intact.

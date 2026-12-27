@@ -18,6 +18,9 @@ set(ORBIT_CORE_SOURCES
     src/core/game_notes.cpp
     src/core/conversation_manager.cpp
     src/core/resource_manager.cpp
+    src/core/visual_input.cpp
+    src/core/lan_frame_ingest.cpp
+    src/core/inference_scheduler.cpp
     src/providers/posix_http_transport.cpp
     src/providers/openai_http_provider.cpp
 )
@@ -46,6 +49,9 @@ if(ORBIT_BUILD_TESTS)
     add_executable(resource_manager_tests tests/resource_manager_tests.cpp)
     target_link_libraries(resource_manager_tests PRIVATE orbit_core Threads::Threads)
     add_test(NAME resource_manager_tests COMMAND resource_manager_tests)
+    add_executable(visual_input_tests tests/visual_input_tests.cpp)
+    target_link_libraries(visual_input_tests PRIVATE orbit_core Threads::Threads)
+    add_test(NAME visual_input_tests COMMAND visual_input_tests)
 endif()
 
 if(ORBIT_BUILD_PS5_STUB)

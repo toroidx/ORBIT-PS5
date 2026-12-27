@@ -22,8 +22,8 @@ zip="$out/orbit-app-v$version.zip"
 [ -f "$app/eboot.bin" ] || { echo "release-app: build it first (scripts/build-app.sh)" >&2; exit 1; }
 grep -q "^## \[$version\]" "$root/CHANGELOG.md" || { echo "release-app: CHANGELOG.md has no [$version] entry" >&2; exit 1; }
 # The console compares contentVersion (NN.NNN.NNN) to tell an installed copy is
-# outdated: major+1, minor, patch, so 0.2.1 ships as 01.002.001 (strictly greater
-# than the initial 00.021.000 test build).
+# outdated: major+1, minor, patch, so 0.2.2 ships as 01.002.002 (strictly greater
+# than 0.2.1 / 01.002.001 and the initial 00.021.000 test build).
 IFS=. read -r major minor patch <<< "$version"
 content=$(printf '%02d.%03d.%03d' $((major + 1)) "$minor" "$patch")
 grep -q "\"contentVersion\": \"$content\"" "$root/ps5/app/sce_sys/param.json" ||

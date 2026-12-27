@@ -117,19 +117,31 @@ int connect_with_timeout(const std::string& host,
   return connected_fd;
 }
 
-bool send_all(int fd, const std::string& data, int timeout_ms, std::string& error_out) {
+bool send_all(int fd,
+              const std::string& data,
+              int timeout_ms,
+              const std::shared_ptr<std::atomic<bool>>& cancel_flag,
+              std::string& error_out) {
   std::size_t sent = 0;
   const std::int64_t deadline = monotonic_ms() + timeout_ms;
   while (sent < data.size()) {
+    if (cancel_flag && cancel_flag->load()) {
+      error_out = "Request cancelled";
+      return false;
+    }
     const int remaining = static_cast<int>(deadline - monotonic_ms());
     if (remaining <= 0) {
       error_out = "Send timed out";
       return false;
     }
+    const int wait_ms = cancel_flag ? std::min(remaining, 100) : remaining;
     struct pollfd pfd {};
     pfd.fd = fd;
     pfd.events = POLLOUT;
-    const int pr = poll(&pfd, 1, remaining);
+    const int pr = poll(&pfd, 1, wait_ms);
+    if (pr == 0 && cancel_flag) {
+      continue;
+    }
     if (pr <= 0) {
       error_out = pr == 0 ? "Send timed out"
                           : std::string("Send poll failed: ") + std::strerror(errno);
@@ -317,7 +329,7 @@ HttpResponse PosixHttpTransport::execute(const HttpRequest& request) {
     req_stream << request.body;
   }
 
-  if (!send_all(fd, req_stream.str(), request.connect_timeout_ms, err)) {
+  if (!send_all(fd, req_stream.str(), request.connect_timeout_ms, request.cancel_flag, err)) {
     close(fd);
     resp.error = err;
     return resp;
@@ -361,6 +373,11 @@ HttpResponse PosixHttpTransport::execute(const HttpRequest& request) {
   bool transport_failed = false;
 
   while (true) {
+    if (request.cancel_flag && request.cancel_flag->load()) {
+      resp.error = "Request cancelled";
+      transport_failed = true;
+      break;
+    }
     const int remaining = static_cast<int>(read_deadline - monotonic_ms());
     if (remaining <= 0) {
       resp.error = "Read timed out";
@@ -368,10 +385,11 @@ HttpResponse PosixHttpTransport::execute(const HttpRequest& request) {
       break;
     }
 
+    const int wait_ms = request.cancel_flag ? std::min(remaining, 100) : remaining;
     struct pollfd pfd {};
     pfd.fd = fd;
     pfd.events = POLLIN;
-    const int pr = poll(&pfd, 1, remaining);
+    const int pr = poll(&pfd, 1, wait_ms);
     if (pr < 0) {
       if (errno == EINTR) continue;
       resp.error = std::string("Receive poll failed: ") + std::strerror(errno);
@@ -379,6 +397,7 @@ HttpResponse PosixHttpTransport::execute(const HttpRequest& request) {
       break;
     }
     if (pr == 0) {
+      if (request.cancel_flag) continue;
       resp.error = "Read timed out";
       transport_failed = true;
       break;

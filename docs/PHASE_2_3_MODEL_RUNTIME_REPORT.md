@@ -2,7 +2,7 @@
 
 **Repository:** `toroidx/ORBIT-PS5`  
 **Target Console:** Jailbroken PS5 Digital Edition · Firmware **14.42**  
-**App Identity (Unchanged):** `PPSA94700` · `UP9000-PPSA94700_00-ORBITCOMPANION01` · `ORBIT` (`0.2.1` / `param.json` `01.002.001`)  
+**App Identity (Unchanged):** `PPSA94700` · `UP9000-PPSA94700_00-ORBITCOMPANION01` · `ORBIT` (`0.2.2` / `param.json` `01.002.002`)  
 **Verification Boundary:** Phase 2.2A **native launch & 7-page UI verified on PS5 FW 14.42**. **Model loading/inference on FW 14.42 and retail-game coexistence are NOT YET VERIFIED.** No large model weights were downloaded into this workspace.
 
 ---

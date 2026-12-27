@@ -22,6 +22,9 @@ CXX="${CXX:-g++}"
   "$ORBIT_CORE/src/core/game_notes.cpp" \
   "$ORBIT_CORE/src/core/conversation_manager.cpp" \
   "$ORBIT_CORE/src/core/resource_manager.cpp" \
+  "$ORBIT_CORE/src/core/visual_input.cpp" \
+  "$ORBIT_CORE/src/core/lan_frame_ingest.cpp" \
+  "$ORBIT_CORE/src/core/inference_scheduler.cpp" \
   "$ORBIT_CORE/src/providers/posix_http_transport.cpp" \
   "$ORBIT_CORE/src/providers/openai_http_provider.cpp" \
   "$PS5_APP/orbit_ps5_adapter.cpp" \
@@ -41,6 +44,9 @@ UI_BIN="$OUT_DIR/orbit_ui_host_test"
   "$ORBIT_CORE/src/core/game_notes.cpp" \
   "$ORBIT_CORE/src/core/conversation_manager.cpp" \
   "$ORBIT_CORE/src/core/resource_manager.cpp" \
+  "$ORBIT_CORE/src/core/visual_input.cpp" \
+  "$ORBIT_CORE/src/core/lan_frame_ingest.cpp" \
+  "$ORBIT_CORE/src/core/inference_scheduler.cpp" \
   "$ORBIT_CORE/src/providers/posix_http_transport.cpp" \
   "$ORBIT_CORE/src/providers/openai_http_provider.cpp" \
   "$PS5_APP/orbit_ps5_adapter.cpp" \
@@ -56,6 +62,28 @@ RM_BIN="$OUT_DIR/resource_manager_tests"
   "$ORBIT_CORE/tests/resource_manager_tests.cpp" \
   -o "$RM_BIN"
 
+VI_BIN="$OUT_DIR/visual_input_tests"
+
+"$CXX" -std=c++17 -O2 -Wall -Wextra -Wpedantic -pthread \
+  -I"$ORBIT_CORE/src" \
+  -I"$PS5_APP" \
+  "$ORBIT_CORE/src/core/json_min.cpp" \
+  "$ORBIT_CORE/src/core/personality.cpp" \
+  "$ORBIT_CORE/src/core/config_store.cpp" \
+  "$ORBIT_CORE/src/core/memory_store.cpp" \
+  "$ORBIT_CORE/src/core/game_notes.cpp" \
+  "$ORBIT_CORE/src/core/conversation_manager.cpp" \
+  "$ORBIT_CORE/src/core/resource_manager.cpp" \
+  "$ORBIT_CORE/src/core/visual_input.cpp" \
+  "$ORBIT_CORE/src/core/lan_frame_ingest.cpp" \
+  "$ORBIT_CORE/src/core/inference_scheduler.cpp" \
+  "$ORBIT_CORE/src/providers/posix_http_transport.cpp" \
+  "$ORBIT_CORE/src/providers/openai_http_provider.cpp" \
+  "$PS5_APP/orbit_ps5_adapter.cpp" \
+  "$PS5_APP/orbit_app.cpp" \
+  "$ORBIT_CORE/tests/visual_input_tests.cpp" \
+  -o "$VI_BIN"
+
 # Match dashboard.cpp's C++20 compilation mode for headers it includes.
 printf '#include "orbit_ui_state.hpp"\n' | "$CXX" -std=c++20 -fsyntax-only -Wall -Wextra -Wpedantic \
   -I"$ORBIT_CORE/src" \
@@ -65,3 +93,5 @@ printf '#include "orbit_ui_state.hpp"\n' | "$CXX" -std=c++20 -fsyntax-only -Wall
 "$BIN"
 "$UI_BIN"
 "$RM_BIN"
+"$VI_BIN"
+bash "$REPO_ROOT/scripts/test-version-consistency.sh"

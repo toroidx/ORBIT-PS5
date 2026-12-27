@@ -52,12 +52,15 @@ LAUNCH_ELF="$APP_DIR/launch-$TITLE_ID.elf"
 [[ -d "$TITLE_DIR" ]] || { echo "verify-orbit-artifact: ERROR missing title dir: $TITLE_DIR" >&2; exit 1; }
 [[ -s "$LAUNCH_ELF" ]] || { echo "verify-orbit-artifact: ERROR missing or empty launch helper: $LAUNCH_ELF" >&2; exit 1; }
 
+VERSION_HPP="$REPO_ROOT/source/ps5lm/PS5LM-main/ps5/app/version.hpp"
+
 python3 - "$APP_DIR" "$TITLE_ID" "$EXPECTED_CONTENT_ID" "$EXPECTED_TITLE_NAME" \
     "$EXPECTED_FLEX_MEM" "$EXPECTED_DOWNLOAD_DATA" "$EXPECTED_EXPORTER_SHA" \
-    "$WRITE_CHECKSUMS" "$VERIFY_ZIP" "$SKIP_EXPORTER_SHA" <<'PY'
+    "$WRITE_CHECKSUMS" "$VERIFY_ZIP" "$SKIP_EXPORTER_SHA" "$VERSION_HPP" <<'PY'
 import hashlib
 import json
 import os
+import re
 import stat
 import sys
 import zipfile
@@ -74,7 +77,8 @@ from pathlib import Path
     write_checksums_s,
     verify_zip_s,
     skip_exporter_sha_s,
-) = sys.argv[1:11]
+    version_hpp_s,
+) = sys.argv[1:12]
 
 app_dir = Path(app_dir_s)
 title_dir = app_dir / "title" / title_id
@@ -83,6 +87,18 @@ expected_flex = int(expected_flex_s)
 expected_dl = int(expected_dl_s)
 write_checksums = write_checksums_s == "1"
 skip_exporter_sha = skip_exporter_sha_s == "1"
+
+version_hpp = Path(version_hpp_s)
+orbit_version = ""
+expected_content_version = ""
+if not version_hpp.is_file():
+    raise SystemExit(f"verify-orbit-artifact: FAIL: missing version header: {version_hpp}")
+m_ver = re.search(r'^#define\s+ORBIT_VERSION\s+"(\d+)\.(\d+)\.(\d+)"', version_hpp.read_text(encoding="utf-8"), re.M)
+if not m_ver:
+    raise SystemExit(f"verify-orbit-artifact: FAIL: invalid or missing ORBIT_VERSION in {version_hpp}")
+orbit_major, orbit_minor, orbit_patch = (int(m_ver.group(1)), int(m_ver.group(2)), int(m_ver.group(3)))
+orbit_version = f"{orbit_major}.{orbit_minor}.{orbit_patch}"
+expected_content_version = f"{orbit_major + 1:02d}.{orbit_minor:03d}.{orbit_patch:03d}"
 
 REQUIRED_FILES = [
     "eboot.bin",
@@ -180,6 +196,12 @@ else:
         dldata = param.get("downloadDataSize")
         if dldata != expected_dl:
             errors.append(f"param.json downloadDataSize={dldata!r}, expected {expected_dl}")
+        cver = param.get("contentVersion", "")
+        if cver != expected_content_version:
+            errors.append(
+                f"param.json contentVersion={cver!r}, expected {expected_content_version!r} "
+                f"(derived from ORBIT_VERSION {orbit_version!r})"
+            )
 
 # 3. Required files exist and are non-empty.
 for rel in REQUIRED_FILES:
@@ -283,6 +305,8 @@ if write_checksums:
     sums_path.write_text("\n".join(checksum_lines) + "\n", encoding="utf-8")
     manifest_path = app_dir / "artifact-manifest.json"
     manifest = {
+        "orbit_version": orbit_version,
+        "content_version": expected_content_version,
         "title_id": title_id,
         "content_id": expected_content_id,
         "title_name": expected_title_name,
@@ -292,14 +316,15 @@ if write_checksums:
         "file_count": len(all_targets),
         "total_bytes": sum(item["bytes"] for item in manifest_files.values()),
         "files": manifest_files,
-        "hardware_status": "UNVERIFIED on PS5 Firmware 14.42",
+        "hardware_status": "Launch & 7-page UI verified on PS5 Firmware 14.42; inference & retail-game coexistence UNVERIFIED",
     }
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     print(f"verify-orbit-artifact: wrote {sums_path} ({len(checksum_lines)} entries)")
     print(f"verify-orbit-artifact: wrote {manifest_path}")
 
 print(
-    f"verify-orbit-artifact: OK title={title_id} contentId={expected_content_id} "
+    f"verify-orbit-artifact: OK version={orbit_version} contentVersion={expected_content_version} "
+    f"title={title_id} contentId={expected_content_id} "
     f"name={expected_title_name} files={len(all_targets)} "
     f"bytes={sum(item['bytes'] for item in manifest_files.values())}"
 )

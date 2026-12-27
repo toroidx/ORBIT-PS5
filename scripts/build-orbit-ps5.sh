@@ -153,6 +153,10 @@ def git_head(p: Path):
     return subprocess.check_output(["git", "-C", str(p), "rev-parse", "HEAD"], text=True).strip()
 
 param = json.loads((app / "sce_sys/param.json").read_text())
+version_hpp = (foundation / "ps5/app/version.hpp").read_text()
+import re
+m_ver = re.search(r'^#define\s+ORBIT_VERSION\s+"([^"]+)"', version_hpp, re.M)
+orbit_version = m_ver.group(1) if m_ver else "unknown"
 artifacts = {}
 for rel in ("eboot.bin", "sce_module/libc.prx", "sce_sys/param.json",
             "sce_sys/icon0.png", "sce_sys/pic0.dds", "sce_sys/pic1.dds",
@@ -169,6 +173,8 @@ for rel in ("eboot.elf", "eboot-ppr.bin", f"launch-{title_id}.elf"):
 result = {
     "status": "cross-build-and-fself-inspect-passed",
     "scope": "Static PS5 cross-build and ELF/fSELF inspection ONLY; NOT Firmware 14.42 installation, launch, or inference",
+    "orbit_version": orbit_version,
+    "content_version": param.get("contentVersion"),
     "title_id": title_id,
     "content_id": param.get("contentId"),
     "title_name": param.get("localizedParameters", {}).get("en-US", {}).get("titleName"),

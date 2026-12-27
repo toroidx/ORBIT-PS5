@@ -22,6 +22,7 @@ Ps5StoragePaths Ps5StoragePaths::from_root(const std::string& data_root) {
   p.memory_file = join_path(data_root, "orbit_memory.json");
   p.game_notes_file = join_path(data_root, "orbit_game_notes.json");
   p.status_file = join_path(data_root, "orbit_runtime_status.txt");
+  p.capture_dir = join_path(data_root, "captures");
   return p;
 }
 

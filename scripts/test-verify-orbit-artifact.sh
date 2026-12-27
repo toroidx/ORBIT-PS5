@@ -102,4 +102,9 @@ expect_fail "missing launch-PPSA94700.elf" bash "$VERIFIER" --app-dir "$APP" --s
 make_valid_fixture
 expect_fail "ps5-exporter.elf SHA-256 mismatch" bash "$VERIFIER" --app-dir "$APP"
 
-echo "All 8 verify-orbit-artifact.sh self-tests passed!"
+# 9. Negative: param.json contentVersion does not match ORBIT_VERSION
+make_valid_fixture
+python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d["contentVersion"]="01.002.001"; json.dump(d,open(p,"w"))' "$T/sce_sys/param.json"
+expect_fail "mismatched contentVersion" bash "$VERIFIER" --app-dir "$APP" --skip-exporter-sha
+
+echo "All 9 verify-orbit-artifact.sh self-tests passed!"

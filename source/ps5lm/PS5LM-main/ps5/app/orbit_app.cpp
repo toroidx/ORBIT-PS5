@@ -213,6 +213,26 @@ bool OrbitApp::init(const std::string& data_root,
   llm_provider_ = std::make_unique<orbit::OpenAiHttpProvider>(*transport_, config_.provider);
   offline_provider_ = std::make_unique<orbit::OfflineFallbackProvider>();
 
+  // Wire replaceable local capture adapter targeting /data/ORBIT/captures/ and
+  // hook ResourceManager cleanup callbacks into the rolling visual buffer.
+  visual_buffer_.attach_resource_manager(&resources_);
+  visual_adapter_ = std::make_unique<orbit::DirectoryVisualCaptureAdapter>(paths.capture_dir);
+  photo_probe_.set_opt_in_enabled(false);
+  vision_model_capable_.store(false);
+  resources_.register_cleanup_callback(
+      "visual_context_buffer",
+      [this](orbit::PressureLevel level, const std::string& /*reason*/) -> std::uint64_t {
+        const std::size_t before = visual_buffer_.stats().total_bytes;
+        if (level == orbit::PressureLevel::Critical) {
+          scheduler_.cancel_active_background("critical_memory_pressure");
+          visual_buffer_.on_pressure_level(level);
+        } else {
+          visual_buffer_.clear();
+        }
+        const std::size_t after = visual_buffer_.stats().total_bytes;
+        return before > after ? static_cast<std::uint64_t>(before - after) : 0ull;
+      });
+
   last_endpoint_status_ = orbit::EndpointStatus{};
   last_endpoint_status_.state = orbit::EndpointState::Disconnected;
   last_endpoint_status_.message = "Waiting for local llama-server runtime";
@@ -276,6 +296,8 @@ void OrbitApp::sync_runtime_endpoint(std::uint16_t port,
                                         : "Loading local model (" + loaded_model_hint_ + ")";
     set_status_banner_locked(last_endpoint_status_.message);
     if (was_serving) {
+      vision_model_capable_.store(false);
+      if (llm_provider_) llm_provider_->set_vision_supported(false);
       platform_.log("runtime endpoint offline; fallback recall active");
     }
   }
@@ -342,26 +364,26 @@ orbit::SendTurnResult OrbitApp::ask_sync(const std::string& user_text,
   }
 
   struct TicketGuard {
-    orbit::ResourceManager* rm = nullptr;
-    std::uint64_t id = 0;
+    orbit::InferenceScheduler* sched = nullptr;
+    orbit::ScheduledTicket ticket;
     ~TicketGuard() {
-      if (rm && id != 0) {
-        rm->release_inference(id);
+      if (sched && ticket.resource_ticket_id != 0) {
+        sched->release(ticket);
       }
     }
   } ticket_guard;
 
   if (needs_gpu) {
-    const auto ticket = resources_.try_acquire_inference(
-        orbit::InferencePriority::Interactive, true, prompt_label);
-    if (!ticket.allowed()) {
-      platform_.log("resource scheduler rejected GPU inference: " + ticket.reason);
+    // Interactive user requests always preempt background visual work on the single -np 1 slot.
+    ticket_guard.ticket = scheduler_.acquire_interactive(prompt_label, true, 2000);
+    if (!ticket_guard.ticket.allowed()) {
+      platform_.log("resource scheduler rejected GPU inference: " + ticket_guard.ticket.reason);
       if (auto_fallback && fallback != nullptr) {
         primary = fallback;
         needs_gpu = false;
       } else {
         result.ok = false;
-        result.error = ticket.reason;
+        result.error = ticket_guard.ticket.reason;
         std::lock_guard<std::mutex> lock(mutex_);
         active_prompt_.clear();
         streaming_text_.clear();
@@ -377,8 +399,7 @@ orbit::SendTurnResult OrbitApp::ask_sync(const std::string& user_text,
         return result;
       }
     } else {
-      ticket_guard.rm = &resources_;
-      ticket_guard.id = ticket.id;
+      ticket_guard.sched = &scheduler_;
     }
   }
 
@@ -410,9 +431,8 @@ orbit::SendTurnResult OrbitApp::ask_sync(const std::string& user_text,
   };
 
   result = conv->send_user_message(user_text, *primary, fallback, auto_fallback, wrapped_delta);
-  if (ticket_guard.id != 0) {
-    resources_.release_inference(ticket_guard.id);
-    ticket_guard.id = 0;
+  if (ticket_guard.sched != nullptr && ticket_guard.ticket.resource_ticket_id != 0) {
+    ticket_guard.sched->release(ticket_guard.ticket);
   }
   const auto post_pressure = resources_.pressure_level();
   if (post_pressure == orbit::PressureLevel::Elevated ||
@@ -647,6 +667,16 @@ OrbitUiSnapshot OrbitApp::ui_snapshot() const {
   snap.messages_count = cached_messages_count_;
   snap.visible_messages = cached_visible_messages_;
   snap.memories = cached_memories_;
+  const auto vst = visual_buffer_.stats();
+  snap.visual_mode = vst.mode;
+  snap.visual_pressure_suspended = vst.pressure_suspended;
+  snap.vision_model_ready = server_serving_.load() && vision_model_capable_.load();
+  snap.lan_ingest_running = lan_ingest_.is_running();
+  snap.photo_probe_opt_in = photo_probe_.opt_in_enabled();
+  snap.visual_frame_count = vst.frame_count;
+  snap.visual_total_bytes = vst.total_bytes;
+  snap.visual_source_name =
+      visual_adapter_ ? visual_adapter_->name() : std::string("none");
   return snap;
 }
 
@@ -664,6 +694,8 @@ std::string OrbitApp::status_summary() const {
       << " messages=" << cached_messages_count_
       << " games=" << cached_games_count_
       << " backend=" << (memory_store_ ? memory_store_->backend_name() : "none")
+      << " visual=" << orbit::to_string(visual_buffer_.mode())
+      << " vframes=" << visual_buffer_.stats().frame_count
       << " " << resources_.status_line();
   return oss.str();
 }
@@ -671,11 +703,289 @@ std::string OrbitApp::status_summary() const {
 orbit::PressureLevel OrbitApp::update_memory_snapshot(const orbit::MemorySnapshot& snapshot) {
   const auto prev = resources_.pressure_level();
   const auto next = resources_.update_memory_snapshot(snapshot);
+  if (next == orbit::PressureLevel::Critical) {
+    scheduler_.cancel_active_background("critical_memory_pressure");
+  }
+  visual_buffer_.on_pressure_level(next);
   if (next != prev && initialized_.load()) {
     platform_.log("resource pressure transition: " + std::string(orbit::to_string(prev)) +
                   " -> " + orbit::to_string(next) + " (" + resources_.status_line() + ")");
   }
   return next;
+}
+
+void OrbitApp::set_model_vision_capable(bool capable) {
+  vision_model_capable_.store(capable);
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (llm_provider_) {
+    llm_provider_->set_vision_supported(capable);
+  }
+}
+
+void OrbitApp::set_visual_adapter(std::unique_ptr<orbit::IVisualInputAdapter> adapter) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  visual_adapter_ = std::move(adapter);
+}
+
+void OrbitApp::enable_visual_input() {
+  visual_buffer_.enable();
+  platform_.log("visual input enabled");
+}
+
+void OrbitApp::pause_visual_input() {
+  scheduler_.cancel_active_background("visual_paused");
+  visual_buffer_.pause();
+  platform_.log("visual input paused");
+}
+
+void OrbitApp::resume_visual_input() {
+  visual_buffer_.resume();
+  platform_.log("visual input resumed");
+}
+
+void OrbitApp::clear_visual_input() {
+  visual_buffer_.clear();
+  platform_.log("visual input buffer cleared");
+}
+
+void OrbitApp::disable_visual_input() {
+  scheduler_.cancel_active_background("visual_disabled");
+  visual_buffer_.disable();
+  platform_.log("visual input disabled and buffers released");
+}
+
+bool OrbitApp::poll_visual_input(std::string* status_out) {
+  if (!initialized_.load() || shutting_down_.load()) {
+    if (status_out) *status_out = "ORBIT core is not active";
+    return false;
+  }
+  if (visual_buffer_.mode() != orbit::VisualBufferMode::Active) {
+    if (status_out) *status_out = "Visual input is not active";
+    return false;
+  }
+  if (visual_buffer_.is_pressure_suspended() ||
+      resources_.pressure_level() == orbit::PressureLevel::Critical) {
+    if (status_out) *status_out = "Suspended under critical memory pressure";
+    return false;
+  }
+  orbit::IVisualInputAdapter* adapter = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    adapter = visual_adapter_.get();
+  }
+  if (!adapter) {
+    if (status_out) *status_out = "No visual input adapter configured";
+    return false;
+  }
+  auto poll = adapter->poll_next_frame(&resources_);
+  if (!poll.has_frame) {
+    if (status_out) *status_out = !poll.error.empty() ? poll.error : poll.status;
+    return false;
+  }
+  std::string reason;
+  const bool pushed = visual_buffer_.push(std::move(poll.frame), &reason);
+  if (status_out) *status_out = pushed ? poll.status : reason;
+  return pushed;
+}
+
+bool OrbitApp::start_lan_frame_ingest(std::uint16_t port,
+                                      const std::string& auth_token,
+                                      std::string& error_out,
+                                      const std::string& bind_host,
+                                      std::uint16_t* bound_port_out) {
+  if (!initialized_.load()) {
+    error_out = "ORBIT core is not initialized";
+    return false;
+  }
+  orbit::LanFrameIngestConfig cfg;
+  cfg.bind_host = bind_host;
+  cfg.port = port;
+  cfg.capture_dir = platform_.paths().capture_dir;
+  cfg.auth_token = auth_token;
+  const bool ok = lan_ingest_.start(
+      cfg,
+      [this](orbit::VisualFrame&& frame) {
+        if (visual_buffer_.mode() == orbit::VisualBufferMode::Active) {
+          std::string reason;
+          visual_buffer_.push(std::move(frame), &reason);
+        }
+      },
+      error_out);
+  if (ok) {
+    if (bound_port_out) *bound_port_out = lan_ingest_.bound_port();
+    platform_.log("LAN frame ingest started on " + bind_host + ":" +
+                  std::to_string(lan_ingest_.bound_port()) + " (Bearer auth required)");
+  }
+  return ok;
+}
+
+void OrbitApp::stop_lan_frame_ingest() {
+  if (lan_ingest_.is_running()) {
+    lan_ingest_.stop();
+    platform_.log("LAN frame ingest stopped");
+  }
+}
+
+void OrbitApp::set_photo_probe_opt_in(bool enabled) {
+  photo_probe_.set_opt_in_enabled(enabled);
+  platform_.log(std::string("experimental photo-library probe opt-in: ") +
+                (enabled ? "enabled (read-only)" : "disabled"));
+}
+
+orbit::PhotoProbeResult OrbitApp::probe_photo_library_read_only() const {
+  return photo_probe_.probe_read_only();
+}
+
+orbit::InferenceResponse OrbitApp::ask_with_visual_context_sync(
+    const std::string& user_text,
+    std::size_t max_frames,
+    std::function<void(const std::string&)> on_delta) {
+  orbit::InferenceResponse resp;
+  resp.provider_id = "openai-http";
+  if (!initialized_.load() || shutting_down_.load()) {
+    resp.status.state = orbit::EndpointState::Disconnected;
+    resp.error = "ORBIT core is not active";
+    return resp;
+  }
+  if (!server_serving_.load() || !vision_model_capable_.load()) {
+    resp.status.state = orbit::EndpointState::ModelUnavailable;
+    resp.error =
+        "Multimodal input unavailable: no compatible vision model/projector (mmproj) is loaded";
+    return resp;
+  }
+  const auto frames = visual_buffer_.snapshot_latest(max_frames);
+  if (frames.empty()) {
+    resp.status.state = orbit::EndpointState::ModelUnavailable;
+    resp.error = "No visual frames available in buffer";
+    return resp;
+  }
+
+  std::lock_guard<std::mutex> turn_lock(turn_mutex_);
+  auto ticket = scheduler_.acquire_interactive("visual_chat", true, 2000);
+  if (!ticket.allowed()) {
+    resp.status.state = orbit::EndpointState::Disconnected;
+    resp.error = ticket.reason;
+    return resp;
+  }
+
+  orbit::InferenceRequest req;
+  orbit::OpenAiHttpProvider* provider = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!conversation_ || !llm_provider_ || !game_notes_) {
+      scheduler_.release(ticket);
+      resp.error = "ORBIT core shutting down";
+      return resp;
+    }
+    orbit::ProviderConfig live_cfg = config_.provider;
+    live_cfg.api_key = runtime_api_key_;
+    llm_provider_->update_config(live_cfg);
+    llm_provider_->set_vision_supported(vision_model_capable_.load());
+    provider = llm_provider_.get();
+
+    req.system_prompt = orbit::build_system_prompt(
+        conversation_->personality(), conversation_->memories(), game_notes_->active_game(), true,
+        true);
+    req.messages = conversation_->build_context_window();
+    orbit::ChatMessage user_msg;
+    user_msg.role = orbit::MessageRole::User;
+    user_msg.content = user_text;
+    req.messages.push_back(std::move(user_msg));
+    req.memories = conversation_->memories();
+    req.active_game = game_notes_->active_game();
+    req.on_delta = std::move(on_delta);
+  }
+  req.images.reserve(frames.size());
+  for (const auto& f : frames) {
+    orbit::ImageAttachment att;
+    att.mime_type = f.metadata.mime_type;
+    att.label = f.label;
+    att.encoded_bytes = f.encoded_bytes;  // Zero-copy shared_ptr handoff.
+    req.images.push_back(std::move(att));
+  }
+
+  resp = provider->complete(req);
+  scheduler_.release(ticket);
+  return resp;
+}
+
+orbit::InferenceResponse OrbitApp::run_background_visual_check_sync(
+    const std::string& prompt,
+    std::size_t max_frames) {
+  orbit::InferenceResponse resp;
+  resp.provider_id = "openai-http";
+  if (!initialized_.load() || shutting_down_.load()) {
+    resp.status.state = orbit::EndpointState::Disconnected;
+    resp.error = "ORBIT core is not active";
+    return resp;
+  }
+  if (visual_buffer_.mode() != orbit::VisualBufferMode::Active) {
+    resp.status.state = orbit::EndpointState::ModelUnavailable;
+    resp.error = "Background visual observation is paused or disabled";
+    return resp;
+  }
+  if (resources_.pressure_level() == orbit::PressureLevel::Critical ||
+      visual_buffer_.is_pressure_suspended()) {
+    resp.status.state = orbit::EndpointState::ModelUnavailable;
+    resp.error = "Background visual processing disabled under critical memory pressure";
+    return resp;
+  }
+  if (!server_serving_.load() || !vision_model_capable_.load()) {
+    resp.status.state = orbit::EndpointState::ModelUnavailable;
+    resp.error =
+        "Multimodal input unavailable: no compatible vision model/projector (mmproj) is loaded";
+    return resp;
+  }
+  const auto frames = visual_buffer_.snapshot_latest(max_frames);
+  if (frames.empty()) {
+    resp.status.state = orbit::EndpointState::ModelUnavailable;
+    resp.error = "No visual frames available for background check";
+    return resp;
+  }
+
+  auto ticket = scheduler_.try_acquire_background("bg_visual_check", true);
+  if (!ticket.allowed()) {
+    resp.status.state = orbit::EndpointState::Disconnected;
+    resp.error = ticket.reason;
+    return resp;
+  }
+
+  orbit::InferenceRequest req;
+  orbit::OpenAiHttpProvider* provider = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!conversation_ || !llm_provider_ || !game_notes_) {
+      scheduler_.release(ticket);
+      resp.error = "ORBIT core shutting down";
+      return resp;
+    }
+    orbit::ProviderConfig live_cfg = config_.provider;
+    live_cfg.api_key = runtime_api_key_;
+    llm_provider_->update_config(live_cfg);
+    llm_provider_->set_vision_supported(vision_model_capable_.load());
+    provider = llm_provider_.get();
+
+    req.system_prompt = orbit::build_system_prompt(
+        conversation_->personality(), conversation_->memories(), game_notes_->active_game(), true,
+        true);
+    orbit::ChatMessage user_msg;
+    user_msg.role = orbit::MessageRole::User;
+    user_msg.content = prompt;
+    req.messages.push_back(std::move(user_msg));
+    req.cancel_flag = ticket.cancel_flag;
+  }
+  req.images.reserve(frames.size());
+  for (const auto& f : frames) {
+    orbit::ImageAttachment att;
+    att.mime_type = f.metadata.mime_type;
+    att.label = f.label;
+    att.encoded_bytes = f.encoded_bytes;
+    req.images.push_back(std::move(att));
+  }
+
+  resp = provider->complete(req);
+  scheduler_.release(ticket);
+  return resp;
 }
 
 void OrbitApp::set_model_budget(const orbit::ModelBudget& budget) {
@@ -704,10 +1014,13 @@ bool OrbitApp::write_status_file(std::string& error_out) const {
 }
 
 void OrbitApp::shutdown() {
-  if (!initialized_.load() && !worker_active_.load()) {
+  if (!initialized_.load() && !worker_active_.load() && !lan_ingest_.is_running()) {
     return;
   }
   shutting_down_.store(true);
+  scheduler_.cancel_active_background("shutdown");
+  lan_ingest_.stop();
+  visual_buffer_.disable();
   join_worker_if_needed();
 
   std::lock_guard<std::mutex> turn_lock(turn_mutex_);

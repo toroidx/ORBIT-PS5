@@ -1,7 +1,9 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -17,6 +19,8 @@ struct HttpRequest {
   std::string body;
   int connect_timeout_ms = 4000;
   int read_timeout_ms = 30000;
+  // Optional cooperative cancellation flag checked during send/receive poll loops.
+  std::shared_ptr<std::atomic<bool>> cancel_flag;
   // Optional callback invoked per line when streaming SSE responses.
   std::function<void(const std::string& line)> on_line;
 };

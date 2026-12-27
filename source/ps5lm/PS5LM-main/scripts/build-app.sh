@@ -171,6 +171,9 @@ for rel in \
     src/core/game_notes.cpp \
     src/core/conversation_manager.cpp \
     src/core/resource_manager.cpp \
+    src/core/visual_input.cpp \
+    src/core/lan_frame_ingest.cpp \
+    src/core/inference_scheduler.cpp \
     src/providers/posix_http_transport.cpp \
     src/providers/openai_http_provider.cpp; do
     out_o="$obj/orbit/$(echo "${rel#src/}" | tr '/' '_').o"

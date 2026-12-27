@@ -20,8 +20,11 @@
 #include "core/config_store.hpp"
 #include "core/conversation_manager.hpp"
 #include "core/game_notes.hpp"
+#include "core/inference_scheduler.hpp"
+#include "core/lan_frame_ingest.hpp"
 #include "core/memory_store.hpp"
 #include "core/resource_manager.hpp"
+#include "core/visual_input.hpp"
 #include "orbit_ps5_adapter.hpp"
 #include "platform/platform_interfaces.hpp"
 #include "providers/offline_fallback_provider.hpp"
@@ -51,6 +54,15 @@ struct OrbitUiSnapshot {
   std::size_t messages_count = 0;
   std::vector<orbit::ChatMessage> visible_messages;
   std::vector<orbit::MemoryEntry> memories;
+  // Phase 2.4B visual-input status (honest live state for Dashboard/settings).
+  orbit::VisualBufferMode visual_mode = orbit::VisualBufferMode::Disabled;
+  bool visual_pressure_suspended = false;
+  bool vision_model_ready = false;
+  bool lan_ingest_running = false;
+  bool photo_probe_opt_in = false;
+  std::size_t visual_frame_count = 0;
+  std::size_t visual_total_bytes = 0;
+  std::string visual_source_name = "none";
 };
 
 // Single application shell owning ORBIT state, config, memory, game notes,
@@ -142,6 +154,50 @@ class OrbitApp {
   orbit::ResourceManager& resource_manager() { return resources_; }
   const orbit::ResourceManager& resource_manager() const { return resources_; }
 
+  // Phase 2.4B controlled visual input (PS5 remains sole AI inference host).
+  void set_model_vision_capable(bool capable);
+  bool is_model_vision_capable() const { return vision_model_capable_.load(); }
+
+  void set_visual_adapter(std::unique_ptr<orbit::IVisualInputAdapter> adapter);
+  void enable_visual_input();
+  void pause_visual_input();
+  void resume_visual_input();
+  void clear_visual_input();
+  void disable_visual_input();
+  bool poll_visual_input(std::string* status_out = nullptr);
+
+  // Authenticated LAN raw-frame upload server (fails closed if token < 16 chars).
+  bool start_lan_frame_ingest(std::uint16_t port,
+                              const std::string& auth_token,
+                              std::string& error_out,
+                              const std::string& bind_host = "0.0.0.0",
+                              std::uint16_t* bound_port_out = nullptr);
+  void stop_lan_frame_ingest();
+
+  // Explicit opt-in read-only probe for /user/av_contents/photo/ (off by default).
+  void set_photo_probe_opt_in(bool enabled);
+  orbit::PhotoProbeResult probe_photo_library_read_only() const;
+
+  // Sends an interactive multimodal question using latest buffered frames (if any).
+  // Returns explicit unavailable status when no compatible vision model is loaded.
+  orbit::InferenceResponse ask_with_visual_context_sync(
+      const std::string& user_text,
+      std::size_t max_frames = 1,
+      std::function<void(const std::string&)> on_delta = nullptr);
+
+  // Runs a cancellable background visual observation check on the single -np 1 slot.
+  // Immediately deferred if interactive work is waiting or memory pressure is Critical.
+  orbit::InferenceResponse run_background_visual_check_sync(
+      const std::string& prompt,
+      std::size_t max_frames = 1);
+
+  orbit::VisualContextBuffer& visual_buffer() { return visual_buffer_; }
+  const orbit::VisualContextBuffer& visual_buffer() const { return visual_buffer_; }
+  orbit::InferenceScheduler& scheduler() { return scheduler_; }
+  const orbit::InferenceScheduler& scheduler() const { return scheduler_; }
+  orbit::LanFrameIngestServer& lan_ingest() { return lan_ingest_; }
+  const orbit::LanFrameIngestServer& lan_ingest() const { return lan_ingest_; }
+
   Ps5PlatformBridge& platform() { return platform_; }
   const Ps5PlatformBridge& platform() const { return platform_; }
 
@@ -195,6 +251,12 @@ class OrbitApp {
   std::unique_ptr<orbit::OpenAiHttpProvider> llm_provider_;
   std::unique_ptr<orbit::OfflineFallbackProvider> offline_provider_;
   orbit::ResourceManager resources_{orbit::UnloadStrategy::RestartProcessLoadExec};
+  orbit::InferenceScheduler scheduler_{resources_};
+  orbit::VisualContextBuffer visual_buffer_{&resources_};
+  std::unique_ptr<orbit::IVisualInputAdapter> visual_adapter_;
+  orbit::PhotoLibraryProbe photo_probe_{"/user/av_contents/photo"};
+  orbit::LanFrameIngestServer lan_ingest_;
+  std::atomic<bool> vision_model_capable_{false};
 };
 
 }  // namespace orbit::ps5

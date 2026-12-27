@@ -24,18 +24,24 @@ class OpenAiHttpProvider : public IInferenceProvider {
     return !config_.model.empty() ? config_.model : discovered_model_;
   }
 
+  // Explicit capability gate: only true when runtime metadata confirms a
+  // compatible multimodal projector (mmproj) is loaded on the server.
+  void set_vision_supported(bool supported) { vision_supported_ = supported; }
+  bool vision_supported() const { return vision_supported_; }
+
   // Checks GET <path_prefix>/models, parses available model IDs, and returns honest state:
   // Connected, ModelUnavailable, AuthFailed, or Disconnected.
   EndpointStatus probe() override;
 
   // Sends POST <path_prefix>/chat/completions with retry/backoff, optional Bearer auth,
-  // and optional SSE streaming delta callback.
+  // optional multimodal image_url blocks (trailing user turn only), and optional SSE streaming.
   InferenceResponse complete(const InferenceRequest& request) override;
 
  private:
   IHttpTransport& transport_;
   ProviderConfig config_;
   std::string discovered_model_;
+  bool vision_supported_ = false;
 
   std::string normalized_path(const char* suffix) const;
   std::vector<std::pair<std::string, std::string>> build_headers(bool accept_sse) const;

@@ -38,19 +38,19 @@
 | `contentId` | `UP9000-PPSA94700_00-ORBITCOMPANION01` | **Immutable** — must stay identical across all updates |
 | `conceptId` | `94700` | **Immutable** |
 | `masterVersion` | `01.00` | Keep stable for base compatibility |
-| `contentVersion` | `01.002.001` (`param.json`) | **Resolved** — matches `ORBIT_VERSION "0.2.1"` |
+| `contentVersion` | `01.002.002` (`param.json`) | **Resolved** — matches `ORBIT_VERSION "0.2.2"` |
 
 ### `contentVersion` Rule (Now Standardized)
-- `source/ps5lm/PS5LM-main/scripts/release-app.sh` enforces:
+- `source/ps5lm/PS5LM-main/scripts/release-app.sh` and `scripts/verify-orbit-artifact.sh` enforce:
   ```text
   NN.NNN.NNN = (major + 1).minor.patch
   ```
-  For `ORBIT_VERSION "0.2.1"` (`version.hpp:6`), `release-app.sh` expects **`01.002.001`**.
-- **Resolution applied in Phase 2.3 pre-sync audit:**
-  - Updated `source/ps5lm/PS5LM-main/ps5/app/sce_sys/param.json` from `"00.021.000"` → **`"01.002.001"`** (strictly greater than the initial `00.021.000` test build so PS5 treats it as an upgrade).
-  - Updated `source/ps5lm/PS5LM-main/scripts/release-app.sh` to read `ORBIT_VERSION` (with fallback to `PS5LM_VERSION`), target `PPSA94700`, and emit `orbit-app-v<version>.zip`.
-  - Added the `[0.2.1]` entry to `source/ps5lm/PS5LM-main/CHANGELOG.md` so `release-app.sh`'s changelog gate passes.
-- **Future increments:** `0.2.2` → `01.002.002`, `0.3.0` → `01.003.000`, `1.0.0` → `02.000.000`. Do **not** decrease `contentVersion`.
+  For `ORBIT_VERSION "0.2.2"` (`version.hpp:6`), the required `contentVersion` is **`01.002.002`**.
+- **Version history & release alignment:**
+  - Initial test build: `00.021.000`
+  - Phase 2.3 pre-sync alignment: `ORBIT_VERSION "0.2.1"` → `"01.002.001"`
+  - Current release build: `ORBIT_VERSION "0.2.2"` → **`"01.002.002"`** (strictly greater than prior builds; `scripts/test-version-consistency.sh` enforces dashboard, log, diagnostic, `param.json`, changelog, script, and doc consistency).
+- **Future increments:** `0.2.3` → `01.002.003`, `0.3.0` → `01.003.000`, `1.0.0` → `02.000.000`. Do **not** decrease `contentVersion`.
 
 ---
 

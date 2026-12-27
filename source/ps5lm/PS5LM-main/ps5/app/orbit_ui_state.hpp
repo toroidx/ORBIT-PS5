@@ -181,4 +181,42 @@ inline std::string single_line_preview(const std::string& text, std::size_t max_
   return out;
 }
 
+struct VisualStatusView {
+  std::string badge;
+  bool is_active = false;
+  bool is_warning = false;
+};
+
+// Derives an honest compact observation indicator strictly from OrbitUiSnapshot.
+inline VisualStatusView derive_visual_status(const OrbitUiSnapshot& snap) {
+  VisualStatusView v;
+  if (snap.visual_pressure_suspended) {
+    v.badge = "Observe: Low mem";
+    v.is_warning = true;
+    return v;
+  }
+  if (snap.visual_mode == orbit::VisualBufferMode::Disabled) {
+    v.badge = "Observe: Off";
+    return v;
+  }
+  if (snap.visual_mode == orbit::VisualBufferMode::Paused) {
+    v.badge = "Observe: Paused";
+    v.is_warning = true;
+    return v;
+  }
+  if (!snap.server_serving) {
+    v.badge = "Observe: No model";
+    v.is_warning = true;
+    return v;
+  }
+  if (!snap.vision_model_ready) {
+    v.badge = "Observe: Text-only";
+    v.is_warning = true;
+    return v;
+  }
+  v.badge = "Observe: Active";
+  v.is_active = true;
+  return v;
+}
+
 }  // namespace orbit::ps5::ui_state

@@ -1508,7 +1508,10 @@ void Dashboard::draw_status(gfx::DrawList & l) const {
     l.ring(kLeft + 11, y - 9, 10.5f, 2.2f, kCyan);
     l.circle(kLeft + 11, y - 9, 3.6f, dot);
     const float ow = put(l, f.semibold, "ORBIT", kLeft + 32, y, 28, kInk);
-    put(l, f.regular, rv.title, kLeft + 32 + ow + 22, y - 1, 20, dot);
+    const float tw = put(l, f.regular, rv.title, kLeft + 32 + ow + 22, y - 1, 20, dot);
+    const auto vv = orbit_ui::derive_visual_status(orbit_);
+    const Color vc = vv.is_active ? kCyan : (vv.is_warning ? kAmber : kInk3);
+    put(l, f.regular, vv.badge, kLeft + 32 + ow + 22 + tw + 28, y - 1, 18, vc);
 
     // Right to left: temperature, power, uptime, version.
     std::vector<std::string> items;

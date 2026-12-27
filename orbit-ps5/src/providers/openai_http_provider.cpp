@@ -6,6 +6,7 @@
 #include <thread>
 
 #include "core/json_min.hpp"
+#include "core/visual_input.hpp"
 
 namespace orbit {
 
@@ -196,18 +197,75 @@ InferenceResponse OpenAiHttpProvider::complete(const InferenceRequest& request) 
     return out;
   }
 
+  const bool has_images = !request.images.empty();
+  if (has_images && !vision_supported_) {
+    out.status.state = EndpointState::ModelUnavailable;
+    out.error =
+        "Multimodal input unavailable: no compatible vision model/projector (mmproj) is loaded";
+    return out;
+  }
+  if (request.cancel_flag && request.cancel_flag->load()) {
+    out.status.state = EndpointState::Disconnected;
+    out.error = "Request cancelled";
+    return out;
+  }
+
   const std::string chosen_model = active_model();
   std::vector<json::Value> msg_arr;
+  // Prompt ordering invariant (matches llama.cpp patch 0104-sys-cache-mtmd):
+  // 1) Static text-only system prompt first.
+  // 2) Historical text-only conversation messages next.
+  // 3) Multimodal image_url blocks ONLY inside the trailing user message.
   if (!request.system_prompt.empty()) {
     msg_arr.push_back(json::Value::make_object({
         {"role", json::Value::make_string("system")},
         {"content", json::Value::make_string(request.system_prompt)},
     }));
   }
-  for (const auto& msg : request.messages) {
+
+  auto build_multimodal_content = [&](const std::string& text) -> json::Value {
+    std::vector<json::Value> parts;
+    if (!text.empty()) {
+      parts.push_back(json::Value::make_object({
+          {"type", json::Value::make_string("text")},
+          {"text", json::Value::make_string(text)},
+      }));
+    }
+    for (const auto& img : request.images) {
+      if (!img.encoded_bytes || img.encoded_bytes->empty()) continue;
+      if (img.mime_type != "image/jpeg" && img.mime_type != "image/png") continue;
+      std::string data_url = "data:" + img.mime_type + ";base64," + base64_encode(*img.encoded_bytes);
+      parts.push_back(json::Value::make_object({
+          {"type", json::Value::make_string("image_url")},
+          {"image_url", json::Value::make_object({
+                            {"url", json::Value::make_string(std::move(data_url))},
+                        })},
+      }));
+    }
+    return json::Value::make_array(std::move(parts));
+  };
+
+  bool attached_images = false;
+  for (std::size_t i = 0; i < request.messages.size(); ++i) {
+    const auto& msg = request.messages[i];
+    const bool is_last_user = (i + 1 == request.messages.size()) && (msg.role == MessageRole::User);
+    if (has_images && is_last_user) {
+      msg_arr.push_back(json::Value::make_object({
+          {"role", json::Value::make_string(to_string(msg.role))},
+          {"content", build_multimodal_content(msg.content)},
+      }));
+      attached_images = true;
+    } else {
+      msg_arr.push_back(json::Value::make_object({
+          {"role", json::Value::make_string(to_string(msg.role))},
+          {"content", json::Value::make_string(msg.content)},
+      }));
+    }
+  }
+  if (has_images && !attached_images) {
     msg_arr.push_back(json::Value::make_object({
-        {"role", json::Value::make_string(to_string(msg.role))},
-        {"content", json::Value::make_string(msg.content)},
+        {"role", json::Value::make_string("user")},
+        {"content", build_multimodal_content("")},
     }));
   }
 
@@ -224,6 +282,11 @@ InferenceResponse OpenAiHttpProvider::complete(const InferenceRequest& request) 
 
   const int attempts = std::max(1, config_.max_retries + 1);
   for (int attempt = 0; attempt < attempts; ++attempt) {
+    if (request.cancel_flag && request.cancel_flag->load()) {
+      out.status.state = EndpointState::Disconnected;
+      out.error = "Request cancelled";
+      return out;
+    }
     std::string streamed_text;
     std::string streamed_model;
     bool stream_done = false;
@@ -237,6 +300,7 @@ InferenceResponse OpenAiHttpProvider::complete(const InferenceRequest& request) 
     req.body = request_body;
     req.connect_timeout_ms = config_.connect_timeout_ms;
     req.read_timeout_ms = config_.read_timeout_ms;
+    req.cancel_flag = request.cancel_flag;
 
     if (config_.stream) {
       req.on_line = [&](const std::string& line) {
@@ -265,6 +329,9 @@ InferenceResponse OpenAiHttpProvider::complete(const InferenceRequest& request) 
     if (!resp.transport_ok) {
       out.status.state = EndpointState::Disconnected;
       out.error = resp.error.empty() ? "Connection failed" : resp.error;
+      if (request.cancel_flag && request.cancel_flag->load()) {
+        return out;  // Never retry a cancelled background request.
+      }
       if (attempt + 1 < attempts) {
         if (config_.retry_backoff_ms > 0) {
           std::this_thread::sleep_for(
