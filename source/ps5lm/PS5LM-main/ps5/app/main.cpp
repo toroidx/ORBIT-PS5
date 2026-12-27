@@ -128,7 +128,7 @@ struct Files {
           llama_log(root + "/llama.log"), models(root + "/models") {}
 };
 Files g_files(kFullRoot);
-constexpr const char * kFleetWorker    = "/data/PS5LM/fleet-worker.txt";  // fleet needs full storage
+constexpr const char * kFleetWorker    = "/data/ORBIT/fleet-worker.txt";  // optional; fleet disabled for ORBIT
 std::string prompt_cache_dir() { return ps5lm::data_path("cache/prompts"); }
 
 void clear_prompt_cache_dir() {
@@ -155,8 +155,8 @@ constexpr int          kPort        = 8081;
 // Both homes' models are listed: a model saved to the app's storage still
 // loads once full storage opens.
 std::vector<std::string> model_dirs() {
-    return { "/data/PS5LM/models", sandbox_path("/download0/PS5LM/models"), "/mnt/ext0/PS5LM/models",
-             "/mnt/usb0/PS5LM/models", "/mnt/usb1/PS5LM/models", "/mnt/usb0", "/mnt/usb1" };
+    return { "/data/ORBIT/models", sandbox_path("/download0/ORBIT/models"), "/mnt/ext0/ORBIT/models",
+             "/mnt/usb0/ORBIT/models", "/mnt/usb1/ORBIT/models", "/mnt/usb0", "/mnt/usb1" };
 }
 
 // The last lines of a log, up to about 64 KiB of it, oldest first.
@@ -197,27 +197,27 @@ void notify(const char * text) {
 // starts a new one, sandboxed again (#16, #23; from @abhi245y's PS5LM Plus).
 // Open means the models folder lists and a file can be written there.
 bool data_open() {
-    mkdir("/data/PS5LM", 0777);
-    mkdir("/data/PS5LM/models", 0777);
-    DIR * d = opendir("/data/PS5LM/models");
+    mkdir("/data/ORBIT", 0777);
+    mkdir("/data/ORBIT/models", 0777);
+    DIR * d = opendir("/data/ORBIT/models");
     if (!d) {
         return false;
     }
     closedir(d);
-    const int fd = open("/data/PS5LM/.probe", O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    const int fd = open("/data/ORBIT/.probe", O_WRONLY | O_CREAT | O_TRUNC, 0666);
     if (fd < 0) {
         return false;
     }
     const bool ok = write(fd, "1", 1) == 1;
     close(fd);
-    unlink("/data/PS5LM/.probe");
+    unlink("/data/ORBIT/.probe");
     return ok;
 }
 
 // How /data ended up, for the log. A refusal is remembered in /download0:
 // the next starts (one per model change) still ask, but wait 2 s, not 10.
 std::string open_data(const std::string & title) {
-    constexpr const char * kRefused = "/download0/PS5LM/data-closed";
+    constexpr const char * kRefused = "/download0/ORBIT/data-closed";
     if (data_open()) {
         find_sandbox(title);
         unlink(sandbox_path(kRefused).c_str());
@@ -235,7 +235,7 @@ std::string open_data(const std::string & title) {
             return "opened by the HEN after " + std::to_string(i / 4.0).substr(0, 4) + " s";
         }
     }
-    mkdir("/download0/PS5LM", 0777);
+    mkdir("/download0/ORBIT", 0777);
     std::ofstream(kRefused) << "1\n";
     return std::string("closed (") + strerror(err) + "), the HEN did not open it";
 }
@@ -626,7 +626,7 @@ void write_report(ReportJob job) {
     // A copy on a USB drive, for a console without FTP.
     std::string usb;
     for (const char * drive : { "/mnt/usb0", "/mnt/usb1" }) {
-        std::ofstream out(std::string(drive) + "/PS5LM-debug-report.txt", std::ios::binary | std::ios::trunc);
+        std::ofstream out(std::string(drive) + "/ORBIT-debug-report.txt", std::ios::binary | std::ios::trunc);
         if (out && (out << text)) {
             usb = drive;
             break;
@@ -635,13 +635,13 @@ void write_report(ReportJob job) {
     char status[256];
     if (ok) {
         std::snprintf(status, sizeof(status), "Saved to %s%s, %zu KB", path.c_str(),
-                      usb.empty() ? "" : (" and " + usb + "/PS5LM-debug-report.txt").c_str(), (text.size() + 1023) / 1024);
+                      usb.empty() ? "" : (" and " + usb + "/ORBIT-debug-report.txt").c_str(), (text.size() + 1023) / 1024);
     } else {
         std::snprintf(status, sizeof(status), "Failed: cannot write %s%s", path.c_str(),
-                      usb.empty() ? "" : ("; saved to " + usb + "/PS5LM-debug-report.txt").c_str());
+                      usb.empty() ? "" : ("; saved to " + usb + "/ORBIT-debug-report.txt").c_str());
     }
     ps5lm::log_line("debug report: %s\n", status);
-    notify((std::string("PS5LM: debug report ") + (ok ? "saved to " + path : status)).c_str());
+    notify((std::string("ORBIT: debug report ") + (ok ? "saved to " + path : status)).c_str());
     std::lock_guard<std::mutex> lock(g_report_mutex);
     g_report_status = status;
     g_report_busy = false;
@@ -854,7 +854,7 @@ struct Models {
         pthread_attr_setstacksize(&attr, 16u << 20);  // the console's default stack is small
         pthread_create(&server, &attr, run_server, nullptr);
         server_started = true;
-        notify("PS5LM: loading the model onto the GPU");
+        notify("ORBIT: loading the model onto the GPU");
     }
 
     void stop() {
@@ -920,7 +920,7 @@ int main(int, char **) {
     // start, both streams append to the file directly, as before.
     std::string sink_why;
     const bool  sink = log_sink_start(g_files.log, &sink_why);
-    ps5lm::log_line("version " PS5LM_VERSION "\n");
+    ps5lm::log_line("ORBIT version " ORBIT_VERSION " (foundation: PS5LM 0.13.0)\n");
     if (sink) {
         ps5lm::log_line("log sink on: prints go through memory to %s\n", g_files.log.c_str());
     } else {
@@ -936,8 +936,8 @@ int main(int, char **) {
     // The first start without full storage asks on the screen what to do;
     // the notification is for a screen that does not come up.
     if (!full && storage_choice().empty()) {
-        notify("PS5LM: full storage (/data) is closed to the app, so it keeps its files in its own storage. "
-               "On OnionHEN, add PPSA99575 to app_jailbreak.exact_title_ids in /data/OnionHEN/config.ini.");
+        notify("ORBIT: full storage (/data) is closed to the app, so it keeps its files in its own storage. "
+               "On OnionHEN, add PPSA94700 to app_jailbreak.exact_title_ids in /data/OnionHEN/config.ini.");
     }
     // One device-local heap over the whole pool (RADV splits an APU's 2/3 to
     // 1/3), and a HOME for llama.cpp, which throws without one.
@@ -954,7 +954,7 @@ int main(int, char **) {
         const size_t eq = line.find('=');
         const std::string name = line.substr(0, eq == std::string::npos ? 0 : eq);
         bool known = false;
-        for (const char * prefix : { "RADV_", "MESA_", "ACO_", "GGML_", "LLAMA_", "PS5LM_" }) {
+        for (const char * prefix : { "RADV_", "MESA_", "ACO_", "GGML_", "LLAMA_", "ORBIT_", "PS5LM_" }) {
             known = known || name.rfind(prefix, 0) == 0;
         }
         if (known) {
@@ -1033,7 +1033,7 @@ int main(int, char **) {
         sceSystemServiceHideSplashScreen();
     } else if (!worker) {
         char text[128];
-        std::snprintf(text, sizeof(text), "PS5LM: screen off (PS5LM_SCREEN in env.txt); the server answers on port %d",
+        std::snprintf(text, sizeof(text), "ORBIT: screen off (PS5LM_SCREEN in env.txt); the server answers on port %d",
                       kPort);
         notify(text);
     }
@@ -1282,7 +1282,7 @@ int main(int, char **) {
         } else {
             stats.set_state(ServerState::no_model);
             if (models.rows.empty()) {
-                notify(("PS5LM: no models; copy a .gguf to " + g_files.models + " or PS5LM/models on a USB drive").c_str());
+                notify(("ORBIT: no models; copy a .gguf to " + g_files.models + " or ORBIT/models on a USB drive").c_str());
             }
         }
         stats.set_phase("");
@@ -1385,17 +1385,17 @@ int main(int, char **) {
             if (live.state == ServerState::loading && projector && restart_at == 0) {
                 std::ofstream(g_files.choice) << models.running << "\n";
                 std::ofstream(g_files.text_only) << models.running << "\n";
-                notify("PS5LM: the image projector did not load; loading the model text only");
+                notify("ORBIT: the image projector did not load; loading the model text only");
                 dash.set_busy("Loading " + base_name(models.running) + " text only",
                               "Its image projector did not load, see " + g_files.llama_log);
                 restart_at = n + 3;
             } else {
-                notify(("PS5LM: the server stopped, see " + g_files.llama_log).c_str());
+                notify(("ORBIT: the server stopped, see " + g_files.llama_log).c_str());
             }
         }
         const bool serving = live.state == ServerState::ready || live.state == ServerState::generating;
         if (serving && !was_serving) {
-            notify(live.decision.empty() ? "PS5LM: ready, chat in a browser on this network" : "PS5LM: ready for decisions at /v1/systemone");
+            notify(live.decision.empty() ? "ORBIT: ready, serving local inference on this network" : "ORBIT: ready for decisions at /v1/systemone");
             log_memory("when ready");  // the weights, the cache and the compute buffers are all allocated by now
         }
         was_serving = serving;
@@ -1495,7 +1495,7 @@ int main(int, char **) {
             const bool over = gib > models.settings.scratch_limit_gib;
             if (over && !scratch_warned) {
                 char text[128];
-                std::snprintf(text, sizeof(text), "PS5LM: the chat's scratch folder holds %.1f GiB; clear it in Settings", gib);
+                std::snprintf(text, sizeof(text), "ORBIT: the chat's scratch folder holds %.1f GiB; clear it in Settings", gib);
                 notify(text);
                 ps5lm::log_line("%s\n", text + 7);
             }
@@ -1512,7 +1512,7 @@ int main(int, char **) {
             if (mv.saved != saved_seen) {
                 saved_seen = mv.saved;
                 models.rescan(stats, false);
-                notify(("PS5LM: " + mv.note).c_str());
+                notify(("ORBIT: " + mv.note).c_str());
             }
             dash.set_market(std::move(mv));
         }
@@ -1551,7 +1551,7 @@ int main(int, char **) {
                 models.settings.api_key = make_api_key();
                 if (models.settings.api_key.empty()) {
                     models.settings.api_key = was.api_key;
-                    notify("PS5LM: the console gave no random numbers for a new API key");
+                    notify("ORBIT: the console gave no random numbers for a new API key");
                 }
                 dash.set_settings(models.settings);
             }
@@ -1588,7 +1588,7 @@ int main(int, char **) {
                 std::vector<MarketJob> jobs;
                 const std::string dir = req.path.empty() ? models.settings.download_dir : req.path;
                 if (market.jobs(req.repo, req.file, dir, &jobs) && !market.enqueue(jobs, free_gib(dir))) {
-                    notify(("PS5LM: " + market.snapshot().note).c_str());
+                    notify(("ORBIT: " + market.snapshot().note).c_str());
                 }
                 break;
             }
@@ -1602,7 +1602,7 @@ int main(int, char **) {
                     }
                 }
                 if (!market.enqueue(jobs, free_gib(dir))) {
-                    notify(("PS5LM: " + market.snapshot().note).c_str());
+                    notify(("ORBIT: " + market.snapshot().note).c_str());
                 }
                 dash.show_downloads();
                 break;
@@ -1631,7 +1631,7 @@ int main(int, char **) {
                 std::filesystem::remove_all(e.path(), ec);
             }
             stats.set_scratch(folder_bytes(g_files.scratch) / 1073741824.0);
-            notify("PS5LM: scratch folder cleared");
+            notify("ORBIT: scratch folder cleared");
             ps5lm::log_line("scratch folder cleared\n");
         }
         // Full storage closed: the app's own storage is the answer from now on,
@@ -1644,7 +1644,7 @@ int main(int, char **) {
                 std::ofstream(g_files.choice) << models.running << "\n";
             }
             ps5lm::log_line("restarting to ask for /data again\n");
-            dash.set_busy("Starting again", "PS5LM asks the HEN for full storage once more");
+            dash.set_busy("Starting again", "ORBIT asks the HEN for full storage once more");
             restart_at = n + 3;
         }
         // A debug report, on a thread of its own: the ports and the kernel log

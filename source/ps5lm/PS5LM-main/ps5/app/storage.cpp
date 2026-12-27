@@ -17,7 +17,7 @@ std::string g_root = kFullRoot;
 std::string g_sandbox;  // "" in the sandbox, else "/mnt/sandbox/<title id>_<slot>"
 
 constexpr const char *  kParam  = "/app0/sce_sys/param.json";
-constexpr const char *  kChoice = "/download0/PS5LM/storage-choice";
+constexpr const char *  kChoice = "/download0/ORBIT/storage-choice";
 constexpr uint64_t      kDefaultSize = 16ull << 30;
 
 std::string read_param() {
@@ -29,13 +29,13 @@ std::string read_param() {
 }  // namespace
 
 std::string title_id() {
-    // "titleId": "PPSA99575"
+    // "titleId": "PPSA94700"
     const std::string json = read_param();
     const size_t key = json.find("\"titleId\"");
     const size_t colon = key == std::string::npos ? key : json.find(':', key);
     const size_t open = colon == std::string::npos ? colon : json.find('"', colon);
     const size_t close = open == std::string::npos ? open : json.find('"', open + 1);
-    return close == std::string::npos ? "PPSA99575" : json.substr(open + 1, close - open - 1);
+    return close == std::string::npos ? "PPSA94700" : json.substr(open + 1, close - open - 1);
 }
 
 void find_sandbox(const std::string & title) {

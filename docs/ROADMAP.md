@@ -3,7 +3,7 @@
 Each phase produces a **buildable, testable milestone**. Do not advance past a blocking hardware verification gate without recording real console measurements.
 
 > **Target Console:** PS5 Digital Edition · Firmware **14.42** (`UNVERIFIED / REQUIRES HARDWARE TEST`)  
-> **Current Position:** **Phase 2.0 PS5LM Integration Audit Complete (Docs Only)** — zero application source changes since Phase 1.1 (**11/11** host regression tests passing, 0 warnings). Unified architecture selected **Approach 1** (in-process `llama-server` on `127.0.0.1:8081` + loopback `OpenAiHttpProvider`). Next coding milestone: **Phase 2.1 minimal native POC** (`docs/PHASE_2_BUILD_PLAN.md`) on a dedicated Linux PS5 build host.
+> **Current Position:** **Phase 2.1A Foundation Fork & Build Preparation Complete** — working PS5 foundation established with provisional ORBIT identity (`PPSA94700`, `/data/ORBIT`, `ORBIT_VERSION 0.2.1`) and reproducible pinned Docker/setup scripts created (`scripts/`). Full PS5 cross-build requires a Debian trixie / LLVM 19 Linux host. Desktop regression: **11/11** passing, 0 warnings. Next: **Phase 2.1B** (integrate `orbit-ps5` C++17 core + first real cross-build).
 
 ---
 
@@ -83,6 +83,17 @@ Each phase produces a **buildable, testable milestone**. Do not advance past a b
 - Completed direct source audit across all 14 PS5LM architectural areas, all 75 patches (`52` root, `10` fleet, `4` ftpsrv, `4` mesa, `5` sdk), missing submodules/deps/licenses, and FW 14.42 compatibility categories.
 - Selected **Approach 1** (in-process `llama-server` thread + loopback `127.0.0.1:8081` `OpenAiHttpProvider`) and defined the 8-step smallest native POC (`Qwen3.5-0.8B` → `2B` → `4B` → `9B` ladder).
 - Zero PS5/Vulkan/firmware or app source edits were made.
+
+---
+
+## Phase 2.1A — PS5LM Foundation Fork & Build Preparation *(COMPLETE — Prep Done, Cross-Build Pending Host)*
+
+**Deliverables:** `docs/ORBIT_FORK_ARCHITECTURE.md`, `docs/ORBIT_BUILD_ENVIRONMENT.md`, `docs/ORBIT_PS5_IDENTITY.md`, `scripts/Dockerfile.ps5-build`, `scripts/setup-ps5-deps.sh`, `scripts/build-orbit-ps5.sh`, `ps5/README.md`, `source/ps5lm/PS5LM-main/ORBIT_FORK.md`.
+- Applied provisional ORBIT identity (`PPSA94700`, `UP9000-PPSA94700_00-ORBITCOMPANION01`, `/data/ORBIT`, `/download0/ORBIT`, `orbit-app:`, `ORBIT_VERSION 0.2.1`) while preserving all 75 patches, Vulkan/RADV, heap allocator, and original ZIP backups.
+- Confirmed all 6 upstream repos + archives return HTTP 200 and recorded exact 40-char SHAs & SHA-256 checksums.
+- **Not run here:** PS5 cross-compilation (AI Studio container lacks LLVM 19 / `cmake` / `ninja` / `meson` / SPIR-V tooling / `sudo`).
+
+**Next — Phase 2.1B:** Run `setup-ps5-deps.sh` + baseline & ORBIT-identified builds inside `Dockerfile.ps5-build`, then wire `orbit-ps5` C++17 core into the native PS5 build.
 
 ---
 

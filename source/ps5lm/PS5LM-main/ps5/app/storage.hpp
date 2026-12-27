@@ -17,8 +17,8 @@
 
 namespace ps5lm {
 
-constexpr const char * kFullRoot = "/data/PS5LM";
-constexpr const char * kAppRoot  = "/download0/PS5LM";
+constexpr const char * kFullRoot = "/data/ORBIT";
+constexpr const char * kAppRoot  = "/download0/ORBIT";
 
 // The title's own folders as this process sees them. In the sandbox they are
 // /app0 (the app as installed) and /download0. OnionHEN answers the request

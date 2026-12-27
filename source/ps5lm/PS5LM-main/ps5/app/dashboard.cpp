@@ -107,15 +107,15 @@ constexpr SettingCategory kCategories[] = {
         { Setting::disk_cache_mib, "Disk cache limit", "SSD space reserved for saved prompt cache files (2 GB - 32 GB)" } },
       4 },
     { "Chat",
-      { { Setting::tools, "File tools", "The browser chat may read and write files in /data/PS5LM/scratch" },
+      { { Setting::tools, "File tools", "The browser chat may read and write files in /data/ORBIT/scratch" },
         { Setting::scratch_limit, "Warn above", "A notification when that folder grows past this" },
         { Setting::clear_scratch, "Clear the scratch folder", "Deletes everything the chat's tools wrote" },
         { Setting::api_key, "API key", "The chat page and every client must send it. A change restarts the model" } },
       4 },
     { "Sound and storage",
       { { Setting::sounds, "Sounds", "Interface sounds on the TV" },
-        { Setting::download_dir, "Save downloads to", "Internal storage, or PS5LM/models on an M.2 or USB drive" },
-        { Setting::storage, "Where PS5LM keeps its files", "Full storage, or its own while the HEN keeps /data closed" } },
+        { Setting::download_dir, "Save downloads to", "Internal storage, or ORBIT/models on an M.2 or USB drive" },
+        { Setting::storage, "Where ORBIT keeps its files", "Full storage, or its own while the HEN keeps /data closed" } },
       3 },
     { "Developer",
       { { Setting::introspect, "Logits and activations API",
@@ -1790,7 +1790,7 @@ void Dashboard::draw_local(gfx::DrawList & l, const Rect & a) const {
     const int rows = (int) live_.models.size();
     if (rows == 0) {
         put(l, f.regular, "No models yet", a.x + 28, a.y + 46, 30, kInk);
-        put(l, f.regular, "Get one from Suggested, or copy a .gguf to /data/PS5LM/models.", a.x + 28, a.y + 90, 22, kInk2);
+        put(l, f.regular, "Get one from Suggested, or copy a .gguf to /data/ORBIT/models.", a.x + 28, a.y + 90, 22, kInk2);
         return;
     }
     const int first = first_visible(local_cursor_, rows);
@@ -2147,7 +2147,7 @@ void Dashboard::draw_settings(gfx::DrawList & l) const {
         if (is_toggle(r.id)) {
             toggle_switch(l, kRight - 28, cy, toggle_value(settings_, r.id));
         } else if (r.id == Setting::storage) {
-            put(l, f.regular, full_storage_ ? "Full storage, /data/PS5LM" : app_storage_text(live_.drives, app_storage_gib_),
+            put(l, f.regular, full_storage_ ? "Full storage, /data/ORBIT" : app_storage_text(live_.drives, app_storage_gib_),
                  kRight - 28, y + 50, 24, in_rows_ && i == setting_row_ ? kInk : kInk2, gfx::Align::right);
         } else if (!is_action(r.id)) {
             const bool focus = in_rows_ && i == setting_row_;
@@ -2314,8 +2314,8 @@ void Dashboard::draw_storage_dialog(gfx::DrawList & l) const {
     };
     std::vector<ui::Hint> h;
     if (!storage_howto_) {
-        put(l, f.semibold, "Full storage is closed to PS5LM", r.x + 56, r.y + 86, 34, kInk);
-        para("The HEN did not open the console's storage (/data) to the app, so PS5LM cannot keep its models, "
+        put(l, f.semibold, "Full storage is closed to ORBIT", r.x + 56, r.y + 86, 34, kInk);
+        para("The HEN did not open the console's storage (/data) to the app, so ORBIT cannot keep its models, "
              "settings and logs there.", kInk2);
         para("It can use its own storage instead: up to " + format("%.0f GB", app_storage_gib_) +
              ", enough for one large model or a few small ones. Downloads that do not fit are refused before they start.",
@@ -2324,12 +2324,12 @@ void Dashboard::draw_storage_dialog(gfx::DrawList & l) const {
         h = { { ui::Button::circle, "Not now" }, { ui::Button::triangle, "How to open it" },
               { ui::Button::cross, "Use the app's storage" } };
     } else {
-        put(l, f.semibold, "Open full storage to PS5LM", r.x + 56, r.y + 86, 34, kInk);
-        para("OnionHEN: over FTP, add PPSA99575 to exact_title_ids in the [app_jailbreak] section of "
+        put(l, f.semibold, "Open full storage to ORBIT", r.x + 56, r.y + 86, 34, kInk);
+        para("OnionHEN: over FTP, add PPSA94700 to exact_title_ids in the [app_jailbreak] section of "
              "/data/OnionHEN/config.ini.", kInk2);
         para("etaHEN opens /data to homebrew before it starts; if it did not, load etaHEN again, up to date.", kInk2);
-        para("Other HENs: allow PPSA99575 in their app jailbreak list.", kInk2);
-        para("Then start PS5LM again: it asks the HEN for /data at every start.", kInk3);
+        para("Other HENs: allow PPSA94700 in their app jailbreak list.", kInk2);
+        para("Then start ORBIT again: it asks the HEN for /data at every start.", kInk3);
         h = { { ui::Button::circle, "Back" }, { ui::Button::cross, "Start again" } };
     }
     ui::HintLayout layout;
@@ -2347,7 +2347,7 @@ void Dashboard::draw_report_dialog(gfx::DrawList & l) const {
     put(l, f.semibold, "What a debug report holds", r.x + 56, r.y + 86, 34, kInk);
     const char * items[] = {
         "The app's version and the console's system software",
-        "Where PS5LM keeps its files, the drives and their free space",
+        "Where ORBIT keeps its files, the drives and their free space",
         "The models on this PS5, their plans, and the downloads",
         "Your settings and the server's arguments",
         "The last 256 KiB of app.log and of llama.log",

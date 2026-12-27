@@ -29,7 +29,7 @@ inline void log_line(const char * fmt, ...) {
         std::vsnprintf(&text[0], text.size() + 1, fmt, ap2);
     }
     va_end(ap2);
-    std::printf("%s ps5lm-app: %s", when, text.c_str());
+    std::printf("%s orbit-app: %s", when, text.c_str());
 }
 
 }  // namespace ps5lm

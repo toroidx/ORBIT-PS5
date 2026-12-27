@@ -2,8 +2,8 @@
 
 This document tracks **exactly** what builds, what has been tested on desktop, what is stubbed, what upstream PS5LM verified on ≤13.60, and what still requires testing on your **PS5 Digital Edition (Firmware 14.42)**.
 
-> **Phase 2.0 PS5LM Integration Audit Complete (Docs Only — Zero App Source Changes).** Completed direct source audit of `source/ps5lm/PS5LM-main/` (14 architecture areas, 75 patches, dependencies/licenses, FW 14.42 risk matrix, Approach 1 vs 2 comparison, 8-step minimal native POC). See `docs/PHASE_2_ARCHITECTURE.md`, `docs/PHASE_2_DEPENDENCIES.md`, `docs/PHASE_2_FW_COMPATIBILITY.md`, and `docs/PHASE_2_BUILD_PLAN.md`.  
-> **Desktop Baseline (Phase 1.1 Code, Untouched):** `orbit-ps5` host builds, **11/11** automated test groups, and `ps5_entry_stub.cpp` host link checks pass with zero `-Wall -Wextra -Wpedantic` warnings. `make -C orbit-ps5 SQLITE=1 test` could **not** run because `/usr/include/sqlite3.h` (`libsqlite3-dev`) is unavailable in this container (only runtime `libsqlite3.so.0` is present). No PS5 cross-build or FW 14.42 hardware tests have been run.
+> **Phase 2.1A Foundation Fork & Build Preparation Complete.** Transformed `source/ps5lm/PS5LM-main/` into ORBIT's single working PS5 foundation (provisional identity `PPSA94700` / `ORBIT` / `/data/ORBIT` / `orbit-app:` / `ORBIT_VERSION 0.2.1`; original ZIP backups untouched), created reproducible build scripts (`scripts/Dockerfile.ps5-build`, `scripts/setup-ps5-deps.sh`, `scripts/build-orbit-ps5.sh`), and added `docs/ORBIT_FORK_ARCHITECTURE.md`, `docs/ORBIT_BUILD_ENVIRONMENT.md`, `docs/ORBIT_PS5_IDENTITY.md`.  
+> **Build Boundary:** AI Studio container lacks LLVM 19, `cmake`, `ninja`, `meson`, SPIR-V tooling, and `sudo`, so **neither stock PS5LM nor ORBIT-identified PS5 cross-builds were executed here**. **Desktop Baseline:** `orbit-ps5` host builds and **11/11** test groups pass with zero warnings (`libsqlite3-dev` absent, so `SQLITE=1` untested). **Zero FW 14.42 hardware tests have been run.**
 
 ---
 

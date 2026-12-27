@@ -250,7 +250,7 @@ int accept4(int s, struct sockaddr *restrict addr, socklen_t *restrict addrlen, 
     const int fd = accept(s, addr, addrlen);
     if (fd < 0) {
         const int saved = errno;
-        fprintf(stderr, "ps5lm-app: accept failed, errno %d\n", saved);
+        fprintf(stderr, "orbit-app: accept failed, errno %d\n", saved);
         errno = saved;
         return fd;
     }
