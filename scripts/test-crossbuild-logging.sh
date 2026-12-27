@@ -135,4 +135,18 @@ for step_log in (
 print("[PASS] workflow invariants OK (no logs/ before checkout, mkdir -p logs + PIPESTATUS in all logged steps)")
 PY
 
+# 8. Verify foundation helper scripts & compiler wrappers are executable locally
+#    and defensively restored by build-orbit-ps5.sh (guards against Run #2 exit 126).
+for exec_file in \
+    "$REPO_ROOT/source/ps5lm/PS5LM-main/scripts/apply-patches.sh" \
+    "$REPO_ROOT/source/ps5lm/PS5LM-main/scripts/build-app.sh" \
+    "$REPO_ROOT/source/ps5lm/PS5LM-main/ps5/app/ps5cc" \
+    "$REPO_ROOT/source/ps5lm/PS5LM-main/ps5/app/ps5cxx"; do
+    [[ -x "$exec_file" ]] || { echo "[FAIL] missing +x bit: $exec_file" >&2; exit 1; }
+done
+grep -q 'ps5/app/ps5cc' "$REPO_ROOT/scripts/build-orbit-ps5.sh" || { echo "[FAIL] build-orbit-ps5.sh missing ps5cc chmod guard" >&2; exit 1; }
+grep -q 'ps5/app/ps5cxx' "$REPO_ROOT/scripts/build-orbit-ps5.sh" || { echo "[FAIL] build-orbit-ps5.sh missing ps5cxx chmod guard" >&2; exit 1; }
+grep -q 'scripts/"\*\.sh' "$REPO_ROOT/scripts/build-orbit-ps5.sh" || { echo "[FAIL] build-orbit-ps5.sh missing scripts/*.sh chmod guard" >&2; exit 1; }
+echo "[PASS] foundation executable mode bits and build-orbit-ps5.sh chmod guard OK"
+
 echo "=== All cross-build logging regression tests passed ==="

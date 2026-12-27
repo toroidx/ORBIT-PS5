@@ -117,6 +117,17 @@ export PS5_OPENGL_SDK="$(bash "$FOUNDATION/third_party/ps5-homebrew-ui/tools/fet
 export CMAKE_BUILD_PARALLEL_LEVEL="${BUILD_JOBS:-2}"
 export PS5LM_PREBUILT_UI="${ORBIT_PREBUILT_UI:-OFF}"
 
+# Restore executable mode bits if Git/ZIP sync stripped POSIX permissions (Run #2: apply-patches.sh exit 126).
+for exec_file in \
+    "$FOUNDATION/scripts/"*.sh \
+    "$FOUNDATION/ps5/app/ps5cc" \
+    "$FOUNDATION/ps5/app/ps5cxx"; do
+    if [[ -f "$exec_file" && ! -x "$exec_file" ]]; then
+        chmod +x "$exec_file"
+        echo "build-orbit-ps5: restored +x on $exec_file"
+    fi
+done
+
 bash "$FOUNDATION/scripts/build-app.sh"
 
 title_id="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["titleId"])' "$FOUNDATION/ps5/app/sce_sys/param.json")"

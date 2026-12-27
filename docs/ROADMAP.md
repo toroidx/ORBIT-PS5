@@ -97,12 +97,12 @@ Each phase produces a **buildable, testable milestone**. Do not advance past a b
 
 ---
 
-## Phase 2.1A.1 — Cross-Build Verification & Build Pipeline *(FIX READY — Awaiting Rerun on GitHub Actions)*
+## Phase 2.1A.1 — Cross-Build Verification & Build Pipeline *(TARGET A PASSED — Target B Fix Ready for Rerun)*
 
-**Deliverables:** `docs/PHASE_2_1A_1_BUILD_REPORT.md`, `.github/workflows/orbit-ps5-crossbuild.yml`, hardened `scripts/setup-ps5-deps.sh`, `scripts/build-orbit-ps5.sh`, `scripts/test-crossbuild-logging.sh`, updated `docs/ORBIT_BUILD_ENVIRONMENT.md`, `docs/BUILD_STATUS.md`.
-- Empirically verified Debian trixie Docker digest, all 40 apt packages (HTTP 200), exact `PS5_Mesa` patched SHA `97859a72269931a8e03df0de999c6960dc21eed0` (`4/4` reverse checks clean), and all 3 archive SHA-256 hashes (`zlib-1.3.2`, `ps5-exporter v0.2.0`, `ps5-opengl-sdk-1.0.0`).
-- Run `52107006297` (`88139747239a95f2e8857400644499cd39281df6`) completed desktop tests, toolchain install, dep fetches, SDK/libc, Mesa verification, and RADV build, then exited `1` because `actions/checkout` wiped `logs/` created before it, causing `tee` to fail with `ENOENT`. Fixed ordering, added `PIPESTATUS` + `ERR`-trap diagnostics, and added `scripts/test-crossbuild-logging.sh` (all checks passing).
-- **Gate for Phase 2.1B:** **NO-GO until rerun passes** — neither Target A (`PPSA99575`) nor Target B (`PPSA94700`) has built yet.
+**Deliverables:** `docs/PHASE_2_1A_1_BUILD_REPORT.md`, `.github/workflows/orbit-ps5-crossbuild.yml`, hardened `scripts/setup-ps5-deps.sh`, `scripts/build-orbit-ps5.sh`, `scripts/test-crossbuild-logging.sh`.
+- Run #2 (`1131a04`) **PASSED** desktop tests (`22s`), shared SDK/libc/patched RADV (`6m 48s`), and **Target A stock PS5LM (`PPSA99575`, `8m 18s`)**, confirming the entire pinned toolchain and cross-build pipeline end-to-end.
+- Target B (`PPSA94700`) failed in `1s` (`exit 126`: `apply-patches.sh: Permission denied`) because 31 executable files from `PS5LM.zip` (incl. `apply-patches.sh`, `ps5cc`, `ps5cxx`) were committed as `0644`. Fixed locally and guarded defensively in `scripts/build-orbit-ps5.sh`.
+- **Gate for Phase 2.1B:** **NO-GO until Target B rerun passes** (Target A is green; Target B awaiting rerun).
 
 ---
 

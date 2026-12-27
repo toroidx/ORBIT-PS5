@@ -2,8 +2,8 @@
 
 This document tracks **exactly** what builds, what has been tested on desktop, what is stubbed, what upstream PS5LM verified on ≤13.60, and what still requires testing on your **PS5 Digital Edition (Firmware 14.42)**.
 
-> **Phase 2.1A.1 Cross-Build Pipeline Hardened (`docs/PHASE_2_1A_1_BUILD_REPORT.md`).** GitHub Actions Run `52107006297` (`88139747239a95f2e8857400644499cd39281df6`) passed desktop tests, toolchain install, dep fetches, SDK/libc, Mesa patch `97859a72...`, and RADV build, then failed with `exit code 1` because Step 3 created `logs/` **before** `actions/checkout` wiped it, causing `tee` to fail with `ENOENT`. Fixed ordering, added `PIPESTATUS` & `ERR`-trap diagnostics, and verified via `scripts/test-crossbuild-logging.sh`.  
-> **Build Boundary:** **Neither Target A (`PPSA99575`) nor Target B (`PPSA94700`) has started/built yet** (both were skipped in Run `52107006297`). **Desktop Baseline:** `orbit-ps5` host builds and **11/11** test groups pass with zero warnings (`libsqlite3-dev` absent, so `SQLITE=1` untested). **Zero FW 14.42 hardware tests have been run.**
+> **Phase 2.1A.1 Cross-Build Verification (`docs/PHASE_2_1A_1_BUILD_REPORT.md`).** GitHub Actions Run #2 (`1131a04`) **PASSED** desktop tests (`22s`), shared SDK/libc/patched RADV (`6m 48s`), and **Target A stock PS5LM (`PPSA99575`, `8m 18s`)**. **Target B (`PPSA94700`)** failed in `1s` (`exit 126`: `apply-patches.sh: Permission denied`) because 31 executable files from `PS5LM.zip` (incl. `apply-patches.sh`, `ps5cc`, `ps5cxx`) were committed as `0644`. Restored `+x` locally and added a defensive `chmod +x` guard in `scripts/build-orbit-ps5.sh`.  
+> **Build Boundary:** **Target A (`PPSA99575`) builds & passes inspection on GitHub Actions.** **Target B (`PPSA94700`) is awaiting rerun.** **Desktop Baseline:** `orbit-ps5` **11/11** passing, 0 warnings (`SQLITE=1` untested). **Zero FW 14.42 hardware tests have been run.**
 
 ---
 
