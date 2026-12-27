@@ -1,0 +1,197 @@
+# ORBIT — Phased Implementation Roadmap
+
+Each phase produces a **buildable, testable milestone**. Do not advance past a blocking hardware verification gate without recording real console measurements.
+
+> **Target Console:** PS5 Digital Edition · Firmware **14.42** (`UNVERIFIED / REQUIRES HARDWARE TEST`)  
+> **Current Position:** Audit & Documentation Complete (end of Phase 0 planning) — **no code merged yet**.
+
+---
+
+## Phase 0 — Source Verification & Environment Preparation
+
+**Goal:** Close missing external dependencies and establish a reproducible Linux build environment before writing integration code.
+
+- **Components / Files:**
+  - `PS5LM.zip` & `orbit-dec-27-2026-5-19-38-am (1).zip` (move to `source-archives/` once approved; preserve originals)
+  - `source/ps5lm/PS5LM-main/.gitmodules` (`llama.cpp`, `ps5-homebrew-ui`, `ftpsrv`)
+  - `source/ps5lm/PS5LM-main/patches/sdk/BASE` (`b83202be73e930050e00de0f1b4d9ec46c0391bf`)
+  - `source/ps5lm/PS5LM-main/patches/mesa/README.md` (`PS5_Mesa` `1ba9874` + `0007`–`0010`)
+- **Dependencies:** x86-64 Linux host (Arch/CachyOS, Fedora 44, or Debian container per `docs/BUILDING.md`), Clang/LLVM/LLD, CMake, Ninja, Meson, `glslang`/`shaderc`, network access to clone pinned submodules + download `ps5-opengl-sdk-1.0.0`.
+- **Tasks:**
+  1. Clone/populate `third_party/llama.cpp` at exact commit `d2bceda3d`, `third_party/ps5-homebrew-ui` (`Phononenom/ps5-homebrew-ui`), and `third_party/ftpsrv` (`drakmor/ftpsrv` `1.16-ng-stable`).
+  2. Download and verify `ps5-opengl-sdk-1.0.0.tar.gz` manifest SHA-256.
+  3. Set up `.deps/src/` with `PS5_Vulkan`, `PS5_Mesa` (with `patches/mesa/*.patch`), and `PS5_PayloadSDK` at pinned revisions.
+  4. Verify user's FW 14.42 homebrew loader stack (`kstuff-ng` / `nexHEN` / `ShadowMountPlus` / `elfldr` / `ftpsrv`) runs a stock hello-world native title (`fSELF`) without panicking.
+- **Acceptance Criteria:**
+  - Submodules and `PS5_Vulkan`/RADV build cleanly on Linux.
+  - Baseline hello-world native title launches from PS5 home screen on **FW 14.42** and writes a log file.
+- **Risks / Open Questions:**
+  - `PS5_Vulkan`/RADV has only been documented up to 12.70–13.60; 14.42 stability is unknown.
+  - Upstream `BlackBearReloaded` repos are gone; ensure mirror tarball remains archived privately.
+
+---
+
+## Phase 1 — Desktop-Hosted ORBIT Inference Prototype *(Smallest Meaningful Milestone)*
+
+**Goal:** Prove ORBIT Core + real `llama.cpp` (`d2bceda3d`) + **Qwen 3.5** end-to-end on desktop Linux **before** touching PS5 cross-compilation.
+
+- **Components / Files:**
+  - `orbit-ps5/src/app/main_cli.cpp`
+  - `orbit-ps5/src/core/` (unchanged initially)
+  - `orbit-ps5/src/providers/openai_http_provider.cpp` & `posix_http_transport.cpp`
+  - Desktop-compiled `llama-server` from pinned `llama.cpp` `d2bceda3d` (with PS5LM's non-PS5 patches optional)
+- **Dependencies:** `cmake`, `clang`/`g++`, local GGUF download (`Qwen3.5-0.8B-Q4_K_M.gguf` or `Qwen3.5-4B-Q4_K_M.gguf`, then `Qwen3.5-9B-Q4_K_M.gguf`).
+- **Tasks:**
+  1. Build `llama-server` on desktop from pinned commit `d2bceda3d`.
+  2. Download `Qwen3.5-9B-Q4_K_M.gguf` (plus optional `mmproj-F16.gguf` / `mmproj-BF16.gguf`).
+  3. Run `./orbit-ps5/build/orbit_cli 127.0.0.1 8080` against desktop `llama-server` with personality, `/remember`, and active game notes.
+  4. Verify SSE streaming, Bearer API key auth (`--api-key`), and fallback behavior when `llama-server` stops.
+- **Acceptance Criteria:**
+  - Interactive multi-turn conversation with Qwen 3.5 streams tokens smoothly, recalls `/remember` facts across CLI restarts, and fails honestly when the server is stopped.
+- **Risks / Open Questions:** None platform-specific; catches protocol bugs immediately before PS5 deployment.
+
+---
+
+## Phase 2 — Harden `orbit-core`, Memory, Config & Tests
+
+**Goal:** Fix all audited bugs in the portable C++17 layer and add missing persistence before wiring PS5/LAN servers.
+
+- **Components / Files:**
+  - `orbit-ps5/src/providers/posix_http_transport.hpp/.cpp` *(fix chunked+SSE interleaving bug; preserve `Content-Type` header; wrap `getaddrinfo()`)*
+  - `orbit-ps5/src/core/types.hpp` *(add `ImageAttachment`, `ServerConfig`, `ModelSpec`)*
+  - `orbit-ps5/src/providers/inference_provider.hpp` *(optional multimodal parts & cancellation callback)*
+  - `orbit-ps5/src/core/config_store.hpp/.cpp` *(new — runtime JSON config load/save, zero hardcoded secrets)*
+  - `orbit-ps5/src/core/memory_store.hpp/.cpp` & `game_notes.hpp/.cpp` *(persist game profiles, guides, checklists in JSON & SQLite3)*
+  - `orbit-ps5/tests/orbit_core_tests.cpp` *(add real loopback TCP integration test)*
+- **Dependencies:** `g++` (C++17), `make`, optional `libsqlite3-dev`.
+- **Tasks:**
+  1. Fix `posix_http_transport.cpp` so chunked transfer decoding happens **before** SSE line splitting.
+  2. Expose response headers (`Content-Type`) on `HttpResponse`.
+  3. Implement `ConfigStore` (atomic writes via temp-file + `std::rename`, echoing PS5LM's `write_whole()`).
+  4. Persist `GameNotesManager` to JSON and SQLite3 (`games`, `game_checklists`, `game_guides` tables).
+  5. Add multi-conversation ID support (separate PS5 / phone / laptop threads or shared room).
+  6. Add unit + loopback TCP integration tests (`GET /v1/models`, `POST /v1/chat/completions`, chunked SSE, 401/404, timeouts).
+- **Acceptance Criteria:**
+  - `make -C orbit-ps5 all && make -C orbit-ps5 test` (and `SQLITE=1` where available) pass with zero `-Wall -Wextra -Wpedantic` warnings.
+  - Game profiles, checklists, memories, and config survive process restarts.
+- **Risks / Open Questions:** Decide whether `json_min` stays pure in `orbit-core` or wraps `nlohmann/json` at the `orbit-inference` boundary (recommendation: keep `json_min` in `orbit-core`).
+
+---
+
+## Phase 3 — PS5 Inference & Runtime Integration (`orbit-inference` + Platform Base)
+
+**Goal:** Run PS5LM's GPU inference engine and `orbit-core` together on **FW 14.42** hardware (headless/minimal log screen first).
+
+- **Components / Files:**
+  - Reused from PS5LM: `ps5/app/compat_app.c`, `ps5/app/model_plan.hpp/.cpp`, `ps5/app/heap_info.hpp/.cpp`, `ps5/app/storage.hpp/.cpp`, `ps5/app/ftp_writer.hpp/.cpp`, `ps5/app/toolchain.cmake`, `patches/` (`llama.cpp`, `mesa`, `sdk`, `ftpsrv`)
+  - New: `source/orbit-inference/` (`LlamaCppProvider` wrapping `llama-server-impl` on loopback + `LoadExec` switcher)
+  - `orbit-ps5/src/platform/ps5/ps5_entry_stub.cpp` → real title entry (`sceSystemServiceHideSplashScreen`, never call `exit()`!)
+  - `param.json` (no `amm` block, `kernel.flexibleMemorySize = 268435456`, unique ORBIT `titleId`!)
+- **Dependencies:** Phase 0 (Linux PS5 SDK/RADV build), Phase 2 (`orbit-core`), FW 14.42 console.
+- **Tasks:**
+  1. Assign ORBIT's own `titleId` / `contentId` (do **not** collide with PS5LM's `PPSA99575`).
+  2. Measure actual `sceKernelGetDirectMemorySize()` and free flexible memory on **FW 14.42** at startup.
+  3. Smoke-test `Qwen3.5-0.8B-Q4_K_M.gguf` on GPU via RADV (confirm zero `VK_ERROR_DEVICE_LOST` or panics).
+  4. Test `Qwen3.5-9B-Q4_K_M.gguf` (and `4B` fallback) with `model_plan` + measure real `tok/s`, RAM headroom, and thermal stability on **FW 14.42**.
+  5. Verify `ftpsrv` loopback fast writes (port `2123`) and `sceSystemServiceLoadExec` model switching on **FW 14.42**.
+- **Acceptance Criteria:**
+  - Console logs real direct/flexible pool sizes on 14.42, loads `Qwen3.5-0.8B` and `Qwen3.5-9B` (or documents exact blocker), answers OpenAI `/v1/chat/completions` cleanly, and switches models without leaking 5 GiB.
+- **Risks / Open Questions:**
+  - **Highest technical risk in the project:** RADV ioctl/direct-memory compatibility on FW 14.42. Keep a CPU-only diagnostic build ready if GPU crashes.
+  - Note: PS5LM uses **C++20** (`-fexceptions -fcxx-exceptions`) for `main.cpp` and `-frtti` for `llama.cpp`; verify clean compilation with C++17 `orbit-core`.
+
+---
+
+## Phase 4 — Native ORBIT TV Interface (`orbit-ps5`)
+
+**Goal:** Deliver ORBIT's signature dark/cyan animated circular core and expandable chat experience natively on the PS5 TV screen.
+
+- **Components / Files:**
+  - Reused: `third_party/ps5-homebrew-ui`, `ps5-opengl` (symbol-isolated `gl_api.o` per `build-app.sh:174–193`), `ps5/app/usb_input.hpp/.cpp`, `ps5/app/activity.cpp` pattern
+  - New: `source/orbit-ps5/src/ui/` (ORBIT core orb animation for `idle`/`listening`/`thinking`/`speaking`, expandable chat drawer, game notes/checklist pane, model picker, API pairing QR/token display, DualSense virtual keyboard)
+- **Dependencies:** Phase 3 verified on FW 14.42.
+- **Tasks:**
+  1. Port ORBIT's palette (`#07090D`, `#0D1118`, `#22D3EE`, `#3B82F6`) and circular core animations into `ps5-homebrew-ui` / OpenGL.
+  2. Wire `IRenderer` and `IInputController` (`hui::ps5::Pad` + `ps5lm::UsbInput` for DualSense, USB keyboard, mouse, HDMI-CEC).
+  3. Add controller-driven virtual keyboard (do not depend solely on unverified system IME).
+  4. Verify screen memory overhead (~0.35 GiB per PS5LM docs) and support headless/low-RAM mode (`SCREEN=off`) toggle.
+- **Acceptance Criteria:**
+  - 60 fps idle / smooth core transitions with DualSense & USB keyboard input, live streaming Qwen replies on TV, and persistent memory/game notes visible across restarts.
+- **Risks / Open Questions:** Mesa symbol collisions (solved by PS5LM's `llvm-objcopy --keep-global-symbols` trick — reuse verbatim); GPU memory overhead when paired with `Qwen 3.5 9B` + `mmproj`.
+
+---
+
+## Phase 5 — Authenticated LAN Server & Remote Clients (`orbit-server` + `orbit-client`)
+
+**Goal:** Let phones and laptops connect to the **same** PS5-hosted Qwen + ORBIT memory service over local Wi-Fi/Ethernet.
+
+- **Components / Files:**
+  - New: `source/orbit-server/` (auth, pairing token, CORS allowlist, `/v1/*`, `/orbit/v1/*`, 1-slot GPU queue, request caps)
+  - Adapted: `source/orbit-client/` (from root `src/` React/Vite prototype — point default provider at PS5 `orbit-server`, drop Gemini proxy requirement, add pairing screen + memory/game sync)
+- **Dependencies:** Phase 2 (`ConfigStore` + persisted `GameNotesManager`), Phase 3/4.
+- **Tasks:**
+  1. Reuse PS5LM's `make_api_key()` (24-char TV-readable token) and display pairing QR/token in ORBIT TV Settings.
+  2. Implement constant-time Bearer auth, size/rate caps, and `X-Orbit-Context: 1` opt-in injection.
+  3. Adapt React `orbit-client` to talk to `/orbit/v1/*` and `/v1/chat/completions` with SSE streaming.
+  4. Serve `orbit-client` static bundle optionally from the PS5 (embedded asset header like `ps5lm_embed`) so phones need **zero app install** — just open `http://<ps5-ip>:<port>`.
+- **Acceptance Criteria:**
+  - Phone and laptop browsers connect using the pairing key, hold conversations backed by PS5-local Qwen, see synced memories/game checklists, and unauthenticated requests return `401`.
+  - Raw OpenAI clients work on `/v1/chat/completions` without ORBIT prompt pollution.
+- **Risks / Open Questions:** Browser mixed-content/CORS policies (serving `orbit-client` directly from the PS5 HTTP origin eliminates both mixed-content and cross-origin CORS issues on LAN!).
+
+---
+
+## Phase 6 — Screenshot Vision & Game Context (`orbit-vision`)
+
+**Goal:** Upload or import game screenshots and get grounded visual tips using Qwen 3.5's `mmproj` encoder.
+
+- **Components / Files:**
+  - New: `source/orbit-vision/` (`stb_image` / resize, magic-byte validation, base64 encoder, inbox folder watcher)
+  - Reused: PS5LM `patches/0021-mtmd-warm-qwen-vl-at-the-image-cap.patch`, `0022`, `0104`, `find_mmproj()` & `kVisionImageCap = 1280`
+  - `orbit-server`: `POST /orbit/v1/vision/ask`
+  - `orbit-client`: camera / photo / screenshot upload UI
+- **Dependencies:** Phase 3 (`mmproj` loading verified on 14.42), Phase 5 (LAN upload path).
+- **Tasks:**
+  1. Pin and verify exact `mmproj` SHA-256 + byte sizes for `Qwen3.5-9B` (`~918–922 MB`) and `Qwen3.5-4B` (`~672–676 MB`).
+  2. Measure free direct memory on **FW 14.42** with `Qwen3.5-9B Q4_K_M` + `mmproj` + `kVisionUbatch = 256` + `kVisionImageCap = 1280` + UI active. Fallback to `Qwen3.5-4B` + `mmproj` if tight.
+  3. Build `orbit-vision` preprocessing (reject non-PNG/JPEG, cap dimensions, prevent OOM/fragmentation).
+  4. Support `/data/ORBIT/inbox/` and USB screenshot import; separately test whether FW 14.42 Capture Gallery is readable.
+- **Acceptance Criteria:**
+  - Uploading a game HUD/puzzle screenshot from phone `orbit-client` returns an accurate, grounded answer without fragmenting direct memory across 25 consecutive images.
+- **Risks / Open Questions:** `9B + mmproj + UI + KV` may be tight on 12.1875 GiB (test `mmproj-F16` vs `Q8_0` and `4B + mmproj`). **Does not** implement live framebuffer capture.
+
+---
+
+## Phase 7 — Voice Input, Spoken Output & DualSense Hardware Experiments
+
+**Goal:** Deliver reliable voice I/O first via phone client, and safely probe native PS5 audio hardware.
+
+- **Components / Files:**
+  - `orbit-client/src/hooks/useVoice.ts` (already exists in `src/hooks/useVoice.ts` — wire to `/orbit/v1/voice/utterance`)
+  - `orbit-ps5` audio adapters implementing `IAudioOutput` / `IAudioInput`
+  - Isolated FW 14.42 probe ELF (separate from main ORBIT app)
+- **Dependencies:** Phase 4 & 5.
+- **Tasks:**
+  1. **Tier 1 (Immediate):** Connect `orbit-client` Web Speech STT/TTS to PS5 `orbit-server` for hands-free voice on phone/headset.
+  2. **Tier 2 (PS5 Output):** Reuse `hui::ps5::AudioOut` for subtle state chimes (`idle`/`listening`/`thinking`/`speaking`); evaluate lightweight local TTS (e.g., eSpeak-NG) CPU impact.
+  3. **Tier 3 (Experimental Hardware Probes):** In an isolated test binary on FW 14.42, probe (a) DualSense controller speaker output port type and (b) `libSceAudioIn` microphone capture permission/ownership rules.
+- **Acceptance Criteria:**
+  - Tier 1 voice loop works reliably end-to-end on phone.
+  - Hardware probe logs definitive pass/fail results for DualSense speaker & mic on FW 14.42 without breaking main ORBIT.
+- **Risks / Open Questions:** Neither DualSense mic nor speaker routing is implemented in PS5LM; may conflict with PS5 OS audio ownership.
+
+---
+
+## Phase 8 — In-Game Overlay, Live Screen Capture & Persistent Companion R&D
+
+**Goal:** Investigate whether ORBIT can remain accessible over running retail PS5 games — as a separate, strictly experimental research track.
+
+- **Components / Files:** Separate R&D branch/ELF (never destabilize standalone ORBIT title).
+- **Dependencies:** Stable Phases 3–7 on FW 14.42.
+- **Research Questions to Measure on Hardware:**
+  1. **Memory coexistence:** How much direct + flexible memory remains free while a representative retail PS5 game runs on FW 14.42? Can even a `0.8B` model remain resident, or must an overlay strictly proxy to a LAN host?
+  2. **Overlay rendering:** Is a `ShellUI` / compositor overlay payload (comparable to community FPS/temp overlays like *PrefBar*) feasible and panic-free on FW 14.42?
+  3. **Input arbitration:** How to summon/dismiss ORBIT cleanly via a DualSense chord without triggering unintended retail-game actions?
+  4. **Live framebuffer capture:** Does FW 14.42 expose any safe read-only display capture path, or should ORBIT rely on Share-button screenshots / remote capture card / phone camera?
+- **Acceptance Criteria:** Documented hardware measurement report answering each question honestly — **Go / No-Go / Hybrid** (e.g., thin `ShellUI` orb calling LAN host vs. full local residency).
+- **Risks / Open Questions:** Highest kernel-panic and firmware-coupling risk across the entire project.

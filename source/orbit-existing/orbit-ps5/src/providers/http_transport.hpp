@@ -1,0 +1,38 @@
+#pragma once
+
+#include <cstdint>
+#include <functional>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace orbit {
+
+struct HttpRequest {
+  std::string method = "GET";  // GET | POST
+  std::string host;
+  std::uint16_t port = 8080;
+  std::string path = "/v1/models";
+  std::vector<std::pair<std::string, std::string>> headers;
+  std::string body;
+  int connect_timeout_ms = 4000;
+  int read_timeout_ms = 30000;
+  // Optional callback invoked per line when streaming SSE responses.
+  std::function<void(const std::string& line)> on_line;
+};
+
+struct HttpResponse {
+  bool transport_ok = false;
+  int status_code = 0;
+  std::int64_t latency_ms = -1;
+  std::string body;
+  std::string error;
+};
+
+class IHttpTransport {
+ public:
+  virtual ~IHttpTransport() = default;
+  virtual HttpResponse execute(const HttpRequest& request) = 0;
+};
+
+}  // namespace orbit

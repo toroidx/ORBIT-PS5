@@ -1,0 +1,6 @@
+{
+  "name": "ORBIT",
+  "description": "Personal offline-first AI gaming companion with a quiet futuristic interface, local OpenAI-compatible endpoint support, voice controls, game notes, and device settings.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
