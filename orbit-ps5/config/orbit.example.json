@@ -1,6 +1,7 @@
 {
   "model_preset": "qwen3.5-0.8b",
   "memory_path": "orbit_local_memory.json",
+  "games_path": "orbit_game_notes.json",
   "conversation_id": "cli-session",
   "api_key_env": "ORBIT_API_KEY",
   "provider": {

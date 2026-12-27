@@ -476,6 +476,17 @@ HttpResponse PosixHttpTransport::execute(const HttpRequest& request) {
     return resp;
   }
 
+  if (is_chunked && !chunk_decoder.done()) {
+    resp.error = "Incomplete chunked HTTP response: EOF before terminating chunk";
+    return resp;
+  }
+
+  if (has_length && resp.body.size() < content_length) {
+    resp.error = "Incomplete HTTP response: received " + std::to_string(resp.body.size()) +
+                 " of " + std::to_string(content_length) + " bytes";
+    return resp;
+  }
+
   // Safely flush a final trailing event line that arrived without a terminating '\n'.
   if (request.on_line) {
     line_emitter.flush();

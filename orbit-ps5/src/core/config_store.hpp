@@ -13,6 +13,7 @@ namespace orbit {
 struct RuntimeConfig {
   std::string model_preset = "qwen3.5-0.8b";  // auto | qwen3.5-0.8b | qwen3.5-4b | qwen3.5-9b
   std::string memory_path = "orbit_local_memory.json";
+  std::string games_path = "orbit_game_notes.json";
   std::string conversation_id = "cli-session";
   std::string api_key_env = "ORBIT_API_KEY";
   ProviderConfig provider;

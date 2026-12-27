@@ -141,20 +141,26 @@ int main(int argc, char** argv) {
   }
 
   orbit::GameNotesManager games;
-  games.upsert_game({
-      "elden-ring",
-      "Elden Ring",
-      "PS5",
-      "Playing",
-      "Reach Leyndell Royal Capital with Vigor at 40.",
-      "Dex / Faith · Uchigatana +14",
-      "Exhaust Roundtable Hold dialogue after each Great Rune.",
-      {
-          {"er-1", "Level Vigor to 40", "Character", false},
-          {"er-2", "Collect Smithing-Stone Miner's Bell Bearing [2]", "Upgrades", true},
-      },
-      {},
-  });
+  std::string games_err;
+  const bool games_loaded = games.open(cfg.games_path, games_err);
+  if (!games_loaded) {
+    std::cerr << "[games] " << games_err << "\n";
+  } else if (games.games().empty()) {
+    games.upsert_game({
+        "elden-ring",
+        "Elden Ring",
+        "PS5",
+        "Playing",
+        "Reach Leyndell Royal Capital with Vigor at 40.",
+        "Dex / Faith · Uchigatana +14",
+        "Exhaust Roundtable Hold dialogue after each Great Rune.",
+        {
+            {"er-1", "Level Vigor to 40", "Character", false},
+            {"er-2", "Collect Smithing-Stone Miner's Bell Bearing [2]", "Upgrades", true},
+        },
+        {},
+    });
+  }
 
   orbit::ConversationManager orbit(store, games, cfg.conversation_id);
   orbit.set_personality(cfg.personality);

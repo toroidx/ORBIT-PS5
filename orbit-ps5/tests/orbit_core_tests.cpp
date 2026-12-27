@@ -707,6 +707,425 @@ void test_conversation_history_and_all_tone_presets() {
   pass("ConversationManager multi-turn history and system prompt for all 4 tone presets");
 }
 
+void test_http_completion_edge_cases() {
+  orbit::PosixHttpTransport transport;
+
+  // 1. Complete chunked response.
+  {
+    LoopbackServer srv([](int fd, const std::string&) {
+      send_all(fd,
+               "HTTP/1.1 200 OK\r\n"
+               "Content-Type: text/plain\r\n"
+               "Transfer-Encoding: chunked\r\n\r\n" +
+                   chunk_frame("Hello, ") + chunk_frame("ORBIT!") + "0\r\n\r\n");
+    });
+    orbit::HttpRequest req;
+    req.host = "127.0.0.1";
+    req.port = srv.port();
+    req.path = "/complete-chunked";
+    const auto resp = transport.execute(req);
+    assert(resp.transport_ok);
+    assert(resp.status_code == 200);
+    assert(resp.body == "Hello, ORBIT!");
+  }
+
+  // 2a. Truncated chunked response (EOF before terminating 0-length chunk).
+  {
+    LoopbackServer srv([](int fd, const std::string&) {
+      send_all(fd,
+               "HTTP/1.1 200 OK\r\n"
+               "Content-Type: text/plain\r\n"
+               "Transfer-Encoding: chunked\r\n\r\n" +
+                   chunk_frame("Partial data"));
+      // Intentionally close without sending 0\r\n\r\n.
+    });
+    orbit::HttpRequest req;
+    req.host = "127.0.0.1";
+    req.port = srv.port();
+    req.path = "/truncated-chunked";
+    std::string streamed_line_check;
+    req.on_line = [&](const std::string& l) { streamed_line_check += l; };
+    const auto resp = transport.execute(req);
+    assert(!resp.transport_ok);
+    assert(resp.error.find("Incomplete chunked") != std::string::npos);
+    assert(streamed_line_check.empty());  // Must not flush truncated trailing line.
+  }
+
+  // 2b. Truncated chunked trailer (0\r\n without terminating blank line).
+  {
+    LoopbackServer srv([](int fd, const std::string&) {
+      send_all(fd,
+               "HTTP/1.1 200 OK\r\n"
+               "Transfer-Encoding: chunked\r\n\r\n" +
+                   chunk_frame("body") + "0\r\nX-Trailer: unfinished\r\n");
+    });
+    orbit::HttpRequest req;
+    req.host = "127.0.0.1";
+    req.port = srv.port();
+    req.path = "/truncated-trailer";
+    const auto resp = transport.execute(req);
+    assert(!resp.transport_ok);
+    assert(resp.error.find("Incomplete chunked") != std::string::npos);
+  }
+
+  // 3a. Complete Content-Length response.
+  {
+    const std::string payload = "Exact length body!";
+    LoopbackServer srv([&](int fd, const std::string&) {
+      std::ostringstream res;
+      res << "HTTP/1.1 200 OK\r\n"
+          << "Content-Type: text/plain\r\n"
+          << "Content-Length: " << payload.size() << "\r\n"
+          << "Connection: close\r\n\r\n"
+          << payload;
+      send_all(fd, res.str());
+    });
+    orbit::HttpRequest req;
+    req.host = "127.0.0.1";
+    req.port = srv.port();
+    req.path = "/complete-cl";
+    const auto resp = transport.execute(req);
+    assert(resp.transport_ok);
+    assert(resp.body == payload);
+  }
+
+  // 3b. Complete Content-Length: 0 response.
+  {
+    LoopbackServer srv([](int fd, const std::string&) {
+      send_all(fd, "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    });
+    orbit::HttpRequest req;
+    req.host = "127.0.0.1";
+    req.port = srv.port();
+    req.path = "/zero-cl";
+    const auto resp = transport.execute(req);
+    assert(resp.transport_ok);
+    assert(resp.status_code == 204);
+    assert(resp.body.empty());
+  }
+
+  // 4. Truncated Content-Length response.
+  {
+    LoopbackServer srv([](int fd, const std::string&) {
+      send_all(fd,
+               "HTTP/1.1 200 OK\r\n"
+               "Content-Type: application/json\r\n"
+               "Content-Length: 40\r\n"
+               "Connection: close\r\n\r\n"
+               "{\"cut\":true");
+    });
+    orbit::HttpRequest req;
+    req.host = "127.0.0.1";
+    req.port = srv.port();
+    req.path = "/truncated-cl";
+    const auto resp = transport.execute(req);
+    assert(!resp.transport_ok);
+    assert(resp.error.find("Incomplete HTTP response") != std::string::npos);
+    assert(resp.error.find("40") != std::string::npos);
+  }
+
+  // 5. Close-delimited response (neither chunked nor Content-Length).
+  {
+    LoopbackServer srv([](int fd, const std::string&) {
+      send_all(fd,
+               "HTTP/1.1 200 OK\r\n"
+               "Content-Type: text/plain\r\n"
+               "Connection: close\r\n\r\n"
+               "EOF delimited payload");
+    });
+    orbit::HttpRequest req;
+    req.host = "127.0.0.1";
+    req.port = srv.port();
+    req.path = "/close-delimited";
+    const auto resp = transport.execute(req);
+    assert(resp.transport_ok);
+    assert(resp.body == "EOF delimited payload");
+  }
+
+  // 6. Chunked response with trailers.
+  {
+    LoopbackServer srv([](int fd, const std::string&) {
+      send_all(fd,
+               "HTTP/1.1 200 OK\r\n"
+               "Content-Type: application/json\r\n"
+               "Transfer-Encoding: chunked\r\n"
+               "Trailer: X-Checksum, X-Status\r\n\r\n" +
+                   chunk_frame(R"({"ok":)") + chunk_frame("true}") +
+                   "0\r\nX-Checksum: deadbeef\r\nX-Status: complete\r\n\r\n");
+    });
+    orbit::HttpRequest req;
+    req.host = "127.0.0.1";
+    req.port = srv.port();
+    req.path = "/chunked-trailers";
+    const auto resp = transport.execute(req);
+    assert(resp.transport_ok);
+    assert(resp.body == R"({"ok":true})");
+    assert(resp.body.find("deadbeef") == std::string::npos);
+  }
+
+  // 7. SSE events split arbitrarily across network reads (chunked + mid-JSON splits).
+  {
+    LoopbackServer srv([](int fd, const std::string&) {
+      const std::string raw =
+          "HTTP/1.1 200 OK\r\n"
+          "Content-Type: text/event-stream\r\n"
+          "Transfer-Encoding: chunked\r\n"
+          "Connection: close\r\n\r\n" +
+          chunk_frame("data: {\"choices\":[{\"delta\":{\"content\":\"One \"}}]}\r\n\r\n") +
+          chunk_frame("data: {\"choices\":[{\"delta\":{\"content\":\"Two \"}}]}\r\n\r\n") +
+          chunk_frame("data: {\"choices\":[{\"delta\":{\"content\":\"Three\"}}]}\r\n\r\n") +
+          chunk_frame("data: [DONE]\r\n\r\n") + "0\r\n\r\n";
+      // Deliver in fixed 7-byte slices to force splits inside headers, sizes, and JSON events.
+      for (std::size_t off = 0; off < raw.size(); off += 7) {
+        const std::size_t n = std::min<std::size_t>(7, raw.size() - off);
+        send_all(fd, raw.substr(off, n));
+        ::usleep(1000);
+      }
+    });
+    orbit::ProviderConfig cfg;
+    cfg.host = "127.0.0.1";
+    cfg.port = srv.port();
+    cfg.model = "split-sse-test";
+    cfg.stream = true;
+    cfg.max_retries = 0;
+    orbit::OpenAiHttpProvider provider(transport, cfg);
+    std::string combined;
+    orbit::InferenceRequest ireq;
+    ireq.messages = {{"u1", orbit::MessageRole::User, "Stream", 0, "", "", false, ""}};
+    ireq.on_delta = [&](const std::string& d) { combined += d; };
+    const auto out = provider.complete(ireq);
+    assert(out.ok);
+    assert(out.text == "One Two Three");
+    assert(combined == "One Two Three");
+  }
+
+  pass("HTTP completion checks (complete/truncated chunked & Content-Length, close-delimited, trailers, split SSE)");
+}
+
+void test_game_notes_persistence() {
+  const std::string path = "/tmp/orbit_test_game_notes.json";
+  const std::string tmp_path = path + ".tmp";
+  std::remove(path.c_str());
+  std::remove(tmp_path.c_str());
+
+  // 1. Missing file opens cleanly; create two separate games and mutate notes.
+  {
+    orbit::GameNotesManager mgr;
+    std::string err;
+    assert(mgr.open(path, err));
+    assert(mgr.games().empty());
+
+    mgr.upsert_game({"elden-ring",
+                     "Elden Ring",
+                     "PS5",
+                     "Playing",
+                     "Reach Leyndell",
+                     "Uchigatana +14",
+                     "Check Roundtable Hold.",
+                     {{"er-1", "Level Vigor to 40", "Stats", false}},
+                     {{"Boss Order", "Route", "Limgrave -> Liurnia"}}});
+    mgr.upsert_game({"bg3",
+                     "Baldur's Gate 3",
+                     "PS5",
+                     "Playing",
+                     "Enter Act 2",
+                     "Swords Bard",
+                     "Recruit Karlach.",
+                     {{"bg-1", "Respec Shadowheart", "Party", false}},
+                     {}});
+
+    assert(mgr.append_note("elden-ring", "Keep golden runes for vendors."));
+    assert(mgr.set_notes("bg3", "Recruit Karlach.\nSave Alfira if Dark Urge."));
+    assert(mgr.toggle_checklist_item("elden-ring", "er-1"));
+    assert(mgr.set_active_game("bg3"));
+
+    // Updating one game must not lose the other game's notes.
+    std::string er_notes, bg_notes;
+    assert(mgr.get_notes("elden-ring", er_notes));
+    assert(mgr.get_notes("bg3", bg_notes));
+    assert(er_notes == "Check Roundtable Hold.\nKeep golden runes for vendors.");
+    assert(bg_notes == "Recruit Karlach.\nSave Alfira if Dark Urge.");
+
+    // Confirm atomic rename left no lingering .tmp file.
+    std::ifstream leftover(tmp_path);
+    assert(!leftover.good());
+  }
+
+  // 2. Destroy and recreate manager; confirm all notes, guides, checklist, and active game survived.
+  {
+    orbit::GameNotesManager reloaded;
+    std::string err;
+    assert(reloaded.open(path, err));
+    assert(reloaded.games().size() == 2);
+    assert(reloaded.active_game() != nullptr);
+    assert(reloaded.active_game()->id == "bg3");
+
+    std::string er_notes;
+    assert(reloaded.get_notes("elden-ring", er_notes));
+    assert(er_notes == "Check Roundtable Hold.\nKeep golden runes for vendors.");
+    const auto* er = reloaded.find_game("elden-ring");
+    assert(er != nullptr);
+    assert(er->checklist.size() == 1 && er->checklist[0].done == true);
+    assert(er->guides.size() == 1 && er->guides[0].title == "Boss Order");
+
+    // Clear notes for one game without deleting the game or affecting the other game.
+    assert(reloaded.clear_notes("bg3"));
+    std::string bg_notes;
+    assert(reloaded.get_notes("bg3", bg_notes));
+    assert(bg_notes.empty());
+    assert(reloaded.get_notes("elden-ring", er_notes));
+    assert(er_notes == "Check Roundtable Hold.\nKeep golden runes for vendors.");
+
+    // Remove one game and confirm persistence.
+    assert(reloaded.remove_game("bg3"));
+  }
+
+  // 3. Reopen again after clear_notes + remove_game.
+  {
+    orbit::GameNotesManager final_mgr;
+    std::string err;
+    assert(final_mgr.open(path, err));
+    assert(final_mgr.games().size() == 1);
+    assert(final_mgr.find_game("bg3") == nullptr);
+    assert(final_mgr.active_game() != nullptr && final_mgr.active_game()->id == "elden-ring");
+    std::string er_notes;
+    assert(final_mgr.get_notes("elden-ring", er_notes));
+    assert(er_notes == "Check Roundtable Hold.\nKeep golden runes for vendors.");
+
+    // 4. Malformed JSON must fail safely without wiping existing in-memory games/notes.
+    const std::string bad_path = "/tmp/orbit_test_game_notes_bad.json";
+    {
+      std::ofstream out(bad_path);
+      out << "{broken json";
+    }
+    assert(!final_mgr.load_from_file(bad_path, err));
+    assert(!err.empty());
+    assert(final_mgr.games().size() == 1);
+    assert(final_mgr.get_notes("elden-ring", er_notes));
+    assert(er_notes == "Check Roundtable Hold.\nKeep golden runes for vendors.");
+
+    // 5. Invalid schema (missing 'games' array) must fail safely too.
+    {
+      std::ofstream out(bad_path);
+      out << R"({"version":1,"active_game_id":"x"})";
+    }
+    assert(!final_mgr.load_from_file(bad_path, err));
+    assert(final_mgr.games().size() == 1);
+    std::remove(bad_path.c_str());
+  }
+
+  std::remove(path.c_str());
+  std::remove(tmp_path.c_str());
+  pass("GameNotesManager atomic JSON persistence, per-game isolation, reload, remove, and error safety");
+}
+
+void test_auto_model_identification() {
+  MockHttpTransport mock;
+  orbit::ProviderConfig cfg;
+  cfg.host = "127.0.0.1";
+  cfg.port = 8080;
+  cfg.model = "";  // Auto-discover mode.
+  cfg.stream = true;
+  cfg.max_retries = 0;
+
+  orbit::OpenAiHttpProvider provider(mock, cfg);
+
+  // 1. Automatic discovery stores model ID in provider runtime state.
+  mock.queued.push_back(
+      {true, 200, 3, {{"content-type", "application/json"}}, R"({"data":[{"id":"qwen-local-auto"}]})", ""});
+  const auto status = provider.probe();
+  assert(status.state == orbit::EndpointState::Connected);
+  assert(status.active_model == "qwen-local-auto");
+  assert(provider.discovered_model() == "qwen-local-auto");
+  assert(provider.active_model() == "qwen-local-auto");
+
+  // 2. Streaming SSE completion sends discovered model ID and reports it consistently.
+  mock.queued.push_back({true, 200, 8, {{"content-type", "text/event-stream"}}, "", ""});
+  mock.sse_lines_for_next = {
+      R"(data: {"choices":[{"delta":{"content":"Ready."}}]})",
+      "data: [DONE]",
+  };
+  orbit::InferenceRequest req;
+  req.messages = {{"u1", orbit::MessageRole::User, "Ping", 0, "", "", false, ""}};
+  const auto stream_resp = provider.complete(req);
+  assert(stream_resp.ok);
+  assert(stream_resp.model_id == "qwen-local-auto");
+  assert(stream_resp.status.active_model == "qwen-local-auto");
+  const auto req_json = orbit::json::parse(mock.seen.back().body);
+  assert(req_json.ok);
+  assert(req_json.value.get_string("model") == "qwen-local-auto");
+
+  // 3. Non-streaming JSON completion also consistently reports the discovered model ID.
+  cfg.stream = false;
+  provider.update_config(cfg);  // Same endpoint & empty model -> keeps discovered_model_.
+  assert(provider.discovered_model() == "qwen-local-auto");
+  mock.queued.push_back(
+      {true,
+       200,
+       6,
+       {{"content-type", "application/json"}},
+       R"({"choices":[{"message":{"content":"Confirmed."}}]})",
+       ""});
+  const auto json_resp = provider.complete(req);
+  assert(json_resp.ok);
+  assert(json_resp.model_id == "qwen-local-auto");
+  assert(json_resp.status.active_model == "qwen-local-auto");
+
+  // 4. Empty or malformed /v1/models clears stale discovered model ID and returns ModelUnavailable.
+  mock.queued.push_back({true, 200, 2, {{"content-type", "application/json"}}, R"({"data":[]})", ""});
+  const auto empty_probe = provider.probe();
+  assert(empty_probe.state == orbit::EndpointState::ModelUnavailable);
+  assert(provider.discovered_model().empty());
+
+  mock.queued.push_back({true, 200, 2, {{"content-type", "application/json"}}, "{malformed", ""});
+  const auto bad_probe = provider.probe();
+  assert(bad_probe.state == orbit::EndpointState::ModelUnavailable);
+  assert(provider.discovered_model().empty());
+
+  // 5. Streaming response without prior probe() reads model metadata from SSE chunk.
+  cfg.stream = true;
+  provider.update_config(cfg);
+  mock.queued.push_back({true, 200, 5, {{"content-type", "text/event-stream"}}, "", ""});
+  mock.sse_lines_for_next = {
+      R"(data: {"model":"chunk-meta-model","choices":[{"delta":{"content":"Hi"}}]})",
+      "data: [DONE]",
+  };
+  const auto chunk_meta_resp = provider.complete(req);
+  assert(chunk_meta_resp.ok);
+  assert(chunk_meta_resp.model_id == "chunk-meta-model");
+  assert(chunk_meta_resp.status.active_model == "chunk-meta-model");
+
+  // 6. Explicit model configuration overrides discovery and is preserved in requests/responses.
+  cfg.model = "explicit-override-model";
+  provider.update_config(cfg);
+  assert(provider.active_model() == "explicit-override-model");
+  assert(provider.discovered_model().empty());
+  mock.queued.push_back({true, 200, 5, {{"content-type", "text/event-stream"}}, "", ""});
+  mock.sse_lines_for_next = {
+      R"(data: {"model":"different-server-label","choices":[{"delta":{"content":"Yes"}}]})",
+      "data: [DONE]",
+  };
+  const auto explicit_resp = provider.complete(req);
+  assert(explicit_resp.ok);
+  assert(explicit_resp.model_id == "explicit-override-model");
+  assert(explicit_resp.status.active_model == "explicit-override-model");
+  const auto explicit_req = orbit::json::parse(mock.seen.back().body);
+  assert(explicit_req.ok && explicit_req.value.get_string("model") == "explicit-override-model");
+
+  // 7. Changing endpoint host/port clears stale discovered model.
+  cfg.model = "";
+  provider.update_config(cfg);
+  mock.queued.push_back(
+      {true, 200, 2, {{"content-type", "application/json"}}, R"({"data":[{"id":"server-a-model"}]})", ""});
+  assert(provider.probe().state == orbit::EndpointState::Connected);
+  assert(provider.discovered_model() == "server-a-model");
+  cfg.port = 9090;
+  provider.update_config(cfg);
+  assert(provider.discovered_model().empty());
+
+  pass("Automatic /v1/models discovery, explicit override, malformed handling, and streaming metadata");
+}
+
 }  // namespace
 
 int main() {
@@ -719,6 +1138,9 @@ int main() {
   test_chunked_transfer_and_sse_framing();
   test_config_store_and_env_api_key();
   test_conversation_history_and_all_tone_presets();
+  test_http_completion_edge_cases();
+  test_game_notes_persistence();
+  test_auto_model_identification();
   std::cout << "All " << g_tests_passed << " test groups passed.\n";
   return 0;
 }

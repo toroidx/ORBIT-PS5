@@ -22,6 +22,16 @@ std::string to_lower_copy(std::string s) {
 OpenAiHttpProvider::OpenAiHttpProvider(IHttpTransport& transport, ProviderConfig config)
     : transport_(transport), config_(std::move(config)) {}
 
+void OpenAiHttpProvider::update_config(const ProviderConfig& config) {
+  const bool endpoint_changed = config.host != config_.host ||
+                                config.port != config_.port ||
+                                config.path_prefix != config_.path_prefix;
+  if (endpoint_changed || !config.model.empty()) {
+    discovered_model_.clear();
+  }
+  config_ = config;
+}
+
 std::string OpenAiHttpProvider::normalized_path(const char* suffix) const {
   std::string prefix = config_.path_prefix.empty() ? "/v1" : config_.path_prefix;
   if (prefix.front() != '/') prefix.insert(prefix.begin(), '/');
@@ -76,9 +86,11 @@ std::vector<std::string> OpenAiHttpProvider::parse_models_json(const std::string
 
 bool OpenAiHttpProvider::parse_sse_delta(const std::string& line,
                                          std::string& delta_out,
-                                         bool& done_out) {
+                                         bool& done_out,
+                                         std::string* model_out) {
   delta_out.clear();
   done_out = false;
+  if (model_out) model_out->clear();
   if (line.compare(0, 5, "data:") != 0) return false;
   std::string payload = line.substr(5);
   while (!payload.empty() && payload.front() == ' ') payload.erase(payload.begin());
@@ -88,6 +100,9 @@ bool OpenAiHttpProvider::parse_sse_delta(const std::string& line,
   }
   const auto parsed = json::parse(payload);
   if (!parsed.ok || !parsed.value.is_object()) return false;
+  if (model_out) {
+    *model_out = parsed.value.get_string("model");
+  }
   const auto* choices = parsed.value.get("choices");
   if (!choices || !choices->is_array() || choices->arr_val.empty()) return false;
   const auto& first = choices->arr_val.front();
@@ -122,12 +137,14 @@ EndpointStatus OpenAiHttpProvider::probe() {
   status.latency_ms = resp.latency_ms;
 
   if (!resp.transport_ok) {
+    if (config_.model.empty()) discovered_model_.clear();
     status.state = EndpointState::Disconnected;
     status.message = resp.error.empty() ? "Server unreachable" : resp.error;
     return status;
   }
 
   if (resp.status_code == 401 || resp.status_code == 403) {
+    if (config_.model.empty()) discovered_model_.clear();
     status.state = EndpointState::AuthFailed;
     status.message = config_.api_key.empty()
                          ? "Server requires API-key authentication"
@@ -136,6 +153,7 @@ EndpointStatus OpenAiHttpProvider::probe() {
   }
 
   if (resp.status_code < 200 || resp.status_code >= 300) {
+    if (config_.model.empty()) discovered_model_.clear();
     status.state = EndpointState::Disconnected;
     status.message = "Unexpected HTTP status on /models: " + std::to_string(resp.status_code);
     return status;
@@ -143,20 +161,26 @@ EndpointStatus OpenAiHttpProvider::probe() {
 
   status.available_models = parse_models_json(resp.body);
   if (status.available_models.empty()) {
+    if (config_.model.empty()) discovered_model_.clear();
     status.state = EndpointState::ModelUnavailable;
     status.message = "Server responded, but no loaded model IDs were returned";
     return status;
   }
 
-  if (!config_.model.empty() &&
-      std::find(status.available_models.begin(), status.available_models.end(), config_.model) ==
-          status.available_models.end()) {
-    status.state = EndpointState::ModelUnavailable;
-    status.message = "Configured model '" + config_.model + "' is not loaded on server";
-    return status;
+  if (!config_.model.empty()) {
+    if (std::find(status.available_models.begin(), status.available_models.end(), config_.model) ==
+        status.available_models.end()) {
+      status.state = EndpointState::ModelUnavailable;
+      status.message = "Configured model '" + config_.model + "' is not loaded on server";
+      return status;
+    }
+    discovered_model_.clear();
+    status.active_model = config_.model;
+  } else {
+    discovered_model_ = status.available_models.front();
+    status.active_model = discovered_model_;
   }
 
-  status.active_model = config_.model.empty() ? status.available_models.front() : config_.model;
   status.state = EndpointState::Connected;
   status.message = "Connected to " + config_.host + ":" + std::to_string(config_.port);
   return status;
@@ -172,7 +196,7 @@ InferenceResponse OpenAiHttpProvider::complete(const InferenceRequest& request) 
     return out;
   }
 
-  const std::string chosen_model = config_.model;
+  const std::string chosen_model = active_model();
   std::vector<json::Value> msg_arr;
   if (!request.system_prompt.empty()) {
     msg_arr.push_back(json::Value::make_object({
@@ -201,6 +225,7 @@ InferenceResponse OpenAiHttpProvider::complete(const InferenceRequest& request) 
   const int attempts = std::max(1, config_.max_retries + 1);
   for (int attempt = 0; attempt < attempts; ++attempt) {
     std::string streamed_text;
+    std::string streamed_model;
     bool stream_done = false;
 
     HttpRequest req;
@@ -216,8 +241,13 @@ InferenceResponse OpenAiHttpProvider::complete(const InferenceRequest& request) 
     if (config_.stream) {
       req.on_line = [&](const std::string& line) {
         std::string delta;
+        std::string chunk_model;
         bool done = false;
-        if (parse_sse_delta(line, delta, done)) {
+        const bool parsed_ok = parse_sse_delta(line, delta, done, &chunk_model);
+        if (streamed_model.empty() && !chunk_model.empty()) {
+          streamed_model = chunk_model;
+        }
+        if (parsed_ok) {
           if (done) {
             stream_done = true;
           } else if (!delta.empty()) {
@@ -282,9 +312,15 @@ InferenceResponse OpenAiHttpProvider::complete(const InferenceRequest& request) 
 
     // Streaming SSE response succeeded.
     if (config_.stream && !streamed_text.empty()) {
+      const std::string resolved_model =
+          !config_.model.empty()
+              ? config_.model
+              : (!discovered_model_.empty()
+                     ? discovered_model_
+                     : (!streamed_model.empty() ? streamed_model : "server-default"));
       out.ok = true;
       out.text = streamed_text;
-      out.model_id = chosen_model.empty() ? "server-default" : chosen_model;
+      out.model_id = resolved_model;
       out.status.state = EndpointState::Connected;
       out.status.active_model = out.model_id;
       out.status.message = stream_done ? "Stream completed" : "Stream ended";
@@ -326,10 +362,17 @@ InferenceResponse OpenAiHttpProvider::complete(const InferenceRequest& request) 
       return out;
     }
 
+    const std::string json_model = parsed.value.get_string("model");
+    const std::string resolved_model =
+        !config_.model.empty()
+            ? config_.model
+            : (!discovered_model_.empty()
+                   ? discovered_model_
+                   : (!json_model.empty() ? json_model : "server-default"));
     if (request.on_delta) request.on_delta(text);
     out.ok = true;
     out.text = text;
-    out.model_id = parsed.value.get_string("model", chosen_model.empty() ? "server-default" : chosen_model);
+    out.model_id = resolved_model;
     out.status.state = EndpointState::Connected;
     out.status.active_model = out.model_id;
     out.status.message = "Response received";

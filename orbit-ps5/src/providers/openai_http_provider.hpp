@@ -17,7 +17,12 @@ class OpenAiHttpProvider : public IInferenceProvider {
   const char* display_name() const override { return "OpenAI-Compatible LAN HTTP"; }
 
   const ProviderConfig& config() const { return config_; }
-  void update_config(const ProviderConfig& config) { config_ = config; }
+  void update_config(const ProviderConfig& config);
+
+  const std::string& discovered_model() const { return discovered_model_; }
+  std::string active_model() const {
+    return !config_.model.empty() ? config_.model : discovered_model_;
+  }
 
   // Checks GET <path_prefix>/models, parses available model IDs, and returns honest state:
   // Connected, ModelUnavailable, AuthFailed, or Disconnected.
@@ -30,11 +35,15 @@ class OpenAiHttpProvider : public IInferenceProvider {
  private:
   IHttpTransport& transport_;
   ProviderConfig config_;
+  std::string discovered_model_;
 
   std::string normalized_path(const char* suffix) const;
   std::vector<std::pair<std::string, std::string>> build_headers(bool accept_sse) const;
   static std::vector<std::string> parse_models_json(const std::string& body);
-  static bool parse_sse_delta(const std::string& line, std::string& delta_out, bool& done_out);
+  static bool parse_sse_delta(const std::string& line,
+                              std::string& delta_out,
+                              bool& done_out,
+                              std::string* model_out = nullptr);
 };
 
 }  // namespace orbit

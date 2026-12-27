@@ -186,6 +186,9 @@ bool load_runtime_config(const std::string& path, RuntimeConfig& cfg, std::strin
   if (const std::string mem_path = root.get_string("memory_path"); !mem_path.empty()) {
     cfg.memory_path = mem_path;
   }
+  if (const std::string games_path = root.get_string("games_path"); !games_path.empty()) {
+    cfg.games_path = games_path;
+  }
   if (const std::string conv_id = root.get_string("conversation_id"); !conv_id.empty()) {
     cfg.conversation_id = conv_id;
   }
@@ -273,6 +276,7 @@ bool save_runtime_config(const std::string& path, const RuntimeConfig& cfg, std:
   auto root = json::Value::make_object({
       {"model_preset", json::Value::make_string(cfg.model_preset)},
       {"memory_path", json::Value::make_string(cfg.memory_path)},
+      {"games_path", json::Value::make_string(cfg.games_path)},
       {"conversation_id", json::Value::make_string(cfg.conversation_id)},
       {"api_key_env", json::Value::make_string(cfg.api_key_env)},
       {"provider", std::move(prov)},

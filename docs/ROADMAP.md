@@ -3,7 +3,7 @@
 Each phase produces a **buildable, testable milestone**. Do not advance past a blocking hardware verification gate without recording real console measurements.
 
 > **Target Console:** PS5 Digital Edition · Firmware **14.42** (`UNVERIFIED / REQUIRES HARDWARE TEST`)  
-> **Current Position:** **Phase 1 Complete** — Desktop-hosted ORBIT C++17 core verified end-to-end against real `llama-server b12602` + `Qwen3.5-0.8B-Q4_K_M.gguf`. PS5LM native PS5 merge has **not** started yet.
+> **Current Position:** **Phase 1.1 Complete** — HTTP EOF completion checks, persistent JSON `GameNotesManager`, automatic model identification, and **11/11** host regression test groups passing with zero warnings. PS5LM native PS5 merge has **not** started yet.
 
 ---
 
@@ -64,12 +64,12 @@ Each phase produces a **buildable, testable milestone**. Do not advance past a b
   - `orbit-ps5/tests/orbit_core_tests.cpp` *(add real loopback TCP integration test)*
 - **Dependencies:** `g++` (C++17), `make`, optional `libsqlite3-dev`.
 - **Tasks:**
-  1. ~~Fix `posix_http_transport.cpp` so chunked transfer decoding happens **before** SSE line splitting.~~ *(Done in Phase 1)*
+  1. ~~Fix `posix_http_transport.cpp` so chunked transfer decoding happens **before** SSE line splitting.~~ *(Done in Phase 1; strict EOF completion checks added in Phase 1.1)*
   2. ~~Expose response headers (`Content-Type`) on `HttpResponse`.~~ *(Done in Phase 1)*
-  3. ~~Implement `ConfigStore` (atomic writes via temp-file + `std::rename`, echoing PS5LM's `write_whole()`).~~ *(Done in Phase 1)*
-  4. Persist `GameNotesManager` to JSON and SQLite3 (`games`, `game_checklists`, `game_guides` tables).
+  3. ~~Implement `ConfigStore` (atomic writes via temp-file + `std::rename`, echoing PS5LM's `write_whole()`).~~ *(Done in Phase 1; `games_path` added in Phase 1.1)*
+  4. ~~Persist `GameNotesManager` to JSON~~ *(Done in Phase 1.1; SQLite3 `games`/`game_checklists`/`game_guides` tables still remaining)*
   5. Add multi-conversation ID support (separate PS5 / phone / laptop threads or shared room).
-  6. ~~Add unit + loopback TCP integration tests (`GET /v1/models`, `POST /v1/chat/completions`, chunked SSE, timeouts).~~ *(Done in Phase 1; add SQLite3 + `GameNotes` persistence tests next)*
+  6. ~~Add unit + loopback TCP integration tests (`GET /v1/models`, `POST /v1/chat/completions`, chunked SSE, timeouts, truncation, persistence, auto model ID).~~ *(11/11 passing in Phase 1.1; add `SQLITE=1` test run once `libsqlite3-dev` is installed)*
 - **Acceptance Criteria:**
   - `make -C orbit-ps5 all && make -C orbit-ps5 test` (and `SQLITE=1` where available) pass with zero `-Wall -Wextra -Wpedantic` warnings.
   - Game profiles, checklists, memories, and config survive process restarts.
