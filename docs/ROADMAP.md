@@ -2,8 +2,9 @@
 
 Each phase produces a **buildable, testable milestone**. Do not advance past a blocking hardware verification gate without recording real console measurements.
 
-> **Target Console:** PS5 Digital Edition · Firmware **14.42** (`UNVERIFIED / REQUIRES HARDWARE TEST`)  
-> **Current Position:** **Phase 2.2B Pre-Hardware Deployment Readiness (Ready for CI Verification & No-Model FW 14.42 Test)** — GitHub Actions **Run #6 (`52134211606`, commit `4d505959d15ccf0311cba0f6422bdc7d9642c08a`) PASSED** both desktop regression tests and the PS5 cross-build (Target A `PPSA99575` + Target B `PPSA94700`). Phase 2.2B (`docs/PHASE_2_2B_DEPLOYMENT_READINESS.md`) audited the ShadowMountPlus layout, fixed the `bc7enc_rdo` missing-`origin` Git message, added `scripts/verify-orbit-artifact.sh` (+ `SHA256SUMS.txt` / ZIP verification in CI), and added `ps5/DEPLOYMENT_README.md` + `ps5/FIRST_LAUNCH_CHECKLIST.md`. Next gate: rerun GitHub Actions on `main`, then perform the **no-model** FW 14.42 first-launch checklist before Phase 2.3 / model testing.
+> **Target Console:** PS5 Digital Edition · Firmware **14.42** (**Launch & 7-page Native UI VERIFIED**; model loading/inference & retail-game coexistence **NOT YET VERIFIED**)  
+> **Current Position:** **Phase 2.3 — Model Intelligence, Runtime Audit & Resource Manager** (`docs/PHASE_2_3_MODEL_RUNTIME_REPORT.md`).  
+> **5-Tier Verification Status:** (1) Desktop host tests: **PASS** · (2) PS5 cross-build: **PASS (Run #6; rerun pending for Phase 2.3D Resource Manager)** · (3) Actual PS5 FW 14.42 launch & native UI: **PASS** · (4) Model loading & inference on FW 14.42: **NOT YET VERIFIED** · (5) Retail-game coexistence: **NOT YET VERIFIED**.
 
 ---
 
@@ -111,6 +112,30 @@ Each phase produces a **buildable, testable milestone**. Do not advance past a b
 - Preserved `llama-server-impl` loopback runtime (`127.0.0.1:8081/v1`), in-memory Bearer key sync (never persisted to JSON), `Dashboard`, and all 75 patches.
 - Host verification: `orbit_tests` **11/11**, `orbit_app_ps5_host_test` **8/8**, `test-crossbuild-logging.sh` **8/8**, 0 warnings.
 - **Next gate:** Run GitHub Actions on updated `main` to confirm Target B links cleanly with `prospero-lld`, then proceed to FW 14.42 console smoke testing.
+
+---
+
+## Phase 2.2A — Native UI & First Real PS5 Hardware Launch *(LAUNCH & UI VERIFIED ON FW 14.42)*
+
+**Deliverables:** `docs/PHASE_2_2A_NATIVE_UI_REPORT.md`, `source/ps5lm/PS5LM-main/ps5/app/orbit_ui_state.hpp`, updated `dashboard.{hpp,cpp}` and `main.cpp`.
+- **Verified on actual PS5 FW 14.42:** launches from Home screen, renders native dashboard, opens all 7 pages (`Home`, `Chat`, `Models`, `Memory`, `Settings`, `Console`, `API`), DualSense navigation works, offline fallback responds with no model, Models Suggested catalogue / Console metrics / API docs render.
+- **Not yet verified on FW 14.42:** GPU model loading/inference and retail-game coexistence.
+
+---
+
+## Phase 2.3 — Model Intelligence, Runtime & Resource Manager *(AUDIT & 2.3D CORE IMPLEMENTED — CI & FW 14.42 MODEL TESTS PENDING)*
+
+**Deliverables:** `docs/PHASE_2_3_MODEL_RUNTIME_REPORT.md`, `docs/RELEASE_AND_UPDATES.md`, `orbit-ps5/src/core/resource_manager.{hpp,cpp}`, `orbit-ps5/tests/resource_manager_tests.cpp`.
+- **2.3A Model Audit:** Identified catalogue `Qwen 3.8 27B` as `unsloth/Qwen3.8-27B-GGUF` `UD-Q2_K_XL` (`9.15 GiB`, text-only in catalogue; separate `mmproj-F16.gguf` `0.86 GiB` exists in HF repo). Compared against `Qwen 3.5 9B` (`unsloth` `5.29 GiB` & `HauhauCS` uncensored `5.24 GiB` + `0.86 GiB` BF16 `mmproj`).
+- **2.3B Runtime/Vulkan Audit:** Confirmed pinned `llama.cpp` `d2bceda3d` + 75 PS5LM patches already support `qwen3_5` hybrid Gated DeltaNet + MTP + Qwen VL vision.
+- **2.3C Memory Budget & Benchmark Plan:** Documented honest budgeted vs measured direct-pool breakdown (`12.1875 GiB` pool) and ascending FW 14.42 benchmark sequence (`0.8B` → `9B` → `27B` → `mmproj`).
+- **2.3D Resource Manager (Implemented):** Central portable C++17 manager with explicit measured-vs-budgeted telemetry, pressure hysteresis, KV context clamping, single-slot GPU scheduler, vision buffer reuse/purge, cleanup hooks, and `RestartProcessLoadExec` safe unload planning.
+- **Phases 2.4–2.8 (Roadmap Design Only — Not Implemented):**
+  - **2.4** Real-Time Visual Intelligence (`2.4A–2.4E`; foreground app cannot automatically read retail game framebuffer).
+  - **2.5** Game Knowledge & Retrieval (structured guides/checklists + lightweight local retrieval).
+  - **2.6** Persistent Memory (compaction, relevance scoring, pinned facts, backup/export).
+  - **2.7** Voice & Audio (LAN Web Speech, TV `AudioOut` chimes, isolated DualSense speaker/mic FW 14.42 probe).
+  - **2.8** Persistent Gaming Companion (experimental R&D for coexistence, `ShellUI` overlay, chord arbitration).
 
 ---
 

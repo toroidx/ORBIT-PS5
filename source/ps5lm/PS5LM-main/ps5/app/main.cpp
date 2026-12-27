@@ -357,6 +357,27 @@ void log_memory(const char * when, bool devices = true, double trim_ms = -1) {
         appendf(line, "in use %.2f, ", heap.in_use / kGiB);
     }
     appendf(line, "peak %.2f)", heap.peak / kGiB);
+    if (g_orbit_app != nullptr) {
+        orbit::MemorySnapshot snap;
+        snap.source = "sceKernel+heap_figures";
+        if (pool > 0) {
+            snap.direct_pool_total = orbit::MeasuredBytes::from_measured(static_cast<std::uint64_t>(pool));
+            snap.direct_pool_free = orbit::MeasuredBytes::from_measured(static_cast<std::uint64_t>(avail));
+        }
+        if (flex > 0) {
+            snap.flexible_total = orbit::MeasuredBytes::from_measured(static_cast<std::uint64_t>(flex));
+            snap.flexible_free = orbit::MeasuredBytes::from_measured(static_cast<std::uint64_t>(flex_free));
+        }
+        snap.cpu_heap_mapped = orbit::MeasuredBytes::from_measured(static_cast<std::uint64_t>(heap.mapped));
+        snap.cpu_heap_peak = orbit::MeasuredBytes::from_measured(static_cast<std::uint64_t>(heap.peak));
+        if (heap.has_in_use) {
+            snap.cpu_heap_in_use = orbit::MeasuredBytes::from_measured(static_cast<std::uint64_t>(heap.in_use));
+        }
+        snap.cpu_heap_segments = static_cast<std::uint32_t>(heap.segments);
+        snap.cpu_heap_segments_measured = true;
+        // vulkan_allocated and vulkan_free remain unmeasured until queried directly.
+        g_orbit_app->update_memory_snapshot(snap);
+    }
     // The log sink's own figures: how far behind /data fell.
     const LogSinkStats sink = log_sink_stats();
     if (sink.running) {
@@ -558,7 +579,7 @@ void write_report(ReportJob job) {
         std::strftime(when, sizeof(when), "%Y-%m-%d %H:%M", &tm);
     }
     in.created = when;
-    in.version = PS5LM_VERSION;
+    in.version = ORBIT_VERSION;
     struct ps5_kernel_sw_version sw = {};
     sw.size = sizeof(sw);
     if (sceKernelGetSystemSwVersion(&sw) == 0) {
@@ -956,7 +977,7 @@ int main(int, char **) {
     setenv("LLAMA_ARG_CORS_ORIGINS", "localhost", 0);
     // Driver and backend switches to measure with, one NAME=value a line in
     // env.txt, set before the GPU opens; only the driver's, ggml's, llama's and
-    // the app's own (PS5LM_SCREEN and PS5LM_WORKER_SCREEN, below).
+    // the app's own (ORBIT_*, or legacy PS5LM_*).
     for (const auto & line : read_lines(g_files.env)) {
         const size_t eq = line.find('=');
         const std::string name = line.substr(0, eq == std::string::npos ? 0 : eq);
@@ -983,17 +1004,24 @@ int main(int, char **) {
     // started with PS5LM_SCREEN=off neither. The screen and the dashboard take
     // about 350 MiB of the pool (measured), which a console that only serves
     // can give to the model instead.
+    const auto getenv_orbit = [](const char * orbit_key, const char * legacy_key) -> const char * {
+        if (const char * v = getenv(orbit_key)) {
+            return v;
+        }
+        return getenv(legacy_key);
+    };
     const FleetWorkerConfig fleet = read_fleet_worker_config(kFleetWorker);
     const bool worker = fleet.state == FleetWorkerConfig::enabled;
-    const char * screen_switch = getenv(worker ? "PS5LM_WORKER_SCREEN" : "PS5LM_SCREEN");
+    const char * screen_switch = worker ? getenv_orbit("ORBIT_WORKER_SCREEN", "PS5LM_WORKER_SCREEN")
+                                        : getenv_orbit("ORBIT_SCREEN", "PS5LM_SCREEN");
     const bool headless = (worker || fleet.state == FleetWorkerConfig::disabled) && screen_switch &&
                           std::strcmp(screen_switch, "off") == 0;
 
     // The screen first: it takes from the same memory as the model.
     Display display;
     if (headless) {
-        ps5lm::log_line(worker ? "fleet worker without a screen (PS5LM_WORKER_SCREEN=off)\n"
-                               : "no screen (PS5LM_SCREEN=off): the TV keeps the system's splash\n");
+        ps5lm::log_line(worker ? "fleet worker without a screen (ORBIT_WORKER_SCREEN=off)\n"
+                               : "no screen (ORBIT_SCREEN=off): the TV keeps the system's splash\n");
     } else if (!display.open(1920, 1080)) {
         ps5lm::log_line("no display\n");
     }
@@ -1040,7 +1068,7 @@ int main(int, char **) {
         sceSystemServiceHideSplashScreen();
     } else if (!worker) {
         char text[128];
-        std::snprintf(text, sizeof(text), "ORBIT: screen off (PS5LM_SCREEN in env.txt); the server answers on port %d",
+        std::snprintf(text, sizeof(text), "ORBIT: screen off (ORBIT_SCREEN in env.txt); the server answers on port %d",
                       kPort);
         notify(text);
     }
@@ -1053,7 +1081,8 @@ int main(int, char **) {
     if (fleet.state != FleetWorkerConfig::disabled) {
         // The weight cache, if env.txt asks for one: what cut-off writes left is
         // removed and the rest kept to its size before the worker starts.
-        const RpcCache cache = rpc_cache_config(getenv("PS5LM_RPC_CACHE_GB"), "/data/PS5LM/rpc-cache");
+        const RpcCache cache = rpc_cache_config(getenv_orbit("ORBIT_RPC_CACHE_GB", "PS5LM_RPC_CACHE_GB"),
+                                                data_path("rpc-cache"));
         const auto log_cache = [&](const RpcCacheUse & use, const char * when) {
             ps5lm::log_line("fleet: weight cache %s: %.2f of %.0f GiB in %s, %llu files%s", when, use.bytes / 1073741824.0,
                             cache.limit / 1073741824.0, cache.dir.c_str(), (unsigned long long) use.files,
@@ -1065,17 +1094,17 @@ int main(int, char **) {
         if (!cache.error.empty()) {
             ps5lm::log_line("fleet: %s\n", cache.error.c_str());
         } else if (cache.dir.empty()) {
-            ps5lm::log_line("fleet: no weight cache (PS5LM_RPC_CACHE_GB in env.txt)\n");
+            ps5lm::log_line("fleet: no weight cache (ORBIT_RPC_CACHE_GB in env.txt)\n");
         } else if (fleet.state == FleetWorkerConfig::enabled) {
             log_cache(prune_rpc_cache(cache, true), "at start");
         }
-        // Parked state: on unless env.txt says PS5LM_PARK_GB=0. The RPC server
+        // Parked state: on unless env.txt says ORBIT_PARK_GB=0 (or legacy PS5LM_PARK_GB=0). The RPC server
         // keeps the folder to its size itself (it knows which key is in use).
-        const RpcPark park = rpc_park_config(getenv("PS5LM_PARK_GB"), "/data/PS5LM/park");
+        const RpcPark park = rpc_park_config(getenv_orbit("ORBIT_PARK_GB", "PS5LM_PARK_GB"), data_path("park"));
         if (!park.error.empty()) {
             ps5lm::log_line("fleet: %s\n", park.error.c_str());
         } else if (park.dir.empty()) {
-            ps5lm::log_line("fleet: no parked state (PS5LM_PARK_GB=0 in env.txt)\n");
+            ps5lm::log_line("fleet: no parked state (ORBIT_PARK_GB=0 in env.txt)\n");
         } else {
             ps5lm::log_line("fleet: parked state in %s, up to %u GiB, now %.2f GiB\n", park.dir.c_str(), park.gib,
                             folder_bytes(park.dir) / 1073741824.0);
@@ -1084,7 +1113,7 @@ int main(int, char **) {
         std::string worker_error = fleet.error;
         std::function<void()> worker = [&] {
             worker_error = run_fleet_worker(fleet, cache, park);
-            std::printf("ps5lm-fleet: %s\n", worker_error.c_str());
+            std::printf("orbit-fleet: %s\n", worker_error.c_str());
             stopped.store(true, std::memory_order_release);
         };
         if (fleet.state == FleetWorkerConfig::enabled) {
@@ -1108,9 +1137,9 @@ int main(int, char **) {
                 worker_error = std::string("Cannot start RPC thread: ") + std::strerror(rc);
                 stopped = true;
             }
-            notify("PS5LM fleet: experimental unauthenticated RPC. Trusted isolated LAN only.");
+            notify("ORBIT fleet: experimental unauthenticated RPC. Trusted isolated LAN only.");
         } else {
-            std::printf("ps5lm-fleet: %s\n", worker_error.c_str());
+            std::printf("orbit-fleet: %s\n", worker_error.c_str());
             stopped = true;
         }
         hui::ui::Feedback quiet;
@@ -1128,8 +1157,8 @@ int main(int, char **) {
                 quiet.clear();
                 dash.update(hui::InputFrame{}, 1.0f / 60.0f, quiet);
                 render();
-                if (n % 60 == 45 && !take_request_file("/data/PS5LM/screenshot").empty()) {
-                    save_screen("/data/PS5LM/screen.bmp", display.width(), display.height());
+                if (n % 60 == 45 && !take_request_file(data_path("screenshot").c_str()).empty()) {
+                    save_screen(data_path("screen.bmp").c_str(), display.width(), display.height());
                 }
                 display.swap();
             } else {
@@ -1140,7 +1169,7 @@ int main(int, char **) {
                 ps5lm::heap_trim();
                 ps5lm::heap_figures();  // the dashboard's heap figure (stats.cpp)
             }
-            if (n == 120 || (n % 60 == 30 && !take_request_file("/data/PS5LM/memory").empty())) {
+            if (n == 120 || (n % 60 == 30 && !take_request_file(data_path("memory").c_str()).empty())) {
                 // What the worker holds: once it has started, and when asked
                 // (fleet's memory request, with a model loaded by the host).
                 // The pool figures only; asking ggml here could race the worker.
@@ -1149,7 +1178,7 @@ int main(int, char **) {
             // The write path parked state takes, measured beside a running worker
             // (scripts/ps5lm-app.sh bench-park [GiB]).
             if (n % 60 == 40) {
-                if (std::string g = take_request_file("/data/PS5LM/bench-park"); !g.empty()) {
+                if (std::string g = take_request_file(data_path("bench-park").c_str()); !g.empty()) {
                     std::thread(probe_park, g).detach();
                 }
             }
@@ -1167,8 +1196,8 @@ int main(int, char **) {
                 // out of worker mode with its own request: forget the worker
                 // config and restart as the normal app, the way a model change
                 // restarts it (LoadExec on our own eboot.bin), so no one has to
-                // open PS5LM on the console again.
-                if (!take_request_file("/data/PS5LM/leave-worker").empty()) {
+                // open ORBIT on the console again.
+                if (!take_request_file(data_path("leave-worker").c_str()).empty()) {
                     unlink(kFleetWorker);
                     ps5lm::log_line("fleet: leaving worker mode, restarting as the app\n");
                     std::fflush(nullptr);
@@ -1178,7 +1207,7 @@ int main(int, char **) {
                 // `unload`, as it restarts the app: here it restarts the worker,
                 // which reads env.txt again (its screen and cache settings) and
                 // gives back everything a host left allocated.
-                if (!take_request_file("/data/PS5LM/unload").empty()) {
+                if (!take_request_file(data_path("unload").c_str()).empty()) {
                     ps5lm::log_line("fleet: restarting the worker\n");
                     std::fflush(nullptr);
                     log_sink_flush(1000);
@@ -1375,14 +1404,14 @@ int main(int, char **) {
     bool     trim_on = ps5lm::heap_can_trim(), memory_each = false;
     uint64_t trim_seen = 0;
     int64_t  trim_due = 0, last_trim = last, last_figures = last;
-    // PS5LM_BUSY_FPS (env.txt): draw this many times a second while the model answers
+    // ORBIT_BUSY_FPS (or legacy PS5LM_BUSY_FPS in env.txt): draw this many times a second while the model answers
     // and nobody touches a button, to leave the GPU to it. Off unless set; the loop
     // itself keeps its 60 Hz pace, which the counts of `n` below rely on.
-    const char *  busy_env   = getenv("PS5LM_BUSY_FPS");
+    const char *  busy_env   = getenv_orbit("ORBIT_BUSY_FPS", "PS5LM_BUSY_FPS");
     const int64_t busy_every = busy_env && atoi(busy_env) > 0 ? 1000000 / std::min(60, atoi(busy_env)) : 0;
     int64_t       last_draw = 0, last_touch = last;
     if (busy_every > 0) {
-        ps5lm::log_line("drawing every %lld ms while the model answers (PS5LM_BUSY_FPS)\n", (long long) busy_every / 1000);
+        ps5lm::log_line("drawing every %lld ms while the model answers (ORBIT_BUSY_FPS)\n", (long long) busy_every / 1000);
     }
     for (uint64_t n = 0;; ++n) {
         const int64_t now = hui::sys::monotonic_us();

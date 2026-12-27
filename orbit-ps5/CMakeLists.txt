@@ -17,6 +17,7 @@ set(ORBIT_CORE_SOURCES
     src/core/memory_store.cpp
     src/core/game_notes.cpp
     src/core/conversation_manager.cpp
+    src/core/resource_manager.cpp
     src/providers/posix_http_transport.cpp
     src/providers/openai_http_provider.cpp
 )
@@ -42,6 +43,9 @@ if(ORBIT_BUILD_TESTS)
     add_executable(orbit_tests tests/orbit_core_tests.cpp)
     target_link_libraries(orbit_tests PRIVATE orbit_core Threads::Threads)
     add_test(NAME orbit_core_tests COMMAND orbit_tests)
+    add_executable(resource_manager_tests tests/resource_manager_tests.cpp)
+    target_link_libraries(resource_manager_tests PRIVATE orbit_core Threads::Threads)
+    add_test(NAME resource_manager_tests COMMAND resource_manager_tests)
 endif()
 
 if(ORBIT_BUILD_PS5_STUB)

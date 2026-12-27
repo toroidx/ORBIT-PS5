@@ -50,13 +50,13 @@ bool init(std::string * error) {
     int net = -1, ssl = -1, http = -1;
     if (int rc = sceNetInit(); rc < 0) {
         std::snprintf(text, sizeof(text), "sceNetInit 0x%x", rc);
-    } else if ((net = sceNetPoolCreate("ps5lm-fetch", 128 * 1024, 0)) < 0) {
+    } else if ((net = sceNetPoolCreate("orbit-fetch", 128 * 1024, 0)) < 0) {
         std::snprintf(text, sizeof(text), "sceNetPoolCreate 0x%x", net);
     } else if ((ssl = sceSslInit(512 * 1024)) < 0) {
         std::snprintf(text, sizeof(text), "sceSslInit 0x%x", ssl);
     } else if ((http = sceHttp2Init(net, ssl, 512 * 1024, 4)) < 0) {  // more requests or pool: refused, 0x817b121c
         std::snprintf(text, sizeof(text), "sceHttp2Init 0x%x", http);
-    } else if ((g_template = sceHttp2CreateTemplate(http, "PS5LM/1.0", 3, 1)) < 0) {
+    } else if ((g_template = sceHttp2CreateTemplate(http, "ORBIT/1.0", 3, 1)) < 0) {
         std::snprintf(text, sizeof(text), "sceHttp2CreateTemplate 0x%x", g_template);
     } else {
         g_http = http;
@@ -104,7 +104,7 @@ int https_template() {
     if (!init(&error)) {
         return -1;
     }
-    return sceHttp2CreateTemplate(g_http, "PS5LM/1.0", 3, 1);
+    return sceHttp2CreateTemplate(g_http, "ORBIT/1.0", 3, 1);
 }
 
 FetchResult https_get(const std::string & url_in, const std::string & range,

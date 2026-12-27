@@ -334,8 +334,56 @@ orbit::SendTurnResult OrbitApp::ask_sync(const std::string& user_text,
     need_probe = server_serving_.load() && discovered_model_.empty();
   }
 
+  bool needs_gpu = false;
+  std::string prompt_label = truncate_for_log(user_text, 40);
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    needs_gpu = (primary != offline_provider_.get());
+  }
+
+  struct TicketGuard {
+    orbit::ResourceManager* rm = nullptr;
+    std::uint64_t id = 0;
+    ~TicketGuard() {
+      if (rm && id != 0) {
+        rm->release_inference(id);
+      }
+    }
+  } ticket_guard;
+
+  if (needs_gpu) {
+    const auto ticket = resources_.try_acquire_inference(
+        orbit::InferencePriority::Interactive, true, prompt_label);
+    if (!ticket.allowed()) {
+      platform_.log("resource scheduler rejected GPU inference: " + ticket.reason);
+      if (auto_fallback && fallback != nullptr) {
+        primary = fallback;
+        needs_gpu = false;
+      } else {
+        result.ok = false;
+        result.error = ticket.reason;
+        std::lock_guard<std::mutex> lock(mutex_);
+        active_prompt_.clear();
+        streaming_text_.clear();
+        last_error_ = result.error;
+        if (conversation_) {
+          conversation_->set_core_state(orbit::CoreState::Idle);
+        }
+        set_status_banner_locked("Deferred: " + truncate_for_log(result.error, 56));
+        refresh_snapshot_locked();
+        std::string status_err;
+        atomic_write_text(platform_.paths().status_file, write_status_report_locked(), status_err);
+        emit_core_state(orbit::CoreState::Idle);
+        return result;
+      }
+    } else {
+      ticket_guard.rm = &resources_;
+      ticket_guard.id = ticket.id;
+    }
+  }
+
   // Probe /v1/models off the 60 Hz UI loop on the first turn after a model starts serving.
-  if (need_probe && llm_provider_) {
+  if (need_probe && needs_gpu && llm_provider_) {
     const auto probed = llm_provider_->probe();
     std::lock_guard<std::mutex> lock(mutex_);
     last_endpoint_status_ = probed;
@@ -362,6 +410,15 @@ orbit::SendTurnResult OrbitApp::ask_sync(const std::string& user_text,
   };
 
   result = conv->send_user_message(user_text, *primary, fallback, auto_fallback, wrapped_delta);
+  if (ticket_guard.id != 0) {
+    resources_.release_inference(ticket_guard.id);
+    ticket_guard.id = 0;
+  }
+  const auto post_pressure = resources_.pressure_level();
+  if (post_pressure == orbit::PressureLevel::Elevated ||
+      post_pressure == orbit::PressureLevel::Critical) {
+    resources_.run_cleanup("post_inference_pressure");
+  }
 
   {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -606,8 +663,35 @@ std::string OrbitApp::status_summary() const {
       << " memories=" << cached_memories_count_
       << " messages=" << cached_messages_count_
       << " games=" << cached_games_count_
-      << " backend=" << (memory_store_ ? memory_store_->backend_name() : "none");
+      << " backend=" << (memory_store_ ? memory_store_->backend_name() : "none")
+      << " " << resources_.status_line();
   return oss.str();
+}
+
+orbit::PressureLevel OrbitApp::update_memory_snapshot(const orbit::MemorySnapshot& snapshot) {
+  const auto prev = resources_.pressure_level();
+  const auto next = resources_.update_memory_snapshot(snapshot);
+  if (next != prev && initialized_.load()) {
+    platform_.log("resource pressure transition: " + std::string(orbit::to_string(prev)) +
+                  " -> " + orbit::to_string(next) + " (" + resources_.status_line() + ")");
+  }
+  return next;
+}
+
+void OrbitApp::set_model_budget(const orbit::ModelBudget& budget) {
+  resources_.set_model_budget(budget);
+}
+
+void OrbitApp::clear_model_budget() {
+  resources_.clear_model_budget();
+}
+
+std::string OrbitApp::resource_diagnostics() const {
+  return resources_.diagnostics_report();
+}
+
+orbit::ResourceSnapshot OrbitApp::resource_snapshot() const {
+  return resources_.snapshot();
 }
 
 bool OrbitApp::write_status_file(std::string& error_out) const {
@@ -718,6 +802,7 @@ std::string OrbitApp::write_status_report_locked() const {
   if (!last_assistant_reply_.empty()) {
     oss << "last_reply:\n" << last_assistant_reply_ << "\n";
   }
+  oss << "\n" << resources_.diagnostics_report();
   return oss.str();
 }
 

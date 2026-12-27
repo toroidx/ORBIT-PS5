@@ -13,7 +13,7 @@
 | **`conceptId`** | 5-digit numeric string | `99575` | **`94700`** | Provisional |
 | **`contentId`** | 36 chars: `UP9000-<titleId>_00-<16 alnum>` | `UP9000-PPSA99575_00-PS5LMVULKAN00001` | **`UP9000-PPSA94700_00-ORBITCOMPANION01`** (36 chars) | Provisional |
 | **`titleName`** | Display name in `localizedParameters.en-US` | `PS5LM` | **`ORBIT`** | Set |
-| **`contentVersion`** | `XX.YYY.ZZZ` | `01.013.000` | **`00.021.000`** | Set (Phase 2.1A pre-release) |
+| **`contentVersion`** | `XX.YYY.ZZZ` | `01.013.000` | **`01.002.001`** | Aligned with `ORBIT_VERSION "0.2.1"` & `release-app.sh` |
 | **`downloadDataSize`** | MiB for `/download0` app storage | `16384` (16 GiB) | **`16384`** (16 GiB) | Preserved |
 | **`kernel.flexibleMemorySize`** | Bytes (no `amm` block!) | `268435456` (256 MiB) | **`268435456`** (256 MiB) | Preserved (re-measure on FW 14.42) |
 | **`requiredSystemSoftwareVersion`** | Hex string | `0x0000000000000000` | **`0x0000000000000000`** | Preserved |

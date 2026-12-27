@@ -436,7 +436,7 @@ bool FtpWriter::connect(std::string & error) {
         close();
         return false;
     }
-    if (code == 331 && !command("PASS ps5lm", code, text, error)) {
+    if (code == 331 && !command("PASS orbit", code, text, error)) {
         close();
         return false;
     }
@@ -938,7 +938,7 @@ bool user_ftpsrv_works(FtpWriter & ftp, std::string & error) {
             ps5lm::log_line("ftpsrv: the one on %d works\n", kFtpsrvPort);
         } else {
             error = check_error;
-            ps5lm::log_line("ftpsrv: the one on %d cannot write for PS5LM (%s); using PS5LM's own copy on %d\n",
+            ps5lm::log_line("ftpsrv: the one on %d cannot write for ORBIT (%s); using bundled copy on %d\n",
                         kFtpsrvPort, check_error.c_str(), kOwnFtpsrvPort);
         }
     }
@@ -1002,12 +1002,12 @@ bool try_own_ftpsrv(FtpWriter & ftp, std::string & error) {
     for (int i = 0; i < 25; i++) {
         std::this_thread::sleep_for(std::chrono::milliseconds(200));
         if (ftp.connect(error)) {
-            ps5lm::log_line("ftpsrv: PS5LM's own copy answers on %d after %.1f s\n", kOwnFtpsrvPort,
+            ps5lm::log_line("ftpsrv: bundled copy answers on %d after %.1f s\n", kOwnFtpsrvPort,
                             std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
             return true;
         }
     }
-    ps5lm::log_line("ftpsrv: PS5LM's own copy does not answer on %d: %s\n", kOwnFtpsrvPort, error.c_str());
+    ps5lm::log_line("ftpsrv: bundled copy does not answer on %d: %s\n", kOwnFtpsrvPort, error.c_str());
     error += "; sent to the ELF loader, but it did not start within 5 s";
     return false;
 }

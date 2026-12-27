@@ -8,8 +8,8 @@
 
 namespace ps5lm {
 
-// One app.log line: the console's local time, "ps5lm-app: " and the text, as
-// "22:56:01 ps5lm-app: start" (#40). Formatted first and written with one call,
+// One app.log line: the console's local time, "orbit-app: " and the text, as
+// "22:56:01 orbit-app: start" (#40). Formatted first and written with one call,
 // so another thread's line cannot land between the time and the text.
 inline void log_line(const char * fmt, ...) __attribute__((format(printf, 1, 2)));
 inline void log_line(const char * fmt, ...) {

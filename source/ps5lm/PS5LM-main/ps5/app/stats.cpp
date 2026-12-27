@@ -69,7 +69,7 @@ void space(const char * path, double * free, double * total) {
 // not exported to titles, so the space comes from ps5-exporter, a payload.
 // /data is /user/data. Without the exporter the space is unknown (total 0).
 std::vector<Drive> drives_from_metrics(const std::string & text) {
-    std::vector<Drive> out = { { "Internal storage", "/data/PS5LM/models" } };
+    std::vector<Drive> out = { { "Internal storage", "/data/ORBIT/models" } };
     const std::string key = "ps5_filesystem_size_bytes{mountpoint=\"";
     for (size_t at = text.find(key); at != std::string::npos; at = text.find(key, at + 1)) {
         const size_t from = at + key.size();
@@ -83,7 +83,7 @@ std::vector<Drive> drives_from_metrics(const std::string & text) {
             out[0].total = total;
         } else if ((mount.rfind("/mnt/ext", 0) == 0 || mount.rfind("/mnt/usb", 0) == 0) && total >= 1.0) {
             // ponytail: drives under 1 GiB are left out (a USB stick's small partition)
-            out.push_back({ drive_name(mount), mount + "/PS5LM/models", free, total });
+            out.push_back({ drive_name(mount), mount + "/ORBIT/models", free, total });
         }
     }
     // Without full storage the app's own storage stands in for internal storage.

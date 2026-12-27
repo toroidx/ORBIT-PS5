@@ -1,6 +1,6 @@
-// Where PS5LM keeps its files. With full storage the HEN opened /data to the
-// app and everything lives in /data/PS5LM, as it always has. Without it the app
-// uses its own storage, /download0/PS5LM: the system gives every title a
+// Where ORBIT keeps its files. With full storage the HEN opened /data to the
+// app and everything lives in /data/ORBIT. Without it the app
+// uses its own storage, /download0/ORBIT: the system gives every title a
 // /download0 sized by downloadDataSize in sce_sys/param.json (16 GiB for this
 // app), and the app keeps its settings, logs and models there instead.
 //

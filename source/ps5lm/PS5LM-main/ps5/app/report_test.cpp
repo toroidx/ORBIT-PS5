@@ -82,15 +82,15 @@ int main() {
     in.created = "2026-10-23 14:32";
     in.version = "0.9.2";
     in.firmware = "13.60 (0x13600000)";
-    in.storage = "/data/PS5LM, full storage";
-    in.drives = { "Internal storage: 120.4 of 825.0 GiB free, models in /data/PS5LM/models" };
-    in.args = { "-m", "/data/PS5LM/models/x.gguf", "--api-key", "topsecret" };
+    in.storage = "/data/ORBIT, full storage";
+    in.drives = { "Internal storage: 120.4 of 825.0 GiB free, models in /data/ORBIT/models" };
+    in.args = { "-m", "/data/ORBIT/models/x.gguf", "--api-key", "topsecret" };
     in.ports = ps5lm::report_ports();
     in.open_ports = { 9021, 8081 };
     in.settings_json = "{\"ctx_cap\": 65536}";
-    in.logs = { { "app.log (last 256 KiB)", "ps5lm-app: arg --api-key\nps5lm-app: arg topsecret\n" } };
+    in.logs = { { "app.log (last 256 KiB)", "orbit-app: arg --api-key\norbit-app: arg topsecret\n" } };
     const std::string r = build_report(in);
-    const char * must[] = { "# PS5LM debug report", "System software: 13.60", "## Drives", "## Payload ports",
+    const char * must[] = { "# ORBIT debug report", "System software: 13.60", "## Drives", "## Payload ports",
                             "- 9021 (ELF loader (elfldr, etaHEN)): open", "- 2121 (ftpsrv): closed", "## Models\n\n- none",
                             "## settings.json", "app.log (last 256 KiB)", "Not included" };
     for (const char * m : must) {

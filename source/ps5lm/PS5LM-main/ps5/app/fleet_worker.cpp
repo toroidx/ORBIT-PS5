@@ -106,7 +106,7 @@ FleetWorkerConfig read_fleet_worker_config(const char * path) {
     const int fd = open(path, flags);
     if (fd < 0) {
         if (errno == ENOENT) {
-            return {};  // Ordinary PS5LM until explicitly opted in.
+            return {};  // Ordinary ORBIT until explicitly opted in.
         }
         if (errno == ELOOP) {
             return { FleetWorkerConfig::invalid, "", "fleet-worker.txt must be a regular file, not a link or device" };
@@ -188,9 +188,9 @@ std::string run_fleet_worker(const FleetWorkerConfig & config, const RpcCache & 
             return "No Vulkan GPU device; refusing CPU fallback";
         }
         std::fprintf(stdout,
-            "ps5lm-fleet: WARNING: unauthenticated, unencrypted RPC v%d.%d.%d on %s\n"
-            "ps5lm-fleet: trusted isolated LAN ONLY; no public forwarding; one controller at a time\n"
-            "ps5lm-fleet: exporting only %s; local model server/downloads are disabled\n",
+            "orbit-fleet: WARNING: unauthenticated, unencrypted RPC v%d.%d.%d on %s\n"
+            "orbit-fleet: trusted isolated LAN ONLY; no public forwarding; one controller at a time\n"
+            "orbit-fleet: exporting only %s; local model server/downloads are disabled\n",
             RPC_PROTO_MAJOR_VERSION, RPC_PROTO_MINOR_VERSION, RPC_PROTO_PATCH_VERSION,
             config.endpoint.c_str(), ggml_backend_dev_name(device));
         // TCP only (GGML_RPC_RDMA=OFF). The host sends the assigned weights over
@@ -198,7 +198,7 @@ std::string run_fleet_worker(const FleetWorkerConfig & config, const RpcCache & 
         // in a fixed folder (no HOME), and kept to its size by prune_rpc_cache.
         ggml_backend_rpc_start_server(config.endpoint.c_str(), cache.dir.empty() ? nullptr : cache.dir.c_str(),
                                       6, 1, &device);
-        return "RPC stopped or failed to bind; inspect /data/PS5LM/app.log and restart the title";
+        return "RPC stopped or failed to bind; inspect /data/ORBIT/app.log and restart the title";
     } catch (const std::exception & ex) {
         return std::string("RPC worker failed: ") + ex.what();
     } catch (...) {

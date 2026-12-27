@@ -254,7 +254,7 @@ const std::vector<std::pair<int, std::string>> & report_ports() {
         { 9021, "ELF loader (elfldr, etaHEN)" }, { 9020, "ELF loader (older HENs)" }, { 2121, "ftpsrv" },
         { 1337, "etaHEN FTP" },                  { 3232, "klogsrv" },                 { 9081, "etaHEN kernel log" },
         { 2323, "shsrv" },                       { 8080, "websrv" },                  { 9100, "ps5-exporter" },
-        { 12800, "Payload Manager" },            { 8081, "PS5LM's server" },
+        { 12800, "Payload Manager" },            { 8081, "ORBIT's server" },
     };
     return ports;
 }
@@ -289,10 +289,10 @@ std::string last_bytes(const std::string & text, size_t max_bytes) {
 }
 
 std::string build_report(const ReportInput & in) {
-    std::string out = "# PS5LM debug report\n\n";
+    std::string out = "# ORBIT debug report\n\n";
     out += "Attach this file to a GitHub issue. API keys and tokens are removed from it.\n\n";
     out += "- Created: " + in.created + " (the console's clock)\n";
-    out += "- PS5LM: " + in.version + "\n";
+    out += "- ORBIT: " + in.version + "\n";
     out += "- System software: " + (in.firmware.empty() ? std::string("unknown") : in.firmware) + "\n";
     out += "- Storage: " + in.storage + "\n";
 

@@ -2,10 +2,20 @@
 
 Versions follow [semver](https://semver.org). The app's version is set in
 `ps5/app/version.hpp` and shown on the dashboard; each release is tagged
-`v<version>` and ships `ps5lm-app-v<version>.zip` (see `scripts/release-app.sh`).
-v0.1.x are the upstream payload releases by cobanov.
+`v<version>` and ships `orbit-app-v<version>.zip` (see `scripts/release-app.sh`).
+Entries below `[0.13.0]` document upstream PS5LM history by cobanov.
 
 ## [Unreleased]
+
+## [0.2.1] - 2026-12-27
+
+### Added
+- **ORBIT Resource Manager** (`orbit-ps5/src/core/resource_manager.{hpp,cpp}`) with non-deadlocking cleanup callbacks, lifecycle tracking, and telemetry hooks.
+- **ORBIT white-label visual assets**: replaced `icon0.png` (512x512 RGB8), `source/background.png` (3840x2160 RGB8), `source/icon.svg`, and `source/background.svg`.
+
+### Changed
+- Aligned `param.json` `contentVersion` to `01.002.001` (`(major+1).minor.patch` for `ORBIT_VERSION "0.2.1"`) and updated `scripts/release-app.sh` to read `ORBIT_VERSION` and package `orbit-app-v<version>.zip`.
+- Cleaned user-facing PS5LM branding and stale `/data/PS5LM/` paths to `/data/ORBIT/`, keeping `ORBIT_*` env vars primary with legacy `PS5LM_*` fallbacks.
 
 ## [0.13.0] - 2026-12-24
 

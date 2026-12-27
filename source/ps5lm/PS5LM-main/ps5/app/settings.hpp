@@ -1,5 +1,5 @@
 // What the user can change on the Settings page, kept in
-// /data/PS5LM/settings.json. Unknown or missing keys keep their defaults, so
+// /data/ORBIT/settings.json. Unknown or missing keys keep their defaults, so
 // an old file still loads after a new setting is added.
 //
 // SPDX-License-Identifier: GPL-3.0-or-later

@@ -1,6 +1,6 @@
 # ORBIT PS5 (`PPSA94700`) — Deployment Guide
 
-> **Hardware Status:** **UNVERIFIED on PS5 Firmware 14.42.** First console launch must be performed **without** any Qwen GGUF model installed. Follow `FIRST_LAUNCH_CHECKLIST.md` step by step.
+> **Hardware Status:** **Phase 2.2A launch & 7-page native UI verified on PS5 Firmware 14.42.** Model loading/inference on FW 14.42 and retail-game coexistence are **NOT YET VERIFIED**. Test no-model launch first after updating binaries.
 
 ## 1. What the CI Artifact ZIP Contains
 

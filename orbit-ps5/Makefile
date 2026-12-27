@@ -28,6 +28,7 @@ CORE_SRCS := \
 	src/core/memory_store.cpp \
 	src/core/game_notes.cpp \
 	src/core/conversation_manager.cpp \
+	src/core/resource_manager.cpp \
 	src/providers/posix_http_transport.cpp \
 	src/providers/openai_http_provider.cpp
 
@@ -45,10 +46,12 @@ cli: $(CORE_OBJS) src/app/main_cli.cpp
 	@mkdir -p $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) $(CORE_OBJS) src/app/main_cli.cpp -o $(BUILD_DIR)/orbit_cli $(LDFLAGS)
 
-test: $(CORE_OBJS) tests/orbit_core_tests.cpp
+test: $(CORE_OBJS) tests/orbit_core_tests.cpp tests/resource_manager_tests.cpp
 	@mkdir -p $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) $(CORE_OBJS) tests/orbit_core_tests.cpp -o $(BUILD_DIR)/orbit_tests -pthread $(LDFLAGS)
+	$(CXX) $(CXXFLAGS) $(BUILD_DIR)/src/core/resource_manager.o tests/resource_manager_tests.cpp -o $(BUILD_DIR)/resource_manager_tests -pthread $(LDFLAGS)
 	./$(BUILD_DIR)/orbit_tests
+	./$(BUILD_DIR)/resource_manager_tests
 
 # Cross-compile entry stub using ps5-payload-sdk toolchain when present.
 # Verify exact compiler wrapper & linker flags against your SDK release.

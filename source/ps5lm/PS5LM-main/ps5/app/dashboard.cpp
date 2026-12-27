@@ -1526,7 +1526,7 @@ void Dashboard::draw_status(gfx::DrawList & l) const {
     for (auto it = items.rbegin(); it != items.rend(); ++it) {
         x -= put(l, f.regular, *it, x, y, 22, kInk2, gfx::Align::right) + 40;
     }
-    put(l, f.regular, "v" PS5LM_VERSION, x, y, 22, kInk3, gfx::Align::right);
+    put(l, f.regular, "v" ORBIT_VERSION, x, y, 22, kInk3, gfx::Align::right);
 }
 
 void Dashboard::draw_dock(gfx::DrawList & l) const {

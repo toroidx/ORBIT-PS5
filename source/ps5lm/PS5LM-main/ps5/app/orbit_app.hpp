@@ -21,6 +21,7 @@
 #include "core/conversation_manager.hpp"
 #include "core/game_notes.hpp"
 #include "core/memory_store.hpp"
+#include "core/resource_manager.hpp"
 #include "orbit_ps5_adapter.hpp"
 #include "platform/platform_interfaces.hpp"
 #include "providers/offline_fallback_provider.hpp"
@@ -124,6 +125,23 @@ class OrbitApp {
   bool is_busy() const { return busy_.load(); }
   bool is_server_serving() const { return server_serving_.load(); }
 
+  // Records a real measured memory snapshot into the central ResourceManager.
+  // Unmeasured fields must remain marked measured=false (no fake telemetry).
+  orbit::PressureLevel update_memory_snapshot(const orbit::MemorySnapshot& snapshot);
+
+  // Records planned/budgeted model memory separately from measured telemetry.
+  void set_model_budget(const orbit::ModelBudget& budget);
+  void clear_model_budget();
+
+  // Returns a human-readable diagnostics report from the ResourceManager.
+  std::string resource_diagnostics() const;
+
+  // Returns a copyable ResourceManager snapshot for UI/logging.
+  orbit::ResourceSnapshot resource_snapshot() const;
+
+  orbit::ResourceManager& resource_manager() { return resources_; }
+  const orbit::ResourceManager& resource_manager() const { return resources_; }
+
   Ps5PlatformBridge& platform() { return platform_; }
   const Ps5PlatformBridge& platform() const { return platform_; }
 
@@ -176,6 +194,7 @@ class OrbitApp {
   std::unique_ptr<orbit::PosixHttpTransport> transport_;
   std::unique_ptr<orbit::OpenAiHttpProvider> llm_provider_;
   std::unique_ptr<orbit::OfflineFallbackProvider> offline_provider_;
+  orbit::ResourceManager resources_{orbit::UnloadStrategy::RestartProcessLoadExec};
 };
 
 }  // namespace orbit::ps5

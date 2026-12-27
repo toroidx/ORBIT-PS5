@@ -103,15 +103,15 @@ private:
 };
 
 constexpr int kFtpsrvPort      = 2121;  // the user's ftpsrv
-constexpr int kOwnFtpsrvPort   = 2123;  // PS5LM's copy (patches/ftpsrv)
+constexpr int kOwnFtpsrvPort   = 2123;  // bundled ftpsrv copy (patches/ftpsrv)
 constexpr int kElfLoaderPort   = 9021;
 constexpr const char * kOwnFtpsrvElf = "/app0/payloads/ps5lm-ftpsrv.elf";
-constexpr const char * kFtpCheckFile = "/data/PS5LM/.ps5lm-ftp-check";
+constexpr const char * kFtpCheckFile = "/data/ORBIT/.orbit-ftp-check";
 
 // Connects ftp (not connected yet) to 2121, else 2123 (or, when prefer_own is
-// true, to PS5LM's own coalesced copy on 2123 first, falling back to 2121 only
-// if 2123 fails). The first time 2121 answers, one byte is written to
-// kFtpCheckFile through it; when that fails (an ftpsrv without a command PS5LM
+// true, to ORBIT's bundled coalesced copy on 2123 first, falling back to 2121
+// only if 2123 fails). The first time 2121 answers, one byte is written to
+// kFtpCheckFile through it; when that fails (an ftpsrv without a command ORBIT
 // needs), 2121 is left alone for the rest of the run. When nothing listens on
 // 2123, the first call that needs it sends kOwnFtpsrvElf to the ELF loader on
 // 9021 and waits up to 5 s for it; that happens at most once per app run, also

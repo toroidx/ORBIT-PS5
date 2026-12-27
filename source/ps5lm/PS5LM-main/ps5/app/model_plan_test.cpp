@@ -548,7 +548,7 @@ int main(int argc, char ** argv) {
                has_args(c_auto, "-cram", "0") && no_arg(c_auto, "--cache-disk"));
         assert(c_on.fits && has_args(c_on, "-ub", "512") && has_args(c_on, "-ctxcp", "1") &&
                has_args(c_on, "-cram", "512") && has_args(c_on, "--cache-disk-presave-ms", "3000") &&
-               has_args(c_on, "--cache-disk", "/data/PS5LM/cache/prompts"));
+               has_args(c_on, "--cache-disk", "/data/ORBIT/cache/prompts"));
         assert(!has_args(c_auto, "-ctxcp", "0") && !has_args(c_on, "-ctxcp", "0") &&
                !has_args(c_auto, "-ctxcp", "4") && !has_args(c_on, "-ctxcp", "4"));
 
@@ -587,28 +587,28 @@ int main(int argc, char ** argv) {
                has_args(p18_auto, "-ctxcp", "1") && !has_args(p18_auto, "-ctxcp", "0") && !has_args(p18_auto, "-ctxcp", "4") &&
                has_args(p18_auto, "-ub", "32") && has_args(p18_auto, "-b", "256") && has_args(p18_auto, "-cram", "0") &&
                p18_auto.why.find("ub 32") != std::string::npos &&
-               has_args(p18_auto, "--cache-disk", "/data/PS5LM/cache/prompts"));
+               has_args(p18_auto, "--cache-disk", "/data/ORBIT/cache/prompts"));
         // At 11.78 GiB, 16k q8_0 (+16 MiB scratch) fits at -ub 64 (not -ub 128), so "auto" keeps -ub 64 without downgrading to -ub 32.
         const ps5lm::Plan p18_keep_ub64 = ps5lm::plan_model(moe18, 11.78, 65536, "q8_0", ps5lm::kPromptUbatchAuto, "auto", 8192);
         assert(p18_keep_ub64.fits && p18_keep_ub64.ctx == 16384 && p18_keep_ub64.kv_type == "q8_0" &&
                p18_keep_ub64.scratch_bytes == (16ull << 20) &&
                has_args(p18_keep_ub64, "-ub", "64") && has_args(p18_keep_ub64, "-b", "256") &&
-               has_args(p18_keep_ub64, "-ctxcp", "1") && has_args(p18_keep_ub64, "--cache-disk", "/data/PS5LM/cache/prompts"));
+               has_args(p18_keep_ub64, "-ctxcp", "1") && has_args(p18_keep_ub64, "--cache-disk", "/data/ORBIT/cache/prompts"));
         // At 11.82 GiB with 65536 cap, 16k already fits at -ub 64 (>= 16384), so tight compaction refuses to drop to -ub 32
         // (which would disable RADV use_dequant_kv); instead #132 adaptive -ub steps up to 128.
         const ps5lm::Plan p18_keep16 = ps5lm::plan_model(moe18, 11.82, 65536, "q8_0", ps5lm::kPromptUbatchAuto, "auto", 8192);
         assert(p18_keep16.fits && p18_keep16.ctx == 16384 && p18_keep16.kv_type == "q8_0" &&
                has_args(p18_keep16, "-ub", "128") && has_args(p18_keep16, "-b", "256") &&
-               has_args(p18_keep16, "--cache-disk", "/data/PS5LM/cache/prompts"));
+               has_args(p18_keep16, "--cache-disk", "/data/ORBIT/cache/prompts"));
         // Capped at 16384 on 11.82 GiB, #132 adaptive -ub steps up to 128.
         const ps5lm::Plan p18_auto_ub128 = ps5lm::plan_model(moe18, 11.82, 16384, "q8_0", ps5lm::kPromptUbatchAuto, "auto", 8192);
         assert(p18_auto_ub128.fits && p18_auto_ub128.ctx == 16384 && p18_auto_ub128.kv_type == "q8_0" &&
                has_args(p18_auto_ub128, "-ub", "128") && has_args(p18_auto_ub128, "-b", "256") &&
-               has_args(p18_auto_ub128, "-ctxcp", "1") && has_args(p18_auto_ub128, "--cache-disk", "/data/PS5LM/cache/prompts"));
+               has_args(p18_auto_ub128, "-ctxcp", "1") && has_args(p18_auto_ub128, "--cache-disk", "/data/ORBIT/cache/prompts"));
         const ps5lm::Plan p18_fixed_ub64 = ps5lm::plan_model(moe18, 11.82, 16384, "q8_0", ps5lm::kPromptUbatch, "auto", 8192);
         assert(p18_fixed_ub64.fits && p18_fixed_ub64.ctx == 16384 && p18_fixed_ub64.kv_type == "q8_0" &&
                has_args(p18_fixed_ub64, "-ub", "64") && has_args(p18_fixed_ub64, "-b", "256") &&
-               has_args(p18_fixed_ub64, "-ctxcp", "1") && has_args(p18_fixed_ub64, "--cache-disk", "/data/PS5LM/cache/prompts"));
+               has_args(p18_fixed_ub64, "-ctxcp", "1") && has_args(p18_fixed_ub64, "--cache-disk", "/data/ORBIT/cache/prompts"));
 
         // Tight 27B hybrid (IQ2_M, 9.54 GiB + 160 MiB state; FA scratch adds 96 MiB at 24k, 128 MiB at 32k, 256 MiB at 64k):
         // - "off" drops cleanly to 24k intermediate step at 11.76 GiB (-b 512 -ub 512 -ctxcp 1)
@@ -636,27 +636,27 @@ int main(int argc, char ** argv) {
                has_args(p27_off_tight, "-ctxcp", "1") && no_arg(p27_off_tight, "--cache-disk"));
 
         const ps5lm::Plan p27_q8 = ps5lm::plan_model(iq2_27b, 11.76, 65536, "q8_0", ps5lm::kPromptUbatchAuto,
-                                                     "auto", 2048, "/data/PS5LM/cache/prompts");
+                                                     "auto", 2048, "/data/ORBIT/cache/prompts");
         assert(p27_q8.fits && p27_q8.ctx == 24576 && p27_q8.kv_type == "q8_0" &&
                has_args(p27_q8, "-b", "512") && has_args(p27_q8, "-ctxcp", "1") &&
                !has_args(p27_q8, "-ctxcp", "0") && !has_args(p27_q8, "-ctxcp", "4") &&
                has_args(p27_q8, "-ub", "512") &&
-               has_args(p27_q8, "--cache-disk", "/data/PS5LM/cache/prompts"));
+               has_args(p27_q8, "--cache-disk", "/data/ORBIT/cache/prompts"));
 
         const ps5lm::Plan p27_on_1130 = ps5lm::plan_model(iq2_27b, 11.30, 65536, "q8_0", ps5lm::kPromptUbatchAuto,
-                                                          "on", 2048, "/data/PS5LM/cache/prompts");
+                                                          "on", 2048, "/data/ORBIT/cache/prompts");
         assert(p27_on_1130.fits && p27_on_1130.ctx == 16384 && p27_on_1130.kv_type == "q8_0" &&
                p27_on_1130.ubatch >= 64 && has_args(p27_on_1130, "-b", "256") &&
                has_args(p27_on_1130, "-ctxcp", "1") && !has_args(p27_on_1130, "-ctxcp", "0") &&
                p27_on_1130.why.find("+ disk") != std::string::npos);
         const ps5lm::Plan p27_on_1130_fixed = ps5lm::plan_model(iq2_27b, 11.30, 65536, "q8_0", ps5lm::kPromptUbatch,
-                                                                "on", 2048, "/data/PS5LM/cache/prompts");
+                                                                "on", 2048, "/data/ORBIT/cache/prompts");
         assert(p27_on_1130_fixed.fits && p27_on_1130_fixed.ctx == 16384 && p27_on_1130_fixed.kv_type == "q8_0" &&
                has_args(p27_on_1130_fixed, "-b", "256") && has_args(p27_on_1130_fixed, "-ub", "64") &&
                has_args(p27_on_1130_fixed, "-ctxcp", "1"));
 
         const ps5lm::Plan p27_auto = ps5lm::plan_model(iq2_27b, 12.00, 65536, "auto", ps5lm::kPromptUbatchAuto,
-                                                       "auto", 2048, "/data/PS5LM/cache/prompts");
+                                                       "auto", 2048, "/data/ORBIT/cache/prompts");
         assert(p27_auto.fits && p27_auto.ctx == 65536 && p27_auto.kv_type == "q4_0" &&
                p27_auto.scratch_bytes == (256ull << 20) &&
                has_args(p27_auto, "-ctxcp", "1") && !has_args(p27_auto, "-ctxcp", "0") && !has_args(p27_auto, "-ctxcp", "4"));
@@ -671,7 +671,7 @@ int main(int argc, char ** argv) {
         const ps5lm::Plan empty_dir = ps5lm::plan_model(iq2_27b, 11.76, 65536, "q8_0", ps5lm::kPromptUbatchAuto, "on", 2048, "");
         assert(equal_plans(empty_dir, p27_off_tight));
         const ps5lm::Plan capped = ps5lm::plan_model(iq2_27b, 11.87, 16384, "auto", ps5lm::kPromptUbatchAuto, "on", 4096);
-        assert(capped.fits && capped.ctx == 16384 && has_args(capped, "--cache-disk", "/data/PS5LM/cache/prompts"));
+        assert(capped.fits && capped.ctx == 16384 && has_args(capped, "--cache-disk", "/data/ORBIT/cache/prompts"));
     }
 
     // Planner v2 Phase A & B tests:
@@ -1268,31 +1268,31 @@ int main(int argc, char ** argv) {
     // (never decision models or zero limit), "auto" triggers only when headroom < 0.75 GiB.
     {
         const ps5lm::Plan p_default = ps5lm::plan_model(c, budget);
-        const ps5lm::Plan p_off     = ps5lm::plan_model(c, budget, 65536, nullptr, ps5lm::kPromptUbatchAuto, "off", 4096, "/data/PS5LM/cache/prompts");
+        const ps5lm::Plan p_off     = ps5lm::plan_model(c, budget, 65536, nullptr, ps5lm::kPromptUbatchAuto, "off", 4096, "/data/ORBIT/cache/prompts");
         assert(p_off.args == p_default.args && p_off.why == p_default.why);
         assert(std::find(p_off.args.begin(), p_off.args.end(), "--cache-disk") == p_off.args.end());
 
-        const ps5lm::Plan p_on = ps5lm::plan_model(c, budget, 65536, nullptr, ps5lm::kPromptUbatch, "on", 8192, "/data/PS5LM/cache/prompts");
-        assert(has_args(p_on, "--cache-disk", "/data/PS5LM/cache/prompts"));
+        const ps5lm::Plan p_on = ps5lm::plan_model(c, budget, 65536, nullptr, ps5lm::kPromptUbatch, "on", 8192, "/data/ORBIT/cache/prompts");
+        assert(has_args(p_on, "--cache-disk", "/data/ORBIT/cache/prompts"));
         assert(has_args(p_on, "--cache-disk-mib", "8192"));
         assert(p_on.why.find(" + disk") != std::string::npos);
 
-        const ps5lm::Plan p_zero = ps5lm::plan_model(c, budget, 65536, nullptr, ps5lm::kPromptUbatch, "on", 0, "/data/PS5LM/cache/prompts");
+        const ps5lm::Plan p_zero = ps5lm::plan_model(c, budget, 65536, nullptr, ps5lm::kPromptUbatch, "on", 0, "/data/ORBIT/cache/prompts");
         assert(std::find(p_zero.args.begin(), p_zero.args.end(), "--cache-disk") == p_zero.args.end());
         const ps5lm::Plan p_nodir = ps5lm::plan_model(c, budget, 65536, nullptr, ps5lm::kPromptUbatch, "on", 4096, "");
         assert(std::find(p_nodir.args.begin(), p_nodir.args.end(), "--cache-disk") == p_nodir.args.end());
 
-        const ps5lm::Plan dp_on = ps5lm::plan_model(d, budget, 65536, nullptr, ps5lm::kPromptUbatch, "on", 4096, "/data/PS5LM/cache/prompts");
+        const ps5lm::Plan dp_on = ps5lm::plan_model(d, budget, 65536, nullptr, ps5lm::kPromptUbatch, "on", 4096, "/data/ORBIT/cache/prompts");
         assert(std::find(dp_on.args.begin(), dp_on.args.end(), "--cache-disk") == dp_on.args.end());
 
-        const ps5lm::Plan p_auto_loose = ps5lm::plan_model(c, budget, 65536, nullptr, ps5lm::kPromptUbatch, "auto", 4096, "/data/PS5LM/cache/prompts");
+        const ps5lm::Plan p_auto_loose = ps5lm::plan_model(c, budget, 65536, nullptr, ps5lm::kPromptUbatch, "auto", 4096, "/data/ORBIT/cache/prompts");
         assert(budget - p_auto_loose.total_gib >= 0.75);
         assert(std::find(p_auto_loose.args.begin(), p_auto_loose.args.end(), "--cache-disk") == p_auto_loose.args.end());
 
         const double tight_budget = p_auto_loose.total_gib + 0.30;
-        const ps5lm::Plan p_auto_tight = ps5lm::plan_model(c, tight_budget, 65536, nullptr, ps5lm::kPromptUbatch, "auto", 4096, "/data/PS5LM/cache/prompts");
+        const ps5lm::Plan p_auto_tight = ps5lm::plan_model(c, tight_budget, 65536, nullptr, ps5lm::kPromptUbatch, "auto", 4096, "/data/ORBIT/cache/prompts");
         assert(p_auto_tight.fits && (tight_budget - p_auto_tight.total_gib) < 0.75);
-        assert(has_args(p_auto_tight, "--cache-disk", "/data/PS5LM/cache/prompts"));
+        assert(has_args(p_auto_tight, "--cache-disk", "/data/ORBIT/cache/prompts"));
         assert(has_args(p_auto_tight, "--cache-disk-mib", "4096"));
         assert(has_args(p_auto_tight, "-cram", "0"));
         assert(has_args(p_auto_tight, "--cache-disk-presave-ms", "3000"));

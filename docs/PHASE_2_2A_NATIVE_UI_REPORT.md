@@ -1,8 +1,27 @@
 # Phase 2.2A Report — Native ORBIT Interface Foundation
 
 **Baseline commit:** `597ee27c2e03fecaed131be2037a55b9426dbf3e` (Target A stock PS5LM passed, Target B ORBIT integrated-core passed, desktop tests & native cross-build passed)  
-**Target console:** PS5 Digital Edition · Firmware **14.42** (`UNVERIFIED / REQUIRES HARDWARE TEST`)  
+**Target console:** PS5 Digital Edition · Firmware **14.42** (**Launch & Native UI VALIDATED**; model loading/inference & retail-game coexistence **NOT YET VERIFIED**)  
 **Scope:** Transform the forked PS5LM `Dashboard` into ORBIT's unified native PS5 application shell while preserving `OrbitApp`, the portable C++17 `orbit-ps5` core, `Ps5PlatformBridge`, `llama-server-impl`, all 75 PS5LM patches, Target A, and untouched original ZIP backups.
+
+---
+
+## 0. Real-Hardware Validation Milestone (PS5 FW 14.42)
+
+Following GitHub Actions **Run #6 (`52134211606`, commit `4d505959d15ccf0311cba0f6422bdc7d9642c08a`)**, the Target B artifact (`PPSA94700`) was installed and launched on actual PS5 hardware (FW **14.42**). User-verified items:
+
+- [x] ORBIT launches cleanly from the PS5 Home screen.
+- [x] Native ORBIT dashboard renders properly at 1920×1080.
+- [x] All 7 pages open: **Home, Chat, Models, Memory, Settings, Console, API**.
+- [x] DualSense navigation works across tabs and controls.
+- [x] Offline fallback responds cleanly in Chat when no model is loaded.
+- [x] **Models** page displays its Suggested catalogue (including `Qwen 3.8 27B`).
+- [x] **Console** page displays available system metrics.
+- [x] **API** page displays network endpoint and OpenAI API documentation.
+
+**Explicitly NOT yet verified on FW 14.42:**
+- [ ] Model downloading/loading and GPU inference via RADV/Vulkan.
+- [ ] Retail-game coexistence or in-game overlay.
 
 ---
 
@@ -65,13 +84,12 @@ Because `source/ps5lm/PS5LM-main/third_party/ps5-homebrew-ui/` is fetched during
 
 ## 5. Input Capabilities & Known Limitations
 
-- **Supported today (code-level):** Full DualSense navigation (D-pad/left stick, Cross, Circle, Square, Triangle, L1/R1, L2/R2), DualSense on-screen keyboard via `hui::ui::InputPrompt`, USB keyboard typing, and USB mouse hover/click/wheel.
+- **Supported today:** Full DualSense navigation (D-pad/left stick, Cross, Circle, Square, Triangle, L1/R1, L2/R2), DualSense on-screen keyboard via `hui::ui::InputPrompt`, USB keyboard typing, and USB mouse hover/click/wheel.
 - **Not claimed / Not implemented:**
   - No retail-game overlay or live framebuffer capture.
   - No DualSense speaker or microphone hardware access.
   - No browser-based UI substitute.
-  - **No FW 14.42 hardware testing has been executed.**
-  - **Local container lacks `clang`/`prospero-lld`/`ps5-homebrew-ui` headers:** `dashboard.cpp` and `main.cpp` require a GitHub Actions cross-build run (`.github/workflows/orbit-ps5-crossbuild.yml`) to verify final Target B linking.
+  - **Model loading/inference and retail-game coexistence on FW 14.42 remain NOT YET VERIFIED.**
 
 ---
 
@@ -80,16 +98,15 @@ Because `source/ps5lm/PS5LM-main/third_party/ps5-homebrew-ui/` is fetched during
 - `make -C orbit-ps5 clean && make -C orbit-ps5 all && ./orbit-ps5/build/orbit_tests`: **PASSED (11/11 groups, 0 warnings)**
 - `bash scripts/test-orbit-app-host.sh`: **PASSED (0 warnings)**
   - `orbit_app_ps5_host_test`: **8/8 passed**
-  - `orbit_ui_host_test`: **5/5 passed** (honest `derive_runtime_status()` states, tone helpers & `OFFLINE` badge, `set_tone()` roundtrip, `forget_memory()` persistence, live mid-stream `ui_snapshot().streaming_text` observation)
+  - `orbit_ui_host_test`: **5/5 passed**
   - C++20 `-Wall -Wextra -Wpedantic -fsyntax-only` check on `orbit_ui_state.hpp`: **0 warnings**
 - `bash -n source/ps5lm/PS5LM-main/scripts/build-app.sh`: **PASSED**
 - `bash scripts/test-crossbuild-logging.sh`: **PASSED (8/8 checks)**
-- Untouched backups verified: `PS5LM.zip` (`15,637,270` bytes), `orbit-dec-27-2026-5-19-38-am (1).zip` (`339,470` bytes), `GGUF_FILES=0`.
+- Untouched backups verified: `PS5LM.zip`, `orbit-dec-27-2026-5-19-38-am (1).zip`, `GGUF_FILES=0`.
 
 ---
 
-## 7. Remaining Work Before PS5 FW 14.42 Hardware Testing
+## 7. Next Hardware Gates
 
-1. ~~Run GitHub Actions `.github/workflows/orbit-ps5-crossbuild.yml` on `main` to confirm Target A (`PPSA99575`) and updated Target B (`PPSA94700` with Phase 2.2A native UI) compile and pass ELF/FSELF inspection cleanly.~~ *(**PASSED** in Run #6 `52134211606`, commit `4d505959d15ccf0311cba0f6422bdc7d9642c08a`; pre-hardware deployment audit tracked in `docs/PHASE_2_2B_DEPLOYMENT_READINESS.md`.)*
-2. Optionally run `scripts/preview-app-ui.sh` on a Linux host with Mesa surfaceless EGL + populated `ps5-homebrew-ui` submodule to visually inspect rendered 1920×1080 PNG screenshots of all 7 pages before console deployment.
-3. Execute the **no-model** FW 14.42 first-launch checklist in `ps5/FIRST_LAUNCH_CHECKLIST.md` before copying any Qwen GGUF model or running the full checklist in `docs/BUILD_STATUS.md`.
+1. Proceed to Phase 2.3 (`docs/PHASE_2_3_MODEL_RUNTIME_REPORT.md`): rerun GitHub Actions with the new Resource Manager, then run ascending FW 14.42 model-loading benchmarks (`0.8B` → `9B` → `27B`).
+2. Test `sceSystemServiceLoadExec("/app0/eboot.bin", nullptr)` recovery and confirm `/data/ORBIT/` survives updates (`docs/RELEASE_AND_UPDATES.md`).

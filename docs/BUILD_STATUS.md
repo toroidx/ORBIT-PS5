@@ -2,8 +2,8 @@
 
 This document tracks **exactly** what builds, what has been tested on desktop, what is stubbed, what upstream PS5LM verified on ≤13.60, and what still requires testing on your **PS5 Digital Edition (Firmware 14.42)**.
 
-> **Phase 2.2B Pre-Hardware Deployment Readiness (`docs/PHASE_2_2B_DEPLOYMENT_READINESS.md`).** GitHub Actions **Run #6 (`52134211606`, commit `4d505959d15ccf0311cba0f6422bdc7d9642c08a`) PASSED** both **ORBIT C++17 Desktop Regression Tests** and **PS5 Cross-Build (Target A `PPSA99575` + Target B `PPSA94700`)**. Phase 2.2B preserves the ShadowMountPlus artifact layout, fixes the `bc7enc_rdo` missing-`origin` Git message in `scripts/setup-ps5-deps.sh`, adds automated artifact/ZIP/checksum verification (`scripts/verify-orbit-artifact.sh`), and adds `ps5/DEPLOYMENT_README.md` + `ps5/FIRST_LAUNCH_CHECKLIST.md` for no-model FW 14.42 testing.  
-> **Build Boundary:** **Desktop:** `orbit_tests` **11/11** + `orbit_app_ps5_host_test` **8/8** + `orbit_ui_host_test` **5/5** + `test-verify-orbit-artifact.sh` **8/8** passing, 0 warnings (`SQLITE=1` untested). **Target B CI:** Run #6 passed prior to Phase 2.2B CI verification updates; rerun on `main` to confirm zero Git `origin` fatal lines and emit `SHA256SUMS.txt`. **Zero FW 14.42 hardware tests have been run.**
+> **Phase 2.2A Hardware Launch Verified · Phase 2.3 Resource Manager Implemented (`docs/PHASE_2_3_MODEL_RUNTIME_REPORT.md`).** GitHub Actions **Run #6 (`52134211606`, commit `4d505959d15ccf0311cba0f6422bdc7d9642c08a`) PASSED** both jobs, and ORBIT (`PPSA94700`) **successfully launched and rendered all 7 native UI pages on PS5 FW 14.42** with DualSense navigation and offline fallback.  
+> **5-Tier Verification Summary:** (1) Desktop host tests: **PASS** · (2) PS5 cross-build: **PASS (Run #6; rerun needed for Phase 2.3 Resource Manager)** · (3) Actual PS5 FW 14.42 launch & UI: **PASS** · (4) Model loading & inference on FW 14.42: **NOT YET VERIFIED** · (5) Retail-game coexistence: **NOT YET VERIFIED**.
 
 ---
 
@@ -35,11 +35,13 @@ This document tracks **exactly** what builds, what has been tested on desktop, w
 | **`orbit-ps5/CMakeLists.txt`** | **Not executed** (no `cmake`) | N/A | Not run | N/A | N/A | Updated with `config_store.cpp` & `Threads::Threads`; `Makefile` used for host build. |
 | **Root React/Vite Prototype (`src/`, `server.ts`)** | `vite build` + `tsc --noEmit` passed* | Manual/dev only | N/A (not for PS5) | N/A | N/A | Reference UI & future seed for `orbit-client` (untouched in Phase 1 & 1.1). |
 | **PS5LM `v0.13.0` (`source/ps5lm/PS5LM-main/`)** | **Not built** (missing submodules/deps) | **Not run** | **Not run** | **Verified by upstream** (`docs/CONSOLE.md`, `docs/AUDIT.md`, FW 13.60) | **Unverified** | Upstream tested `Qwen3.5 9B` (55 tok/s), `0.8B` (207 tok/s), `Ornith-1.5-9B`, `Qwen3.8-27B`, `ftpsrv`, `LoadExec`. |
-| **Unified `OrbitApp` + `Ps5PlatformBridge` (`ps5/app/orbit_app.*`, `orbit_ps5_adapter.*`)** | **Built cleanly** (0 warnings) | **8/8 host checks passed** | **Pending CI rerun** (baseline `b0e77a6` passed before 2.1B) | N/A | **Unverified** | Integrates `orbit-ps5` core into Target B over loopback `127.0.0.1:8081/v1` with in-memory Bearer key sync, `/v1/models` auto-discovery, SSE streaming, offline fallback, honest audio stubs, and `orbit-ask`/`orbit-remember`/`orbit-status` diagnostic files. |
-| **Unified `orbit-server` (Authenticated LAN API)** | Not started | Not started | Not started | Not started | **Unverified** | Planned Phase 5. |
-| **Unified `orbit-vision` (`stb_image` + `mmproj`)** | Not started | Not started | Not started | PS5LM `mmproj` verified on Gemma/MiniCPM-V/d1 | **Unverified** | Planned Phase 6. |
-| **DualSense Audio Out (speaker) / Audio In (mic)** | Not started | Not started | Not started | **Absent in PS5LM** (TV/standard `AudioOut` cues only) | **Unverified** | Planned Phase 7 hardware probe. |
-| **In-Game Overlay / Live Framebuffer Capture** | Not started | Not started | Not started | Absent in both repos | **Unverified** | Planned Phase 8 R&D. |
+| **Unified `OrbitApp` + `Ps5PlatformBridge` (`ps5/app/orbit_app.*`, `orbit_ps5_adapter.*`)** | **Built cleanly** (0 warnings) | **8/8 + 5/5 passed** | **Passed (Run #6)**; rerun pending for 2.3D | N/A | **Launch & UI PASS** *(inference unverified)* | Launched on FW 14.42 Home screen; all 7 pages open, DualSense works, offline fallback responds, Suggested catalogue/Console/API render. |
+| **Central `ResourceManager` (`orbit-ps5/src/core/resource_manager.*`)** | **Built cleanly** (0 warnings) | **7/7 tests passed** | **Pending CI rerun** | N/A | **Unverified** | Phase 2.3D + pre-sync audit: non-deadlocking cleanup callbacks, measured-vs-budgeted telemetry, pressure hysteresis, single-slot GPU gate, vision buffer reuse/purge, `LoadExec` unload plan. |
+| **ORBIT Branding & Versioning (`icon0.png`, `background.png`, `param.json`, `release-app.sh`)** | Verified (`512x512`/`3840x2160` RGB8 PNG) | **8/8 artifact + 8/8 logging passed** | **Pending CI rerun** (`pic0.dds`/`pic1.dds` auto-regenerated) | N/A | **Pending redeploy** | `contentVersion` aligned to `01.002.001` (`ORBIT_VERSION "0.2.1"`). See `docs/BRANDING_AND_ASSET_AUDIT.md`. |
+| **Unified `orbit-server` (Authenticated LAN API)** | Not started | Not started | Not started | Not started | **Unverified** | Planned Phase 2.5+ / LAN companion. |
+| **Unified `orbit-vision` (`stb_image` + `mmproj`)** | Not started | Not started | Not started | PS5LM `mmproj` verified on Gemma/MiniCPM-V/d1 | **Unverified** | Planned Phase 2.4 (`mmproj` buffers accounted in ResourceManager). |
+| **DualSense Audio Out (speaker) / Audio In (mic)** | Not started | Not started | Not started | **Absent in PS5LM** (TV/standard `AudioOut` cues only) | **Unverified** | Planned Phase 2.7 hardware probe. |
+| **In-Game Overlay / Live Framebuffer Capture** | Not started | Not started | Not started | Absent in both repos | **Unverified** | Planned Phase 2.8 R&D (standalone app cannot read retail framebuffer). |
 
 *\*React prototype was verified prior to the Phase 1 C++ milestone and was not modified in Phase 1 or Phase 1.1.*
 
@@ -72,12 +74,13 @@ npm run build
 
 Before claiming **any** PS5 FW 14.42 compatibility, record console logs for each item:
 
-- [ ] Minimal native title (`fSELF`, no `amm` block, `flexibleMemorySize: 256 MiB`) launches from Home on FW 14.42 and logs `sceKernelGetDirectMemorySize()` and free flexible memory.
+- [x] Native title (`PPSA94700`, no `amm` block, `flexibleMemorySize: 256 MiB`) launches from Home on FW 14.42.
+- [x] `ps5-homebrew-ui` + `ps5-opengl` symbol-isolated `libps5lm_gl.a` renders all 7 ORBIT pages (Home, Chat, Models, Memory, Settings, Console, API) with DualSense navigation & offline fallback on FW 14.42.
+- [ ] Record exact `sceKernelGetDirectMemorySize()` and free flexible memory from `app.log` / `orbit_runtime_status.txt` on FW 14.42.
 - [ ] `compat_app.c` POSIX shims (`getaddrinfo`, `accept4`, `poll`) pass loopback + LAN socket tests on FW 14.42.
 - [ ] Loopback `ps5lm-ftpsrv.elf` (port `2123`) writes a >2.5 GB test file cleanly without the ~1.2 MB/s title write cliff.
 - [ ] `libvulkan_radeon.ps5.a` (built with `patches/mesa/0007–0010`) initializes Vulkan 1.4 on FW 14.42 and passes `Qwen3.5-0.8B-Q4_K_M` inference without `VK_ERROR_DEVICE_LOST`.
-- [ ] `Qwen3.5-9B-Q4_K_M` (text-only, then + `mmproj`) loads, generates tokens, and logs exact `tok/s` and free direct memory.
+- [ ] `Qwen3.5-9B-Q4_K_M` (text-only, then + `mmproj`) and `Qwen3.8-27B UD-Q2_K_XL` load, generate tokens, and log exact `tok/s` and free direct memory.
 - [ ] `sceSystemServiceLoadExec("/app0/eboot.bin", nullptr)` restarts ORBIT cleanly and restores the full direct-memory pool.
-- [ ] `ps5-homebrew-ui` + `ps5-opengl` symbol-isolated `libps5lm_gl.a` renders alongside RADV on FW 14.42 without crashing.
-- [ ] DualSense (`libScePad`), USB keyboard (`libSceKeyboard`), and `AudioOut` SFX chimes work on FW 14.42.
-- [ ] Isolated probe tests DualSense **speaker** port routing and `libSceAudioIn` **microphone** access safely.
+- [ ] Verify `/data/ORBIT/` config, memory, game notes, and models survive a folder update (`docs/RELEASE_AND_UPDATES.md`).
+- [ ] Retail-game coexistence check & isolated probe for DualSense speaker / `libSceAudioIn` microphone access.

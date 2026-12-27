@@ -119,7 +119,7 @@ inline RpcCache rpc_cache_config(const char * gib, const std::string & dir) {
         value = ok ? value * 10 + static_cast<unsigned>(c - '0') : 0;
     }
     if (!ok || value > kRpcCacheMaxGib) {
-        cache.error = "PS5LM_RPC_CACHE_GB is whole GiB from 0 to 4096, not \"" + text + "\"; no weight cache";
+        cache.error = "ORBIT_RPC_CACHE_GB (or legacy PS5LM_RPC_CACHE_GB) is whole GiB from 0 to 4096, not \"" + text + "\"; no weight cache";
         return cache;
     }
     if (value > 0) {
@@ -159,7 +159,7 @@ inline RpcPark rpc_park_config(const char * gib, const std::string & dir) {
             value = ok ? value * 10 + static_cast<unsigned>(c - '0') : 0;
         }
         if (!ok || value > kRpcCacheMaxGib) {
-            park.error = "PS5LM_PARK_GB is whole GiB from 0 to 4096, not \"" + text + "\"; no parking";
+            park.error = "ORBIT_PARK_GB (or legacy PS5LM_PARK_GB) is whole GiB from 0 to 4096, not \"" + text + "\"; no parking";
             return park;
         }
     }
