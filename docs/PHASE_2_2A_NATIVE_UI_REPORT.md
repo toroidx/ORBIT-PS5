@@ -90,6 +90,6 @@ Because `source/ps5lm/PS5LM-main/third_party/ps5-homebrew-ui/` is fetched during
 
 ## 7. Remaining Work Before PS5 FW 14.42 Hardware Testing
 
-1. Run GitHub Actions `.github/workflows/orbit-ps5-crossbuild.yml` on `main` to confirm Target A (`PPSA99575`) and updated Target B (`PPSA94700` with Phase 2.2A native UI) compile and pass ELF/FSELF inspection cleanly.
+1. ~~Run GitHub Actions `.github/workflows/orbit-ps5-crossbuild.yml` on `main` to confirm Target A (`PPSA99575`) and updated Target B (`PPSA94700` with Phase 2.2A native UI) compile and pass ELF/FSELF inspection cleanly.~~ *(**PASSED** in Run #6 `52134211606`, commit `4d505959d15ccf0311cba0f6422bdc7d9642c08a`; pre-hardware deployment audit tracked in `docs/PHASE_2_2B_DEPLOYMENT_READINESS.md`.)*
 2. Optionally run `scripts/preview-app-ui.sh` on a Linux host with Mesa surfaceless EGL + populated `ps5-homebrew-ui` submodule to visually inspect rendered 1920×1080 PNG screenshots of all 7 pages before console deployment.
-3. Execute the FW 14.42 hardware checklist in `docs/BUILD_STATUS.md` (boot, memory pool measurement, RADV + `Qwen3.5-0.8B`, DualSense navigation, OSK Chat streaming, Memory add/delete, Settings tone switch, `LoadExec` model switch).
+3. Execute the **no-model** FW 14.42 first-launch checklist in `ps5/FIRST_LAUNCH_CHECKLIST.md` before copying any Qwen GGUF model or running the full checklist in `docs/BUILD_STATUS.md`.

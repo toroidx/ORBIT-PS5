@@ -3,7 +3,7 @@
 Each phase produces a **buildable, testable milestone**. Do not advance past a blocking hardware verification gate without recording real console measurements.
 
 > **Target Console:** PS5 Digital Edition · Firmware **14.42** (`UNVERIFIED / REQUIRES HARDWARE TEST`)  
-> **Current Position:** **Phase 2.2A Native ORBIT Interface Foundation (Host-Verified, CI Cross-Build Pending)** — Baseline commit `597ee27c2e03fecaed131be2037a55b9426dbf3e` **PASSED** GitHub Actions for Target A (`PPSA99575`) and Target B (`PPSA94700`). `Dashboard` now owns the ORBIT visual identity and 7-page dock (Home, Chat, Models, Memory, Settings, Console, API) wired directly to `OrbitApp::ui_snapshot()`. Host tests: `orbit_tests` **11/11** + `orbit_app_ps5_host_test` **8/8** + `orbit_ui_host_test` **5/5** passing, 0 warnings. Next gate: run GitHub Actions on updated `main` to verify Target B compiles cleanly with the Phase 2.2A UI before FW 14.42 console testing.
+> **Current Position:** **Phase 2.2B Pre-Hardware Deployment Readiness (Ready for CI Verification & No-Model FW 14.42 Test)** — GitHub Actions **Run #6 (`52134211606`, commit `4d505959d15ccf0311cba0f6422bdc7d9642c08a`) PASSED** both desktop regression tests and the PS5 cross-build (Target A `PPSA99575` + Target B `PPSA94700`). Phase 2.2B (`docs/PHASE_2_2B_DEPLOYMENT_READINESS.md`) audited the ShadowMountPlus layout, fixed the `bc7enc_rdo` missing-`origin` Git message, added `scripts/verify-orbit-artifact.sh` (+ `SHA256SUMS.txt` / ZIP verification in CI), and added `ps5/DEPLOYMENT_README.md` + `ps5/FIRST_LAUNCH_CHECKLIST.md`. Next gate: rerun GitHub Actions on `main`, then perform the **no-model** FW 14.42 first-launch checklist before Phase 2.3 / model testing.
 
 ---
 

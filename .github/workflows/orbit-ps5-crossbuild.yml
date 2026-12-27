@@ -7,17 +7,23 @@ on:
     paths:
       - 'source/ps5lm/PS5LM-main/**'
       - 'orbit-ps5/**'
+      - 'ps5/**'
       - 'scripts/Dockerfile.ps5-build'
       - 'scripts/setup-ps5-deps.sh'
       - 'scripts/build-orbit-ps5.sh'
+      - 'scripts/verify-orbit-artifact.sh'
+      - 'scripts/test-verify-orbit-artifact.sh'
       - '.github/workflows/orbit-ps5-crossbuild.yml'
   pull_request:
     paths:
       - 'source/ps5lm/PS5LM-main/**'
       - 'orbit-ps5/**'
+      - 'ps5/**'
       - 'scripts/Dockerfile.ps5-build'
       - 'scripts/setup-ps5-deps.sh'
       - 'scripts/build-orbit-ps5.sh'
+      - 'scripts/verify-orbit-artifact.sh'
+      - 'scripts/test-verify-orbit-artifact.sh'
       - '.github/workflows/orbit-ps5-crossbuild.yml'
 
 permissions:
@@ -42,6 +48,7 @@ jobs:
           make -C orbit-ps5 all
           ./orbit-ps5/build/orbit_tests
           bash scripts/test-orbit-app-host.sh
+          bash scripts/test-verify-orbit-artifact.sh
 
   ps5-crossbuild:
     name: PS5 Cross-Build (Stock PS5LM Baseline + ORBIT Foundation)
@@ -202,30 +209,48 @@ jobs:
             exit "${pipe_rc[1]}"
           fi
 
-      - name: Validate Target B param.json and artifact sizes
+      - name: Validate Target B artifact, checksums, ZIP, and clean Git log
         run: |
           set -euo pipefail
           mkdir -p logs
+          APP_DIR="source/ps5lm/PS5LM-main/build/app-ps5"
+          VERIFY_ZIP="$RUNNER_TEMP/orbit-ps5-PPSA94700-verify.zip"
           set +e
-          python3 - <<'PY' 2>&1 | tee logs/metadata-validation.txt
-          import json
-          from pathlib import Path
-          p = Path("source/ps5lm/PS5LM-main/build/app-ps5/title/PPSA94700/sce_sys/param.json")
-          d = json.loads(p.read_text())
-          assert d["titleId"] == "PPSA94700", d["titleId"]
-          assert d["contentId"] == "UP9000-PPSA94700_00-ORBITCOMPANION01", d["contentId"]
-          assert len(d["contentId"]) == 36
-          assert d["localizedParameters"]["en-US"]["titleName"] == "ORBIT"
-          assert "amm" not in d
-          assert d["kernel"]["flexibleMemorySize"] == 268435456
-          assert d["downloadDataSize"] == 16384
-          print("Target B param.json OK:", d["titleId"], d["contentId"], d["localizedParameters"]["en-US"]["titleName"])
-          PY
+          (
+            set -euo pipefail
+            # Confirm the Git origin fatal message no longer appears in Target B build log.
+            if grep -E "fatal: 'origin' does not appear to be a git repository|fatal: Could not read from remote repository\." logs/target-b-orbit-build.log; then
+              echo "ERROR: Target B build log still emitted a Git origin fatal error!" >&2
+              exit 1
+            fi
+            echo "Target B build log OK: zero Git origin fatal errors."
+
+            # Copy deployment docs beside title/PPSA94700/ (never inside the ShadowMountPlus title folder).
+            cp ps5/DEPLOYMENT_README.md "$APP_DIR/DEPLOYMENT_README.md"
+            cp ps5/FIRST_LAUNCH_CHECKLIST.md "$APP_DIR/FIRST_LAUNCH_CHECKLIST.md"
+
+            # Verify directory layout, metadata, required assets/payloads, modes, and write SHA-256 checksums.
+            bash scripts/verify-orbit-artifact.sh \
+              --app-dir "$APP_DIR" \
+              --write-checksums
+
+            # Verify deployable ZIP structure, CRC integrity, and Unix 0755 permissions.
+            rm -f "$VERIFY_ZIP"
+            (cd "$APP_DIR" && zip -qr -X "$VERIFY_ZIP" title/PPSA94700 launch-PPSA94700.elf)
+            bash scripts/verify-orbit-artifact.sh \
+              --app-dir "$APP_DIR" \
+              --verify-zip "$VERIFY_ZIP"
+            rm -f "$VERIFY_ZIP"
+
+            # Copy checksums and manifest into logs/ for easy inspection.
+            cp "$APP_DIR/SHA256SUMS.txt" logs/target-b-SHA256SUMS.txt
+            cp "$APP_DIR/artifact-manifest.json" logs/target-b-artifact-manifest.json
+          ) 2>&1 | tee logs/metadata-validation.txt
           pipe_rc=("${PIPESTATUS[@]}")
           set -e
           echo "[diag] step='metadata-validation' cmd_exit=${pipe_rc[0]} tee_exit=${pipe_rc[1]}"
           if [[ "${pipe_rc[0]}" -ne 0 ]]; then
-            echo "::error::Target B param.json validation failed with exit code ${pipe_rc[0]}"
+            echo "::error::Target B artifact validation failed with exit code ${pipe_rc[0]}"
             exit "${pipe_rc[0]}"
           fi
           if [[ "${pipe_rc[1]}" -ne 0 ]]; then
@@ -251,6 +276,10 @@ jobs:
           path: |
             source/ps5lm/PS5LM-main/build/app-ps5/title/PPSA94700/
             source/ps5lm/PS5LM-main/build/app-ps5/launch-PPSA94700.elf
+            source/ps5lm/PS5LM-main/build/app-ps5/SHA256SUMS.txt
+            source/ps5lm/PS5LM-main/build/app-ps5/artifact-manifest.json
+            source/ps5lm/PS5LM-main/build/app-ps5/DEPLOYMENT_README.md
+            source/ps5lm/PS5LM-main/build/app-ps5/FIRST_LAUNCH_CHECKLIST.md
           if-no-files-found: error
 
       - name: Validation boundary summary

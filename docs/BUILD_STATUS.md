@@ -2,8 +2,8 @@
 
 This document tracks **exactly** what builds, what has been tested on desktop, what is stubbed, what upstream PS5LM verified on ≤13.60, and what still requires testing on your **PS5 Digital Edition (Firmware 14.42)**.
 
-> **Phase 2.2A Native ORBIT UI Foundation (`docs/PHASE_2_2A_NATIVE_UI_REPORT.md`).** Known-good baseline commit `597ee27c2e03fecaed131be2037a55b9426dbf3e` **PASSED** GitHub Actions for **Target A (`PPSA99575`)** and **Target B (`PPSA94700`)**. Phase 2.2A transforms `Dashboard` into ORBIT's native 7-page TV shell (Home, Chat, Models, Memory, Settings, Console, API) with live `OrbitUiSnapshot` streaming, memory management, and tone control connected directly to `OrbitApp`.  
-> **Build Boundary:** **Desktop:** `orbit_tests` **11/11** + `orbit_app_ps5_host_test` **8/8** + `orbit_ui_host_test` **5/5** passing, 0 warnings (`SQLITE=1` untested). **Updated Target B cross-build (with Phase 2.2A native UI):** awaiting GitHub Actions run (`ps5-homebrew-ui` headers are not present in this local container). **Zero FW 14.42 hardware tests have been run.**
+> **Phase 2.2B Pre-Hardware Deployment Readiness (`docs/PHASE_2_2B_DEPLOYMENT_READINESS.md`).** GitHub Actions **Run #6 (`52134211606`, commit `4d505959d15ccf0311cba0f6422bdc7d9642c08a`) PASSED** both **ORBIT C++17 Desktop Regression Tests** and **PS5 Cross-Build (Target A `PPSA99575` + Target B `PPSA94700`)**. Phase 2.2B preserves the ShadowMountPlus artifact layout, fixes the `bc7enc_rdo` missing-`origin` Git message in `scripts/setup-ps5-deps.sh`, adds automated artifact/ZIP/checksum verification (`scripts/verify-orbit-artifact.sh`), and adds `ps5/DEPLOYMENT_README.md` + `ps5/FIRST_LAUNCH_CHECKLIST.md` for no-model FW 14.42 testing.  
+> **Build Boundary:** **Desktop:** `orbit_tests` **11/11** + `orbit_app_ps5_host_test` **8/8** + `orbit_ui_host_test` **5/5** + `test-verify-orbit-artifact.sh` **8/8** passing, 0 warnings (`SQLITE=1` untested). **Target B CI:** Run #6 passed prior to Phase 2.2B CI verification updates; rerun on `main` to confirm zero Git `origin` fatal lines and emit `SHA256SUMS.txt`. **Zero FW 14.42 hardware tests have been run.**
 
 ---
 

@@ -93,10 +93,24 @@ verify_clean_repo() {
     fi
 }
 
+ensure_origin_remote() {
+    local dir="$1" url="$2"
+    if git -C "$dir" remote get-url origin >/dev/null 2>&1; then
+        local current_url
+        current_url="$(git -C "$dir" remote get-url origin)"
+        if [[ "$current_url" != "$url" ]]; then
+            git -C "$dir" remote set-url origin "$url"
+        fi
+    else
+        git -C "$dir" remote add origin "$url"
+    fi
+}
+
 fetch_pinned() {
     local url="$1" dir="$2" rev="$3"
     if [[ -d "$dir/.git" ]]; then
         verify_clean_repo "$dir" "$rev"
+        ensure_origin_remote "$dir" "$url"
         echo "setup-ps5-deps: OK (existing) $dir @ $rev"
         return 0
     fi
@@ -106,7 +120,8 @@ fetch_pinned() {
     fi
     mkdir -p "$dir"
     git -C "$dir" init -q
-    timeout 180 git -C "$dir" fetch -q --depth 1 "$url" "$rev"
+    ensure_origin_remote "$dir" "$url"
+    timeout 180 git -C "$dir" fetch -q --depth 1 origin "$rev"
     git -C "$dir" checkout -q --detach FETCH_HEAD
     verify_clean_repo "$dir" "$rev"
     echo "setup-ps5-deps: OK (fetched) $dir @ $rev"
@@ -186,9 +201,11 @@ if [[ ! -d "$mesa/.git" ]]; then
     fi
     mkdir -p "$mesa"
     git -C "$mesa" init -q
-    timeout 180 git -C "$mesa" fetch -q --depth 1 "$PS5_MESA_URL" "$PS5_MESA_BASE"
+    ensure_origin_remote "$mesa" "$PS5_MESA_URL"
+    timeout 180 git -C "$mesa" fetch -q --depth 1 origin "$PS5_MESA_BASE"
     git -C "$mesa" checkout -q --detach FETCH_HEAD
 fi
+ensure_origin_remote "$mesa" "$PS5_MESA_URL"
 if ! git -C "$mesa" diff --quiet HEAD --; then
     echo "setup-ps5-deps: ERROR modified tracked files in $mesa (refusing to overwrite)" >&2
     exit 2
