@@ -1,27 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// PS5LM's screen. One idea runs through it: the model is the thing, and the
-// network is where it goes. Home shows the model and how fast it runs on the
-// left, the address other devices use on the right, and nothing else large;
-// the console's temperature and power sit in the status line, where a car
-// shows the weather. Colour means state only: blue is what is active or
-// chosen, green a model that serves, red a fault. Everything else is grey.
-//
-// Sound works the same way: one sound for each kind of thing, on every page,
-// always at the same pitch, so the ear learns them (PocketVibe's set, in
-// assets/audio/sfx, named after the cue):
-//   focus        the highlight moved
-//   error        it cannot: the end of a list, a model too big
-//   tab          another page, or another view of one (search, log, range)
-//   select       went in, or did it: a section, a choice, a download, a pause
-//   back         came out, or cancelled
-//   modal_open   a question or a list of choices opened
-//   modal_close  ... and closed without an answer
-//   toggle       a switch flipped
-//   launch       a model starts loading
-//   notify       a model is ready (not from a button)
-//   complete     a download is saved (not from a button)
+// ORBIT's native PS5 screen. Dark obsidian canvas with restrained cyan/blue
+// accents, a geometric ORBIT core emblem reacting strictly to live runtime
+// state, and seven dock pages: Home, Chat, Models, Memory, Settings, Console,
+// and API. All conversation, streaming, memory, and tone state flows directly
+// from OrbitApp; no second runtime or conversation manager is created here.
 #include "dashboard.hpp"
+#include "orbit_ui_state.hpp"
 #include "suggested.hpp"
 #include "version.hpp"
 
@@ -40,37 +25,43 @@ using hui::Action;
 using hui::Direction;
 using hui::gfx::Color;
 using hui::gfx::Rect;
-namespace gfx   = hui::gfx;
-namespace ui    = hui::ui;
-namespace tween = hui::tween;
-using Cue = hui::audio::Cue;
+namespace gfx      = hui::gfx;
+namespace ui       = hui::ui;
+namespace tween    = hui::tween;
+namespace orbit_ui = orbit::ps5::ui_state;
+using Cue          = hui::audio::Cue;
 
 namespace {
 
-// ---- the design language -------------------------------------------------------
+// ---- ORBIT design language ------------------------------------------------------
 
-const Color kBase    = Color::rgb(0x121314);
-const Color kSurface = Color::rgb(0x1c1d1f);  // sheets and panels
-const Color kRaised  = Color::rgb(0x28292c);  // the focused row
-const Color kHair    = Color::rgb(0x2c2e31);  // dividers
-const Color kInk     = Color::rgb(0xf4f4f5);
-const Color kInk2    = Color::rgb(0xa3a5aa);
-const Color kInk3    = Color::rgb(0x6b6e74);
-const Color kBlue    = Color::rgb(0x3e6ae1);
-const Color kRed     = Color::rgb(0xe5484d);
-const Color kGreen   = Color::rgb(0x3dbe7a);
+const Color kBase    = Color::rgb(orbit_ui::kOrbitBaseHex);
+const Color kSurface = Color::rgb(orbit_ui::kOrbitSurfaceHex);
+const Color kRaised  = Color::rgb(orbit_ui::kOrbitRaisedHex);
+const Color kHair    = Color::rgb(orbit_ui::kOrbitHairHex);
+const Color kInk     = Color::rgb(orbit_ui::kOrbitInkHex);
+const Color kInk2    = Color::rgb(orbit_ui::kOrbitInk2Hex);
+const Color kInk3    = Color::rgb(orbit_ui::kOrbitInk3Hex);
+const Color kCyan    = Color::rgb(orbit_ui::kOrbitCyanHex);
+const Color kBlue    = Color::rgb(orbit_ui::kOrbitBlueHex);
+const Color kRed     = Color::rgb(orbit_ui::kOrbitRedHex);
+const Color kAmber   = Color::rgb(orbit_ui::kOrbitAmberHex);
+const Color kGreen   = Color::rgb(orbit_ui::kOrbitGreenHex);
 const Color kBlack   = Color::rgb(0x000000);
 
 constexpr float kLeft = 96.0f, kRight = 1824.0f;
 constexpr float kTitleY = 182.0f;                 // page titles' baseline
 constexpr float kDockY = 966.0f;                  // the dock's top edge
+constexpr float kDockPitch = 132.0f;              // fits 7 tabs well clear of bottom-right hints
 constexpr float kRailW = 330.0f, kRailPitch = 76.0f, kRailH = 64.0f;
 constexpr float kListX = 486.0f, kListY = 236.0f, kRowPitch = 92.0f, kRowH = 80.0f;
 constexpr int   kVisibleRows = 7;
 constexpr float kTau = 6.2831853f;
 constexpr const char * kDash = "\xE2\x80\x93";  // an en dash: nothing to show
 
-constexpr const char * kPageNames[Dashboard::kPages] = { "Home", "Models", "API", "Console", "Settings" };
+constexpr const char * kPageNames[Dashboard::kPages] = {
+    "Home", "Chat", "Models", "Memory", "Settings", "Console", "API"
+};
 constexpr const char * kSectionNames[Dashboard::kSections] = { "On this PS5", "Suggested", "Search", "Downloads" };
 
 // The market's searches, switched with L2/R2: Hugging Face's most downloaded
@@ -80,7 +71,9 @@ constexpr int          kMarketChipCount = 7;
 
 // ---- Settings -------------------------------------------------------------------
 
-enum class Setting : int { auto_load, default_model, ctx_cap, kv_type, disk_cache, disk_cache_mib, sounds, tools, introspect, scratch_limit, clear_scratch, download_dir, api_key,
+enum class Setting : int { orbit_tone, orbit_endpoint, orbit_storage,
+                           auto_load, default_model, ctx_cap, kv_type, disk_cache, disk_cache_mib,
+                           sounds, tools, introspect, scratch_limit, clear_scratch, download_dir, api_key,
                            storage, debug_report, report_kernel_log };
 
 struct SettingRow {
@@ -96,6 +89,11 @@ struct SettingCategory {
 };
 
 constexpr SettingCategory kCategories[] = {
+    { "ORBIT",
+      { { Setting::orbit_tone, "Personality tone", "Applies to ORBIT replies and saves to orbit_config.json" },
+        { Setting::orbit_endpoint, "Loopback runtime", "Internal llama-server endpoint owned by this application" },
+        { Setting::orbit_storage, "Memory backend", "Persistent local JSON storage for chat and memories" } },
+      3 },
     { "Startup",
       { { Setting::auto_load, "Load a model at launch", "Off: the app opens and waits for a choice" },
         { Setting::default_model, "Model to load", "One of the models on this PS5" } },
@@ -127,8 +125,8 @@ constexpr SettingCategory kCategories[] = {
       2 },
     { "Diagnostics", {}, 0 },
 };
-constexpr int kCategoryCount = 7;
-constexpr int kDiagnostics = 6;
+constexpr int kCategoryCount = 8;
+constexpr int kDiagnostics = 7;
 
 constexpr uint32_t     kCtxSteps[] = { 4096, 8192, 12288, 16384, 24576, 32768, 49152, 65536, 98304, 131072, 196608, 262144 };
 constexpr const char * kKvSteps[] = { "auto", "f16", "q8_0", "q8_0/q4_0", "q4_0" };
@@ -247,22 +245,86 @@ void trace(gfx::DrawList & l, const std::vector<float> & v, const Rect & g, Colo
     plot(l, v, g, c, 0, top * 1.15f);
 }
 
+// Geometric ORBIT core emblem: concentric pulsing rings and three orbiting nodes.
+// Color and motion speed strictly reflect real runtime state.
+void draw_orbit_core(gfx::DrawList & l, float cx, float cy, float radius, float clock,
+                     orbit_ui::RuntimeSeverity severity, bool busy, bool loading) {
+    const Color accent = severity == orbit_ui::RuntimeSeverity::error   ? kRed
+                       : severity == orbit_ui::RuntimeSeverity::offline ? kAmber
+                       : severity == orbit_ui::RuntimeSeverity::ok      ? kCyan
+                       : kBlue;
+    const float speed = (busy || loading) ? 1.85f : (severity == orbit_ui::RuntimeSeverity::error ? 0.5f : 0.7f);
+    const float pulse = 0.5f + 0.5f * std::sin(clock * (busy ? 5.0f : 1.9f));
+
+    // Soft outer halo and subtle inner chamber.
+    l.circle(cx, cy, radius * (1.22f + 0.08f * pulse), accent.with_alpha(busy ? 0.12f : 0.06f));
+    l.circle(cx, cy, radius * 0.96f, kSurface.with_alpha(0.92f));
+    l.ring(cx, cy, radius, 2.0f, kHair);
+    l.ring(cx, cy, radius * 0.78f, 2.4f, accent.with_alpha(0.32f + 0.30f * pulse));
+    l.ring(cx, cy, radius * 0.52f, 2.0f, gfx::mix(kBlue, accent, 0.65f).with_alpha(0.55f + 0.35f * pulse));
+
+    // Three orbital nodes gliding along distinct radii.
+    for (int i = 0; i < 3; ++i) {
+        const float r = radius * (i == 0 ? 1.0f : i == 1 ? 0.78f : 0.52f);
+        const float ang = clock * speed * (i == 1 ? -0.78f : i == 2 ? 1.25f : 0.55f) + (float) i * 2.0943951f;
+        const float nx = cx + std::cos(ang) * r;
+        const float ny = cy + std::sin(ang) * r;
+        l.circle(nx, ny, i == 0 ? 4.5f : 3.5f, i == 2 ? kInk : accent);
+    }
+
+    // Core jewel.
+    l.circle(cx, cy, radius * (0.20f + 0.03f * pulse), accent.with_alpha(0.28f));
+    l.circle(cx, cy, radius * 0.14f, accent);
+    l.circle(cx, cy, radius * 0.06f, kInk);
+}
+
+Color severity_color(orbit_ui::RuntimeSeverity s) {
+    switch (s) {
+        case orbit_ui::RuntimeSeverity::ok:      return kGreen;
+        case orbit_ui::RuntimeSeverity::active:  return kCyan;
+        case orbit_ui::RuntimeSeverity::loading: return kBlue;
+        case orbit_ui::RuntimeSeverity::error:   return kRed;
+        case orbit_ui::RuntimeSeverity::offline:
+        default:                                 return kAmber;
+    }
+}
+
+struct HomeTileSpec {
+    const char * title;
+    int          page;
+};
+constexpr HomeTileSpec kHomeTiles[4] = {
+    { "Chat",     Dashboard::kChatPage },
+    { "Models",   Dashboard::kModelsPage },
+    { "Memory",   Dashboard::kMemoryPage },
+    { "Settings", Dashboard::kSettingsPage },
+};
+
+Rect home_tile_rect(int idx) {
+    const float x0 = 1032.0f, y0 = 216.0f;
+    const float gap = 24.0f;
+    const float tw = (kRight - x0 - gap) * 0.5f;
+    const float th = 196.0f;
+    const int col = idx % 2;
+    const int row = idx / 2;
+    return { x0 + (tw + gap) * (float) col, y0 + (th + gap) * (float) row, tw, th };
+}
+
 // The dock's line icons, 32 px, drawn with strokes like the rest.
 void icon(gfx::DrawList & l, int page, float cx, float cy, Color c) {
-    const float w = 2.6f;
+    const float w = 2.5f;
     switch (page) {
         case Dashboard::kHomePage:
-            l.line(cx - 16, cy - 1, cx, cy - 14, w, c);
-            l.line(cx, cy - 14, cx + 16, cy - 1, w, c);
-            l.line(cx - 11, cy - 5, cx - 11, cy + 13, w, c);
-            l.line(cx + 11, cy - 5, cx + 11, cy + 13, w, c);
-            l.line(cx - 11, cy + 13, cx + 11, cy + 13, w, c);
-            l.line(cx - 3, cy + 13, cx - 3, cy + 4, w, c);
-            l.line(cx + 3, cy + 13, cx + 3, cy + 4, w, c);
-            l.line(cx - 3, cy + 4, cx + 3, cy + 4, w, c);
+            l.ring(cx, cy, 13, w, c);
+            l.ring(cx, cy, 6.5f, 1.8f, c.with_alpha(0.7f));
+            l.circle(cx, cy, 2.5f, c);
+            break;
+        case Dashboard::kChatPage:
+            l.bordered_rect({ cx - 15, cy - 12, 30, 20 }, 6, Color::rgb(0).with_alpha(0), w, c);
+            l.line(cx - 8, cy + 8, cx - 12, cy + 14, w, c);
+            l.line(cx - 12, cy + 14, cx - 1, cy + 8, w, c);
             break;
         case Dashboard::kModelsPage: {
-            // A cube: the hexagon and the three edges that meet in front.
             const float r = 15, h = 13;
             const float px[] = { cx, cx + h, cx + h, cx, cx - h, cx - h };
             const float py[] = { cy - r, cy - r / 2, cy + r / 2, cy + r, cy + r / 2, cy - r / 2 };
@@ -274,6 +336,12 @@ void icon(gfx::DrawList & l, int page, float cx, float cy, Color c) {
             l.line(cx, cy, cx, cy + r, w, c);
             break;
         }
+        case Dashboard::kMemoryPage:
+            for (int i = 0; i < 3; ++i) {
+                const float y = cy - 9 + 9.0f * (float) i;
+                l.bordered_rect({ cx - 14, y - 3.5f, 28, 7 }, 3.5f, Color::rgb(0).with_alpha(0), 2.0f, c);
+            }
+            break;
         case Dashboard::kApiPage:
             l.line(cx - 7, cy - 10, cx - 16, cy, w, c);
             l.line(cx - 16, cy, cx - 7, cy + 10, w, c);
@@ -282,7 +350,6 @@ void icon(gfx::DrawList & l, int page, float cx, float cy, Color c) {
             l.line(cx + 3, cy - 13, cx - 3, cy + 13, w, c);
             break;
         case Dashboard::kConsolePage: {
-            // A pulse: the line a monitor draws.
             const float px[] = { cx - 17, cx - 8, cx - 3, cx + 3, cx + 8, cx + 17 };
             const float py[] = { cy + 2, cy + 2, cy - 12, cy + 13, cy, cy };
             for (int i = 0; i < 5; ++i) {
@@ -540,6 +607,9 @@ bool toggle_value(const Settings & s, Setting id) {
 // A row that does something when pressed, with no value of its own.
 bool is_action(Setting id) { return id == Setting::clear_scratch || id == Setting::debug_report; }
 
+// Read-only status rows under ORBIT Settings.
+bool is_info(Setting id) { return id == Setting::orbit_endpoint || id == Setting::orbit_storage; }
+
 // Used and whole size of the app's storage, from its drive, as the row shows it.
 std::string app_storage_text(const std::vector<Drive> & drives, double size_gib) {
     for (const auto & d : drives) {
@@ -555,18 +625,26 @@ std::string app_storage_text(const std::vector<Drive> & drives, double size_gib)
 struct Choice {
     std::string label, note;
     Settings    value;
+    std::string orbit_tone;
     bool        current = false;
 };
 
 std::vector<Choice> choices_of(const Settings & s, Setting id, const std::vector<ModelRow> & models,
-                               const std::vector<Drive> & drives) {
+                               const std::vector<Drive> & drives, const orbit::ps5::OrbitUiSnapshot & orbit) {
     std::vector<Choice> out;
     const auto add = [&](std::string label, std::string note, bool current, auto set) {
-        Choice c{ std::move(label), std::move(note), s, current };
+        Choice c{ std::move(label), std::move(note), s, "", current };
         set(c.value);
         out.push_back(std::move(c));
     };
     switch (id) {
+        case Setting::orbit_tone:
+            for (const char * key : orbit_ui::kOrbitToneKeys) {
+                Choice c{ orbit_ui::tone_display_label(key), orbit_ui::tone_description(key), s, key,
+                          orbit.tone == key };
+                out.push_back(std::move(c));
+            }
+            break;
         case Setting::default_model:
             add("None", "Wait for a choice", s.default_model.empty(), [](Settings & v) { v.default_model.clear(); });
             for (const auto & m : models) {
@@ -642,20 +720,14 @@ std::vector<Choice> choices_of(const Settings & s, Setting id, const std::vector
 // The base name a suggestion's model file has on the console.
 const char * local_name(const SuggestedFile & f) { return f.save_as ? f.save_as : f.file; }
 
-// What Square sends from Home, in turn: something to show the model off with.
-constexpr const char * kChatDemos[] = {
-    "In two sentences, how can a PS5 run a language model?",
-    "Write a haiku about a game console that dreams in tokens.",
-    "Give me three names for a home AI server that lives under the TV.",
-    "What is 17 times 23? Show the steps in one line.",
+// Quick prompts sent from Chat when pressing Square.
+constexpr const char * kOrbitQuickPrompts[] = {
+    "Give me a brief status check on how you are set up right now.",
+    "Summarize what you remember about my preferences.",
+    "Suggest a short checklist for a focused gaming session.",
+    "What is the simplest way to organize game notes?",
 };
-constexpr const char * kDecisionDemos[] = {
-    "I was charged twice this month. Refund me or I cancel.",
-    "Love the new update, everything is so much faster now!",
-    "Where can I find the invoice for last month?",
-    "Third time asking. Cancel my subscription today.",
-};
-constexpr int kDemos = 4;
+constexpr int kOrbitQuickCount = 4;
 
 }  // namespace
 
@@ -722,9 +794,37 @@ void Dashboard::go_to(int page, ui::Feedback * feedback) {
     page_from_ = page_;
     page_ = page;
     page_age_ = 0;
+    memory_confirm_ = -1;
     if (feedback) {
         feedback->play(Cue::tab);
     }
+}
+
+void Dashboard::open_prompt(PromptTarget target, ui::Feedback & feedback) {
+    prompt_target_ = target;
+    if (target == PromptTarget::memory) {
+        prompt_.set_title("Add ORBIT memory");
+        prompt_.field.set_placeholder("A preference, game note, or reminder to keep locally");
+    } else {
+        prompt_.set_title("Message ORBIT");
+        prompt_.field.set_placeholder(orbit_.server_serving
+                                          ? "Ask ORBIT (streams from local model)"
+                                          : "Ask ORBIT (offline fallback active)");
+    }
+    prompt_.open(feedback);
+}
+
+void Dashboard::submit_prompt_text(const std::string & text) {
+    if (prompt_target_ == PromptTarget::memory) {
+        request_ = { Request::orbit_remember, text };
+    } else {
+        request_ = { Request::orbit_ask, text };
+        chat_scroll_ = 0;
+        if (page_ == kHomePage) {
+            go_to(kChatPage, nullptr);
+        }
+    }
+    prompt_target_ = PromptTarget::none;
 }
 
 void Dashboard::set_logs(std::vector<std::string> app, std::vector<std::string> llama) {
@@ -797,7 +897,9 @@ void Dashboard::update(const hui::InputFrame & raw, float dt, ui::Feedback & fee
         update_storage_dialog(input, feedback);
     } else if (prompt_.is_open()) {
         if (prompt_.handle(input, feedback) == ui::Event::activated) {
-            request_ = { Request::ask, prompt_.text() };
+            submit_prompt_text(prompt_.text());
+        } else if (!prompt_.is_open()) {
+            prompt_target_ = PromptTarget::none;
         }
     } else if (step != 0 && !dialog) {
         if (input_mode_ == InputMode::keyboard_mouse) {
@@ -812,8 +914,12 @@ void Dashboard::update(const hui::InputFrame & raw, float dt, ui::Feedback & fee
         }
     } else if (page_ == kHomePage) {
         update_home(input, feedback);
+    } else if (page_ == kChatPage) {
+        update_chat(input, feedback);
     } else if (page_ == kModelsPage) {
         update_models(input, feedback);
+    } else if (page_ == kMemoryPage) {
+        update_memory(input, feedback);
     } else if (page_ == kConsolePage) {
         // L2 the last two minutes, R2 the last hour.
         const int to = input.is_pressed(Action::jump_next) ? 1 : input.is_pressed(Action::jump_prev) ? 0 : -1;
@@ -834,8 +940,8 @@ void Dashboard::update(const hui::InputFrame & raw, float dt, ui::Feedback & fee
     }
     prompt_.update(dt);
 
-    // Where the highlight goes: a section or a row on Models, a category or a
-    // row on Settings.
+    // Where the highlight goes: a section or a row on Models, a row on Memory,
+    // a category or a row on Settings.
     float target = kListY;
     if (page_ == kModelsPage) {
         int row = section_;
@@ -851,6 +957,10 @@ void Dashboard::update(const hui::InputFrame & raw, float dt, ui::Feedback & fee
         } else {
             target = kListY + (float) row * kRailPitch;
         }
+    } else if (page_ == kMemoryPage) {
+        const int count = (int) orbit_.memories.size();
+        const int first = first_visible(memory_cursor_, count);
+        target = kListY + 40.0f + (float) std::max(0, memory_cursor_ - first) * kRowPitch;
     } else if (page_ == kSettingsPage) {
         target = in_rows_ && setting_category_ != kDiagnostics ? kListY + (float) setting_row_ * kRowPitch
                                                               : kListY + (float) setting_category_ * kRailPitch;
@@ -865,20 +975,97 @@ void Dashboard::update(const hui::InputFrame & raw, float dt, ui::Feedback & fee
 }
 
 void Dashboard::update_home(const hui::InputFrame & input, ui::Feedback & feedback) {
-    const bool decision = !live_.decision.empty();
-    const bool serving = live_.state == ServerState::ready || live_.state == ServerState::generating;
+    if (input.nav == Direction::left || input.nav == Direction::right ||
+        input.nav == Direction::up || input.nav == Direction::down) {
+        int col = home_tile_ % 2;
+        int row = home_tile_ / 2;
+        if (input.nav == Direction::left) col = std::max(0, col - 1);
+        else if (input.nav == Direction::right) col = std::min(1, col + 1);
+        else if (input.nav == Direction::up) row = std::max(0, row - 1);
+        else if (input.nav == Direction::down) row = std::min(1, row + 1);
+        const int next = row * 2 + col;
+        if (next != home_tile_) {
+            home_tile_ = next;
+            feedback.play(Cue::focus);
+        } else if (!input.nav_repeat) {
+            feedback.play(Cue::error);
+        }
+    }
     if (input.is_pressed(Action::confirm)) {
-        open_library();
-        feedback.play(Cue::select);
-    } else if ((input.is_pressed(Action::west) || input.is_pressed(Action::north)) && !serving) {
-        feedback.play(Cue::error);  // nothing answers yet
-    } else if (input.is_pressed(Action::west)) {
-        request_ = { Request::ask, (decision ? kDecisionDemos : kChatDemos)[demo_++ % kDemos] };
-        feedback.play(Cue::select);
+        if (kHomeTiles[home_tile_].page == kModelsPage) {
+            open_library();
+            feedback.play(Cue::select);
+        } else {
+            go_to(kHomeTiles[home_tile_].page, &feedback);
+        }
     } else if (input.is_pressed(Action::north)) {
-        prompt_.set_title(decision ? "Text to decide on" : "Message");
-        prompt_.field.set_placeholder(decision ? "A customer message, a review, a ticket" : "Ask anything");
-        prompt_.open(feedback);
+        open_prompt(PromptTarget::chat, feedback);
+    }
+}
+
+void Dashboard::update_chat(const hui::InputFrame & input, ui::Feedback & feedback) {
+    if (input.nav == Direction::up) {
+        const int max_scroll = std::max(0, (int) orbit_.visible_messages.size() * 4);
+        if (chat_scroll_ < max_scroll) {
+            chat_scroll_ = std::min(max_scroll, chat_scroll_ + 2);
+            feedback.play(Cue::focus);
+        } else if (!input.nav_repeat) {
+            feedback.play(Cue::error);
+        }
+    } else if (input.nav == Direction::down) {
+        if (chat_scroll_ > 0) {
+            chat_scroll_ = std::max(0, chat_scroll_ - 2);
+            feedback.play(Cue::focus);
+        } else if (!input.nav_repeat) {
+            feedback.play(Cue::error);
+        }
+    }
+    if (input.is_pressed(Action::confirm) || input.is_pressed(Action::north)) {
+        if (!orbit_.initialized || orbit_.busy) {
+            feedback.play(Cue::error);
+        } else {
+            open_prompt(PromptTarget::chat, feedback);
+        }
+    } else if (input.is_pressed(Action::west)) {
+        if (!orbit_.initialized || orbit_.busy) {
+            feedback.play(Cue::error);
+        } else {
+            request_ = { Request::orbit_ask, kOrbitQuickPrompts[demo_++ % kOrbitQuickCount] };
+            chat_scroll_ = 0;
+            feedback.play(Cue::select);
+        }
+    }
+}
+
+void Dashboard::update_memory(const hui::InputFrame & input, ui::Feedback & feedback) {
+    const int count = (int) orbit_.memories.size();
+    memory_cursor_ = std::clamp(memory_cursor_, 0, std::max(0, count - 1));
+    if (input.nav == Direction::up || input.nav == Direction::down) {
+        const int next = memory_cursor_ + (input.nav == Direction::down ? 1 : -1);
+        if (next >= 0 && next < count) {
+            memory_cursor_ = next;
+            memory_confirm_ = -1;
+            feedback.play(Cue::focus);
+        } else if (!input.nav_repeat) {
+            feedback.play(Cue::error);
+        }
+    }
+    if (input.is_pressed(Action::confirm) || input.is_pressed(Action::north)) {
+        if (!orbit_.initialized) {
+            feedback.play(Cue::error);
+        } else {
+            memory_confirm_ = -1;
+            open_prompt(PromptTarget::memory, feedback);
+        }
+    } else if (input.is_pressed(Action::west) && count > 0) {
+        if (memory_confirm_ == memory_cursor_) {
+            request_ = { Request::orbit_forget, orbit_.memories[(size_t) memory_cursor_].id };
+            memory_confirm_ = -1;
+            feedback.play(Cue::select);
+        } else {
+            memory_confirm_ = memory_cursor_;
+            feedback.play(Cue::focus);
+        }
     }
 }
 
@@ -1175,6 +1362,10 @@ void Dashboard::update_settings(const hui::InputFrame & input, ui::Feedback & fe
     if (!input.is_pressed(Action::confirm)) {
         return;
     }
+    if (is_info(id)) {
+        feedback.play(Cue::error);
+        return;
+    }
     // Cross does what the row is: clears, flips a switch, or opens its choices.
     if (id == Setting::clear_scratch) {
         request_ = { Request::clear_scratch, "" };
@@ -1203,7 +1394,7 @@ void Dashboard::update_settings(const hui::InputFrame & input, ui::Feedback & fe
         request_ = { Request::settings, "" };
         feedback.play(Cue::toggle);
     } else {
-        const auto all = choices_of(settings_, id, live_.models, live_.drives);
+        const auto all = choices_of(settings_, id, live_.models, live_.drives, orbit_);
         picker_ = true;
         picker_cursor_ = 0;
         for (int i = 0; i < (int) all.size(); ++i) {
@@ -1214,12 +1405,17 @@ void Dashboard::update_settings(const hui::InputFrame & input, ui::Feedback & fe
 }
 
 void Dashboard::update_picker(const hui::InputFrame & input, ui::Feedback & feedback) {
-    const auto all = choices_of(settings_, kCategories[setting_category_].rows[setting_row_].id, live_.models, live_.drives);
+    const Setting id = kCategories[setting_category_].rows[setting_row_].id;
+    const auto all = choices_of(settings_, id, live_.models, live_.drives, orbit_);
     picker_cursor_ = std::clamp(picker_cursor_, 0, std::max(0, (int) all.size() - 1));
     walk(input, picker_cursor_, (int) all.size(), feedback);
     if (input.is_pressed(Action::confirm) && !all.empty()) {
-        settings_ = all[(size_t) picker_cursor_].value;
-        request_ = { Request::settings, "" };
+        if (id == Setting::orbit_tone) {
+            request_ = { Request::orbit_tone, all[(size_t) picker_cursor_].orbit_tone };
+        } else {
+            settings_ = all[(size_t) picker_cursor_].value;
+            request_ = { Request::settings, "" };
+        }
         picker_ = false;
         feedback.play(Cue::select);
     } else if (input.is_pressed(Action::back)) {
@@ -1260,20 +1456,20 @@ void Dashboard::update_logs(const hui::InputFrame & input, ui::Feedback & feedba
 
 void Dashboard::draw(DashboardFrame & frame) const {
     frame.backdrop.mode = gfx::BackdropMode::gradient;
-    frame.backdrop.colors[0] = Color::rgb(0x151618);
+    frame.backdrop.colors[0] = Color::rgb(0x0B101B);
     frame.backdrop.colors[1] = kBase;
     frame.backdrop.colors[2] = kBase;
     frame.backdrop.time = clock_;
 
     gfx::DrawList & scene = frame.scene;
-    // A page fades in and settles from a little below, the way a card rises
-    // out of a car's dock.
-    const float in = tween::cubic_out(tween::clamp01(page_age_ / 0.32f));
-    scene.push_transform(1.0f, 960, 540, 0, 18.0f * (1.0f - in));
+    const float in = tween::cubic_out(tween::clamp01(page_age_ / 0.28f));
+    scene.push_transform(1.0f, 960, 540, 0, 14.0f * (1.0f - in));
     scene.push_opacity(in);
     switch (page_) {
         case kHomePage: draw_home(scene); break;
+        case kChatPage: draw_chat(scene); break;
         case kModelsPage: draw_models(scene); break;
+        case kMemoryPage: draw_memory(scene); break;
         case kApiPage: draw_api(scene); break;
         case kConsolePage: draw_console(scene); break;
         default: draw_settings(scene); break;
@@ -1301,9 +1497,20 @@ void Dashboard::draw(DashboardFrame & frame) const {
 void Dashboard::draw_status(gfx::DrawList & l) const {
     const ui::Fonts & f = fonts_;
     const float y = 72;
-    float w = put(l, f.semibold, "PS5", kLeft, y, 28, kInk);
-    put(l, f.semibold, "LM", kLeft + w, y, 28, kBlue);
-    // Right to left: how long it has been up, power, temperature.
+    const bool server_loading = live_.state == ServerState::loading;
+    const bool server_failed = live_.state == ServerState::failed;
+    const bool server_serving = live_.state == ServerState::ready || live_.state == ServerState::generating;
+    const auto rv = orbit_ui::derive_runtime_status(server_loading, server_failed, server_serving,
+                                                    !live_.model_label.empty(), live_.model_label, live_.phase, orbit_);
+    const Color dot = severity_color(rv.severity);
+
+    // Compact ORBIT ring emblem + wordmark + live state label.
+    l.ring(kLeft + 11, y - 9, 10.5f, 2.2f, kCyan);
+    l.circle(kLeft + 11, y - 9, 3.6f, dot);
+    const float ow = put(l, f.semibold, "ORBIT", kLeft + 32, y, 28, kInk);
+    put(l, f.regular, rv.title, kLeft + 32 + ow + 22, y - 1, 20, dot);
+
+    // Right to left: temperature, power, uptime, version.
     std::vector<std::string> items;
     if (live_.soc_temp > -100) {
         items.push_back(format("%.0f\xC2\xB0" "C", live_.soc_temp));
@@ -1325,35 +1532,42 @@ void Dashboard::draw_status(gfx::DrawList & l) const {
 void Dashboard::draw_dock(gfx::DrawList & l) const {
     const ui::Fonts & f = fonts_;
     l.line(kLeft, kDockY, kRight, kDockY, 1.5f, kHair);
-    constexpr float pitch = 168;
     for (int i = 0; i < kPages; ++i) {
-        const float cx = kLeft + 44 + pitch * (float) i;
+        const float cx = kLeft + 44 + kDockPitch * (float) i;
         const float lit = tween::clamp01(1.0f - std::fabs(dock_x_.value - (float) i));
         const Color c = gfx::mix(kInk3, kInk, lit);
-        icon(l, i, cx, 1004, c);
-        put(l, f.regular, kPageNames[i], cx, 1056, 20, c, gfx::Align::center);
+        icon(l, i, cx, 1004, gfx::mix(kInk3, kCyan, lit * 0.85f));
+        put(l, f.regular, kPageNames[i], cx, 1054, 19, c, gfx::Align::center);
     }
-    // The current tab's marker slides between them.
-    const float mx = kLeft + 44 + pitch * dock_x_.value;
-    l.rounded_rect({ mx - 18, 1068, 36, 4 }, 2, kBlue);
+    const float mx = kLeft + 44 + kDockPitch * dock_x_.value;
+    l.rounded_rect({ mx - 18, 1066, 36, 4 }, 2, kCyan);
 }
 
 std::vector<Dashboard::ActionHint> Dashboard::current_hints() const {
     if (market_confirm_ || market_space_ || report_dialog_ || storage_dialog_ || prompt_.visible()) {
-        return {};  // the dialog has its own
+        return {};
     }
     std::vector<ActionHint> h;
     if (picker_ && page_ == kSettingsPage) {
         h = { { { ui::Button::circle, "Cancel" }, Action::back },
               { { ui::Button::cross, "Choose" }, Action::confirm } };
     } else if (page_ == kHomePage) {
+        h = { { { ui::Button::l1, "Pages", ui::Button::r1 }, Action::page_next },
+              { { ui::Button::dpad, "Select" }, Action::count },
+              { { ui::Button::triangle, "Ask ORBIT" }, Action::north },
+              { { ui::Button::cross, "Open" }, Action::confirm } };
+    } else if (page_ == kChatPage) {
+        h = { { { ui::Button::l1, "Pages", ui::Button::r1 }, Action::page_next },
+              { { ui::Button::dpad, "Scroll" }, Action::count },
+              { { ui::Button::square, "Quick ask" }, Action::west },
+              { { ui::Button::cross, "Message" }, Action::confirm } };
+    } else if (page_ == kMemoryPage) {
         h = { { { ui::Button::l1, "Pages", ui::Button::r1 }, Action::page_next } };
-        if (live_.state == ServerState::ready || live_.state == ServerState::generating) {
-            h.push_back({ { ui::Button::square, "Demo" }, Action::west });
-            h.push_back({ { ui::Button::triangle, "Message" }, Action::north });
+        if (!orbit_.memories.empty()) {
+            h.push_back({ { ui::Button::square, memory_confirm_ == memory_cursor_ ? "Confirm delete" : "Delete" },
+                          Action::west });
         }
-        h.push_back({ { ui::Button::cross, live_.model_label.empty() ? "Choose a model" : "Change model" },
-                      Action::confirm });
+        h.push_back({ { ui::Button::cross, "Add memory" }, Action::confirm });
     } else if (page_ == kConsolePage) {
         h = { { { ui::Button::l1, "Pages", ui::Button::r1 }, Action::page_next },
               { { ui::Button::l2, "Range", ui::Button::r2 }, console_hour_ ? Action::jump_prev : Action::jump_next } };
@@ -1423,6 +1637,8 @@ std::vector<Dashboard::ActionHint> Dashboard::current_hints() const {
         } else if (id == Setting::debug_report) {
             h = { { { ui::Button::circle, "Back" }, Action::back },
                   { { ui::Button::cross, report_busy_ ? "Writing it" : "Create" }, Action::confirm } };
+        } else if (is_info(id)) {
+            h = { { { ui::Button::circle, "Back" }, Action::back } };
         } else if (id == Setting::storage) {
             h = { { { ui::Button::circle, "Back" }, Action::back } };
             if (!full_storage_) {
@@ -1506,241 +1722,307 @@ void Dashboard::draw_hints(gfx::DrawList & l) const {
 
 void Dashboard::draw_home(gfx::DrawList & l) const {
     const ui::Fonts & f = fonts_;
-    const bool loaded = !live_.model_label.empty();
-    const bool decision = !live_.decision.empty();
+    const bool server_loading = live_.state == ServerState::loading;
+    const bool server_failed = live_.state == ServerState::failed;
+    const bool server_serving = live_.state == ServerState::ready || live_.state == ServerState::generating;
+    const bool has_model = !live_.model_label.empty() && live_.state != ServerState::no_model;
+    const auto rv = orbit_ui::derive_runtime_status(server_loading, server_failed, server_serving,
+                                                    has_model, live_.model_label, live_.phase, orbit_);
+    const Color sc = severity_color(rv.severity);
 
-    // Left: the model.
-    if (!loaded || live_.state == ServerState::no_model) {
-        put(l, f.regular, "Nothing is loaded", kLeft, 260, 26, kInk2);
-        put(l, f.regular, "Choose a model", kLeft, 340, 64, kInk);
-        put(l, f.regular, "It runs on the PS5's GPU and answers every device on your network.", kLeft, 400, 24, kInk2);
-        put(l, f.regular, format("%.0f models on this PS5", (double) live_.models.size()), kLeft, 444, 24, kInk3);
-        if (!live_.address.empty()) {
-            put(l, f.regular, "On your network", kLeft, 540, 22, kInk3);
-            put(l, f.regular, "http://" + live_.address, kLeft, 586, 32, kInk2);
-        }
-    } else {
+    // Left column: ORBIT central core orb and honest live runtime/model status.
+    const float orb_cx = kLeft + 108.0f;
+    const float orb_cy = 340.0f;
+    draw_orbit_core(l, orb_cx, orb_cy, 84.0f, clock_, rv.severity, orbit_.busy, rv.is_loading);
+
+    put(l, f.display, "ORBIT", kLeft + 240.0f, 336.0f, 84, kInk);
+    put(l, f.regular, "Native PS5 Companion", kLeft + 244.0f, 380.0f, 22, kInk2);
+    l.circle(kLeft + 250.0f, 412.0f, 5.5f, sc);
+    put(l, f.semibold, rv.title, kLeft + 266.0f, 420.0f, 22, sc);
+
+    // Honest status detail / error / loading panel.
+    const Rect status_card{ kLeft, 488.0f, 860.0f, 416.0f };
+    l.bordered_rect(status_card, 20, kSurface, 1.5f, rv.is_error ? kRed.with_alpha(0.55f) : kHair);
+    const float sx = status_card.x + 36.0f;
+    const float sw = status_card.w - 72.0f;
+
+    put(l, f.regular, "Active model", sx, status_card.y + 48.0f, 19, kInk3);
+    std::string model_title = "None loaded";
+    std::string model_meta = "Offline fallback recall available";
+    if (has_model) {
         std::string name, build;
         split_name(live_.model_label, &name, &build);
-        put(l, f.regular, !live_.phase.empty() ? "Starting" : decision ? "Decision model" : "Language model", kLeft, 250, 26,
-            kInk2);
-        put(l, f.regular, f.regular.font->fit(name, 64, 860), kLeft, 326, 64, kInk);
-        std::string detail = build;
-        if (live_.ctx > 0) {
-            detail += (detail.empty() ? "" : "    ") + format("%.0fk context", live_.ctx / 1024.0);
-        }
-        if (live_.model_gib > 0) {
-            detail += (detail.empty() ? "" : "    ") + gb(live_.model_gib);
-        }
-        put(l, f.regular, detail, kLeft, 372, 24, kInk3);
+        model_title = name;
+        model_meta = build;
+        if (live_.ctx > 0) model_meta += (model_meta.empty() ? "" : "  \xC2\xB7  ") + format("%.0fk ctx", live_.ctx / 1024.0);
+        if (live_.model_gib > 0) model_meta += (model_meta.empty() ? "" : "  \xC2\xB7  ") + gb(live_.model_gib);
+    } else if (!orbit_.active_model.empty()) {
+        model_title = orbit_.active_model;
+        model_meta = "Reported by OrbitApp";
+    }
+    put(l, f.semibold, f.semibold.font->fit(model_title, 34, sw), sx, status_card.y + 92.0f, 34, kInk);
+    put(l, f.regular, f.regular.font->fit(model_meta, 20, sw), sx, status_card.y + 126.0f, 20, kInk2);
 
-        // The state, as a car shows its gear: one word, coloured only when it matters.
-        const char * word = live_.state == ServerState::loading ? "Loading"
-                          : live_.state == ServerState::generating ? (decision ? "Deciding" : "Generating")
-                          : live_.state == ServerState::failed ? "Stopped" : "Ready";
-        const Color dot = live_.state == ServerState::failed ? kRed
-                        : live_.state == ServerState::generating ? kBlue
-                        : live_.state == ServerState::loading ? kInk2.with_alpha(0.5f + 0.5f * std::sin(clock_ * 4.0f)) : kGreen;
-        l.circle(kLeft + 7, 432, 7, dot);
-        put(l, f.regular, word, kLeft + 26, 441, 26, kInk);
-        // Where the network reaches it, on the same line.
-        if (!live_.address.empty()) {
-            put(l, f.regular, "http://" + live_.address, kLeft + 860, 441, 26, kInk2, gfx::Align::right);
-        }
+    if (server_loading) {
+        const float bar_y = status_card.y + 162.0f;
+        l.rounded_rect({ sx, bar_y, sw, 10.0f }, 5.0f, kHair);
+        const float fill = std::max(0.04f, load_shown_) * sw;
+        l.rounded_rect({ sx, bar_y, fill, 10.0f }, 5.0f, kCyan);
+        put(l, f.regular, f.regular.font->fit(rv.detail, 19, sw - 90.0f), sx, bar_y + 38.0f, 19, kInk2);
+        put(l, f.regular, format("%.0f%%", load_shown_ * 100.0f), sx + sw, bar_y + 38.0f, 19, kCyan, gfx::Align::right);
+    } else if (rv.is_error) {
+        l.rounded_rect({ sx, status_card.y + 154.0f, sw, 56.0f }, 12, kRed.with_alpha(0.14f));
+        put(l, f.regular, f.regular.font->fit(rv.detail, 19, sw - 32.0f), sx + 16.0f, status_card.y + 189.0f, 19, kRed);
+    } else {
+        put(l, f.regular, f.regular.font->fit(rv.detail, 20, sw), sx, status_card.y + 178.0f, 20, kInk2);
+    }
 
-        // The large number: speed while serving, progress while loading.
-        float big = 0;
-        std::string unit;
-        bool known = true;
-        if (live_.state == ServerState::loading) {
-            big = load_shown_ * 100.0f;
-            unit = "% on the GPU";
-        } else if (decision) {
-            // Time per decision (one question answered) over the latest requests:
-            // what a decision model is judged by, as Ollaya reports it.
-            double seconds = 0;
-            int decisions = 0;
-            for (const auto & e : live_.activity) {
-                if (e.status == 200 && e.questions > 0) {
-                    seconds += e.seconds;
-                    decisions += e.questions;
-                }
+    l.line(sx, status_card.y + 228.0f, sx + sw, status_card.y + 228.0f, 1.5f, kHair);
+
+    // Compact live metadata rows (no fabricated stats).
+    const float ry = status_card.y + 266.0f;
+    put(l, f.regular, "Runtime endpoint", sx, ry, 18, kInk3);
+    put(l, f.mono, orbit_.endpoint_label, sx, ry + 30.0f, 20, kInk);
+    put(l, f.regular, "Personality", sx + 420.0f, ry, 18, kInk3);
+    put(l, f.regular, orbit_ui::tone_display_label(orbit_.tone), sx + 420.0f, ry + 30.0f, 21, kInk);
+
+    const float ry2 = ry + 78.0f;
+    put(l, f.regular, "Memories", sx, ry2, 18, kInk3);
+    put(l, f.regular, std::to_string(orbit_.memories.size()) + " saved (" + orbit_.backend_name + ")",
+        sx, ry2 + 30.0f, 20, kInk);
+    put(l, f.regular, "Generation", sx + 420.0f, ry2, 18, kInk3);
+    const std::string speed = live_.gen_tps > 0 ? format("%.1f tok/s", live_.gen_tps)
+                            : server_serving ? std::string("Ready")
+                                             : std::string("Idle");
+    put(l, f.regular, speed, sx + 420.0f, ry2 + 30.0f, 20, kInk);
+
+    // Right column: 2x2 focusable navigation cards.
+    const std::string tile_sub[4] = {
+        orbit_.busy ? "Responding now..." : std::to_string(orbit_.messages_count) + " messages",
+        std::to_string(live_.models.size()) + " local models",
+        std::to_string(orbit_.memories.size()) + " saved entries",
+        orbit_ui::tone_display_label(orbit_.tone),
+    };
+    const std::string tile_desc[4] = {
+        "Talk with ORBIT and view live streaming replies",
+        "Load, switch, or download local GGUF models",
+        "Browse, add, or remove persistent local memories",
+        "Tone preset, runtime limits, logs, and storage",
+    };
+
+    for (int i = 0; i < 4; ++i) {
+        const Rect r = home_tile_rect(i);
+        const bool focus = (i == home_tile_);
+        l.bordered_rect(r, 20, focus ? kRaised : kSurface, focus ? 2.5f : 1.5f, focus ? kCyan : kHair);
+        if (focus) {
+            l.rounded_rect({ r.x + 24.0f, r.y + r.h - 14.0f, 44.0f, 4.0f }, 2.0f, kCyan);
+        }
+        icon(l, kHomeTiles[i].page, r.x + 44.0f, r.y + 46.0f, focus ? kCyan : kInk2);
+        put(l, f.semibold, kHomeTiles[i].title, r.x + 76.0f, r.y + 56.0f, 30, kInk);
+        put(l, f.regular, tile_sub[i], r.x + r.w - 28.0f, r.y + 54.0f, 18, focus ? kCyan : kInk3, gfx::Align::right);
+        const auto lines = wrap(f.regular, tile_desc[i], 20, r.w - 56.0f);
+        for (size_t li = 0; li < std::min<size_t>(2, lines.size()); ++li) {
+            put(l, f.regular, lines[li], r.x + 28.0f, r.y + 108.0f + 28.0f * (float) li, 20, kInk2);
+        }
+    }
+
+    // Recent reply preview card beneath the 2x2 navigation grid.
+    const Rect prev{ 1032.0f, 656.0f, kRight - 1032.0f, 248.0f };
+    l.bordered_rect(prev, 20, kSurface, 1.5f, kHair);
+    put(l, f.regular, "Latest activity", prev.x + 32.0f, prev.y + 46.0f, 18, kInk3);
+    if (orbit_.busy) {
+        put(l, f.semibold, "ORBIT is responding", prev.x + 32.0f, prev.y + 84.0f, 22, kCyan);
+        const std::string live_txt = orbit_.streaming_text.empty() ? "Thinking..." : orbit_.streaming_text;
+        const auto lines = wrap(f.regular, live_txt, 20, prev.w - 64.0f);
+        for (size_t li = 0; li < std::min<size_t>(3, lines.size()); ++li) {
+            put(l, f.regular, lines[li], prev.x + 32.0f, prev.y + 122.0f + 28.0f * (float) li, 20, kInk);
+        }
+    } else if (!orbit_.visible_messages.empty()) {
+        const auto & last = orbit_.visible_messages.back();
+        const std::string badge = orbit_ui::format_message_badge(last);
+        put(l, f.semibold, badge, prev.x + 32.0f, prev.y + 84.0f, 20,
+            last.is_fallback ? kAmber : last.role == orbit::MessageRole::User ? kBlue : kCyan);
+        const auto lines = wrap(f.regular, last.content, 20, prev.w - 64.0f);
+        for (size_t li = 0; li < std::min<size_t>(3, lines.size()); ++li) {
+            put(l, f.regular, lines[li], prev.x + 32.0f, prev.y + 122.0f + 28.0f * (float) li, 20, kInk2);
+        }
+    } else {
+        put(l, f.regular, "No messages in this session yet.", prev.x + 32.0f, prev.y + 98.0f, 22, kInk2);
+        put(l, f.regular, "Press Triangle anywhere on Home to send a message to ORBIT.",
+            prev.x + 32.0f, prev.y + 136.0f, 19, kInk3);
+    }
+}
+
+// ---- drawing: Chat -------------------------------------------------------------------
+
+void Dashboard::draw_chat(gfx::DrawList & l) const {
+    const ui::Fonts & f = fonts_;
+    const bool server_loading = live_.state == ServerState::loading;
+    const bool server_failed = live_.state == ServerState::failed;
+    const bool server_serving = live_.state == ServerState::ready || live_.state == ServerState::generating;
+    const auto rv = orbit_ui::derive_runtime_status(server_loading, server_failed, server_serving,
+                                                    !live_.model_label.empty(), live_.model_label, live_.phase, orbit_);
+    const Color sc = severity_color(rv.severity);
+
+    put(l, f.semibold, "Chat", kLeft, kTitleY, 44, kInk);
+    draw_orbit_core(l, kLeft + 150.0f, kTitleY - 14.0f, 16.0f, clock_, rv.severity, orbit_.busy, rv.is_loading);
+    put(l, f.regular, orbit_ui::tone_display_label(orbit_.tone) + "  \xC2\xB7  " + rv.title,
+        kLeft + 184.0f, kTitleY - 6.0f, 21, sc);
+    put(l, f.mono, orbit_.endpoint_label, kRight, kTitleY - 6.0f, 19, kInk3, gfx::Align::right);
+
+    const Rect panel{ kLeft, 216.0f, kRight - kLeft, 710.0f };
+    l.bordered_rect(panel, 22, kSurface, 1.5f, kHair);
+
+    const float pad_x = 42.0f;
+    const float x = panel.x + pad_x;
+    const float w = panel.w - pad_x * 2.0f;
+    const float top = panel.y + 28.0f;
+    const float err_h = orbit_.last_error.empty() ? 0.0f : 56.0f;
+    const float bottom = panel.y + panel.h - 26.0f - err_h;
+    const float max_bubble = w * 0.72f;
+
+    struct Bubble {
+        bool                     is_user = false;
+        bool                     is_fallback = false;
+        bool                     is_streaming = false;
+        std::string              header;
+        std::vector<std::string> lines;
+        float                    h = 0.0f;
+    };
+
+    std::vector<Bubble> bubbles;
+    for (const auto & msg : orbit_.visible_messages) {
+        Bubble b;
+        b.is_user = (msg.role == orbit::MessageRole::User);
+        b.is_fallback = msg.is_fallback;
+        b.header = orbit_ui::format_message_badge(msg);
+        b.lines = wrap(f.regular, msg.content, 22, max_bubble - 40.0f);
+        if (b.lines.empty()) b.lines.push_back("");
+        b.h = 28.0f + 16.0f + (float) b.lines.size() * 30.0f + 22.0f + 18.0f;
+        bubbles.push_back(std::move(b));
+    }
+    if (orbit_.busy) {
+        if (!orbit_.active_prompt.empty()) {
+            Bubble u;
+            u.is_user = true;
+            u.header = "You";
+            u.lines = wrap(f.regular, orbit_.active_prompt, 22, max_bubble - 40.0f);
+            if (u.lines.empty()) u.lines.push_back("");
+            u.h = 28.0f + 16.0f + (float) u.lines.size() * 30.0f + 22.0f + 18.0f;
+            bubbles.push_back(std::move(u));
+        }
+        Bubble a;
+        a.is_streaming = true;
+        a.is_fallback = !orbit_.server_serving;
+        a.header = orbit_.server_serving ? "ORBIT  \xC2\xB7  STREAMING" : "ORBIT  \xC2\xB7  OFFLINE";
+        const std::string body = orbit_.streaming_text.empty() ? std::string("Thinking...") : orbit_.streaming_text;
+        a.lines = wrap(f.regular, body, 22, max_bubble - 40.0f);
+        if (a.lines.empty()) a.lines.push_back("Thinking...");
+        a.h = 28.0f + 16.0f + (float) a.lines.size() * 30.0f + 22.0f + 18.0f;
+        bubbles.push_back(std::move(a));
+    }
+
+    if (bubbles.empty()) {
+        put(l, f.semibold, "Start a conversation with ORBIT", panel.cx(), panel.cy() - 28.0f, 30, kInk, gfx::Align::center);
+        put(l, f.regular,
+            input_mode_ == InputMode::keyboard_mouse
+                ? "Press Enter to type a message, or X for a quick check-in."
+                : "Press Cross or Triangle to open the on-screen keyboard, or Square for a quick check-in.",
+            panel.cx(), panel.cy() + 14.0f, 21, kInk2, gfx::Align::center);
+        if (!orbit_.server_serving) {
+            put(l, f.regular, "No local model is serving right now. Messages use explicitly labeled offline fallback.",
+                panel.cx(), panel.cy() + 52.0f, 19, kAmber, gfx::Align::center);
+        }
+    } else {
+        float total_h = 0.0f;
+        for (const auto & b : bubbles) total_h += b.h;
+        float y = bottom - total_h + (float) chat_scroll_ * 48.0f;
+        for (const auto & b : bubbles) {
+            float bw = f.regular.measure(b.header, 17.0f) + 40.0f;
+            for (const auto & ln : b.lines) {
+                bw = std::max(bw, f.regular.measure(ln, 22.0f) + 40.0f);
             }
-            big = decisions ? (float) (1000.0 * seconds / decisions) : 0;
-            unit = "ms per decision";
-            known = decisions > 0;
-        } else {
-            big = live_.gen_tps;
-            unit = "tokens per second";
-            known = live_.gen_tps > 0;
-            if (!known) {
-                // Idle: the last reply's speed, quieter.
-                for (auto it = live_.gen_history.rbegin(); it != live_.gen_history.rend(); ++it) {
-                    if (*it > 0) {
-                        big = *it;
-                        unit = "tokens per second, last reply";
-                        known = true;
-                        break;
+            bw = std::min(bw, max_bubble);
+            const float bh = (float) b.lines.size() * 30.0f + 22.0f;
+            const float bx = b.is_user ? x + w - bw : x;
+
+            if (y + b.h >= top && y <= bottom) {
+                if (y >= top) {
+                    const Color hdr_c = b.is_fallback ? kAmber : b.is_user ? kBlue : kCyan;
+                    put(l, f.semibold, b.header, b.is_user ? bx + bw - 6.0f : bx + 6.0f, y + 18.0f, 16, hdr_c,
+                        b.is_user ? gfx::Align::right : gfx::Align::left);
+                }
+                const float by = y + 26.0f;
+                if (by + bh >= top && by <= bottom) {
+                    const Color fill = b.is_user ? kBlue.with_alpha(0.24f) : kRaised;
+                    const Color stroke = b.is_fallback ? kAmber.with_alpha(0.65f)
+                                       : b.is_streaming ? kCyan.with_alpha(0.75f)
+                                       : b.is_user ? kBlue.with_alpha(0.5f) : kHair;
+                    l.bordered_rect({ bx, by, bw, bh }, 16, fill, 1.5f, stroke);
+                    for (size_t li = 0; li < b.lines.size(); ++li) {
+                        const float ly = by + 31.0f + 30.0f * (float) li;
+                        if (ly >= top + 6.0f && ly <= bottom) {
+                            put(l, f.regular, b.lines[li], bx + 20.0f, ly, 22, kInk);
+                        }
+                    }
+                    if (b.is_streaming) {
+                        const float pulse = 0.35f + 0.65f * (0.5f + 0.5f * std::sin(clock_ * 7.0f));
+                        l.circle(bx + bw - 18.0f, by + bh - 16.0f, 4.5f, kCyan.with_alpha(pulse));
                     }
                 }
             }
-        }
-        const bool quiet = live_.state != ServerState::generating && live_.state != ServerState::loading;
-        const std::string number = !known ? kDash : big >= 100 || live_.state == ServerState::loading ? format("%.0f", big) : format("%.1f", big);
-        const float nw = put(l, f.display, number, kLeft - 8, 660, 232, quiet ? kInk2 : kInk);
-        put(l, f.regular, unit, kLeft + nw + 12, 660, 26, kInk2);
-
-        if (live_.state == ServerState::loading) {
-            // The model's memory as cells filling column by column, the newest
-            // lit and a slow wave over the rest; before the load starts, a light
-            // sweeping the empty ones. It never looks stopped.
-            constexpr int cols = 60, rows = 4;
-            const float cw = (860.0f - 3.0f * (cols - 1)) / cols, ch = 18;
-            const int filled = (int) (load_shown_ * cols * rows);
-            const float sweep = (0.5f + 0.5f * std::sin(clock_ * 1.7f)) * (cols - 1);
-            for (int c = 0; c < cols; ++c) {
-                for (int r = 0; r < rows; ++r) {
-                    const int i = c * rows + r;
-                    const Color cell = i < filled ? kInk.with_alpha(0.45f + 0.4f * (0.5f + 0.5f * std::sin(clock_ * 3.0f - (float) c * 0.22f)))
-                                     : i == filled ? kBlue.with_alpha(0.6f + 0.4f * std::sin(clock_ * 8.0f))
-                                     : filled == 0 ? gfx::mix(kHair, kInk3, std::max(0.0f, 1.0f - std::fabs((float) c - sweep) / 4.0f))
-                                                   : kHair;
-                    l.rounded_rect({ kLeft + (cw + 3) * (float) c, 700 + (ch + 3) * (float) r, cw, ch }, 3, cell);
-                }
-            }
-            const double total = live_.model_gib + live_.kv_gib;
-            put(l, f.regular,
-                !live_.phase.empty() ? live_.phase
-                : live_.load_progress < 0.985f ? std::string("Copying the weights into GPU memory") : std::string("Preparing the context"),
-                kLeft, 822, 22, kInk2);
-            if (total > 0) {
-                put(l, f.regular, format("%.1f", load_shown_ * total) + " of " + gb(total), kLeft + 860, 822, 22, kInk3,
-                    gfx::Align::right);
-            }
-        } else if (!decision) {
-            trace(l, live_.gen_history, { kLeft, 702, 860, 100 }, kInk.with_alpha(0.75f));
-        }
-
-        // Two quiet meters: what the model holds, and how much of its context is used.
-        const double used = live_.pool_gib - live_.free_gib;
-        const float my = 868;
-        put(l, f.regular, "Memory", kLeft, my, 22, kInk2);
-        put(l, f.regular, format("%.1f", used) + " of " + gb(live_.pool_gib), kLeft + 400, my, 22, kInk,
-             gfx::Align::right);
-        meter(l, kLeft, my + 16, 400, live_.pool_gib > 0 ? (float) (used / live_.pool_gib) : 0, kInk.with_alpha(0.8f));
-        put(l, f.regular, "Context", kLeft + 460, my, 22, kInk2);
-        put(l, f.regular, thousands(live_.ctx_used) + " of " + format("%.0fk", live_.ctx / 1024.0), kLeft + 860, my, 22, kInk,
-             gfx::Align::right);
-        meter(l, kLeft + 460, my + 16, 400, live_.ctx > 0 ? (float) live_.ctx_used / (float) live_.ctx : 0, kInk.with_alpha(0.8f));
-    }
-
-    // Right: what the network asks of it, as it happens. A single panel, as a
-    // car gives the map, with what it has done since it started at the top,
-    // like a trip meter.
-    const Rect p{ 1056, 196, kRight - 1056, 728 };
-    l.rounded_rect(p, 24, kSurface);
-    const float x = p.x + 56, w = p.w - 112;
-    put(l, f.regular, "Requests", x, p.y + 62, 22, kInk2);
-    std::string trip = thousands(live_.served) + " answered    " + thousands(live_.prompt_tokens) + " tokens in";
-    if (!decision) {
-        trip += "    " + thousands(live_.tokens) + " out";
-    }
-    put(l, f.regular, trip, x + w, p.y + 62, 20, kInk3, gfx::Align::right);
-    l.line(x, p.y + 90, x + w, p.y + 90, 1.5f, kHair);
-
-    // The conversation: what each device asked, on the right as a message
-    // sent, and the model's answer under it on the left, newest at the bottom
-    // as in any chat.
-    struct Turn {
-        const Exchange *         e;
-        std::vector<std::string> asked, answered;
-        float                    h;
-    };
-    const float bubble = w * 0.78f;  // the widest a request's bubble gets
-    const auto clip = [&](std::vector<std::string> & lines, size_t keep, bool tail, float width) {
-        if (lines.size() <= keep) {
-            return;
-        }
-        if (tail) {
-            lines.erase(lines.begin(), lines.end() - (long) keep);  // streaming: the newest lines
-        } else {
-            lines.resize(keep);
-            lines.back() = f.regular.font->fit(lines.back() + " \xE2\x80\xA6", 22, width);
-        }
-    };
-    const float top = p.y + 112, bottom = p.y + p.h - 30;
-    std::vector<Turn> turns;
-    float total = 0;
-    for (auto it = live_.activity.rbegin(); it != live_.activity.rend(); ++it) {
-        const bool newest = it == live_.activity.rbegin();
-        Turn t{ &*it, wrap(f.regular, it->asked.empty() ? std::string(kDash) : it->asked, 22, bubble - 40),
-                wrap(f.regular, it->answered, 22, w), 0 };
-        clip(t.asked, newest ? 3 : 2, false, bubble - 40);
-        clip(t.answered, newest ? 6 : 3, it->status == 0, w);
-        t.h = 26 + (float) t.asked.size() * 30 + 20 + 14 + (float) std::max<size_t>(1, t.answered.size()) * 31 + 34 + 26;
-        total += t.h;
-        turns.push_back(std::move(t));
-        if (total > bottom - top) {
-            break;  // the oldest shown runs off the top, as a chat scrolls
+            y += b.h;
         }
     }
-    if (turns.empty()) {
-        put(l, f.regular, "Requests from other devices appear here, as a chat.", x, top + 40, 22, kInk3);
-        if (live_.state == ServerState::ready || live_.state == ServerState::generating) {
-            put(l, f.regular,
-                input_mode_ == InputMode::keyboard_mouse
-                    ? "Press X for a demo, or click here / press T to send a message."
-                    : "Square sends a demo, Triangle a message of your own.",
-                x, top + 76, 22, kInk3);
-        }
+
+    if (!orbit_.last_error.empty()) {
+        const Rect er{ x, panel.y + panel.h - 66.0f, w, 46.0f };
+        l.rounded_rect(er, 12, kRed.with_alpha(0.16f));
+        put(l, f.regular, f.regular.font->fit("Error: " + orbit_.last_error, 19, er.w - 32.0f),
+            er.x + 16.0f, er.y + 30.0f, 19, kRed);
     }
-    float y = bottom - total;
-    for (auto t = turns.rbegin(); t != turns.rend(); ++t) {
-        const Exchange & e = *t->e;
-        const bool running = e.status == 0;
-        const bool fault = e.status >= 400;
-        const std::string who = e.client.rfind("127.0.0.1", 0) == 0 ? std::string("This PS5") : e.client;
-        if (y >= top) {
-            put(l, f.regular, who + "    " + e.path, x + w, y + 18, 17, kInk3, gfx::Align::right);
+}
+
+// ---- drawing: Memory -----------------------------------------------------------------
+
+void Dashboard::draw_memory(gfx::DrawList & l) const {
+    const ui::Fonts & f = fonts_;
+    put(l, f.semibold, "Memory", kLeft, kTitleY, 44, kInk);
+    std::string meta = std::to_string(orbit_.memories.size()) + " saved  \xC2\xB7  " + orbit_.backend_name;
+    if (!orbit_.active_game_title.empty()) {
+        meta += "  \xC2\xB7  Game: " + orbit_.active_game_title;
+    }
+    put(l, f.regular, meta, kRight, kTitleY - 6.0f, 21, kInk2, gfx::Align::right);
+
+    const int count = (int) orbit_.memories.size();
+    if (count == 0) {
+        const Rect empty{ kLeft, 240.0f, kRight - kLeft, 240.0f };
+        l.bordered_rect(empty, 20, kSurface, 1.5f, kHair);
+        put(l, f.semibold, "No saved memories yet", empty.cx(), empty.cy() - 10.0f, 28, kInk, gfx::Align::center);
+        put(l, f.regular, "Press Cross to save a preference or note locally in " + orbit_.backend_name + ".",
+            empty.cx(), empty.cy() + 28.0f, 21, kInk2, gfx::Align::center);
+        return;
+    }
+
+    const int first = first_visible(memory_cursor_, count);
+    const int shown = std::min(kVisibleRows, count - first);
+    const float list_top = kListY + 40.0f;
+    for (int i = 0; i < shown; ++i) {
+        const int idx = first + i;
+        const auto & m = orbit_.memories[(size_t) idx];
+        const float y = list_top + (float) i * kRowPitch;
+        const bool focus = (idx == memory_cursor_);
+        const bool confirm = (idx == memory_confirm_);
+        l.bordered_rect({ kLeft, y, kRight - kLeft, kRowH }, 14,
+                        focus ? kRaised : kSurface, focus ? 2.0f : 1.0f,
+                        confirm ? kRed : focus ? kCyan : kHair);
+        if (m.pinned) {
+            l.circle(kLeft + 26.0f, y + kRowH * 0.5f, 5.0f, kCyan);
         }
-        y += 26;
-        float bw = 0;
-        for (const auto & s : t->asked) {
-            bw = std::max(bw, f.regular.measure(s, 22));
-        }
-        bw += 40;
-        const float bh = (float) t->asked.size() * 30 + 20;
-        if (y >= top) {
-            l.rounded_rect({ x + w - bw, y, bw, bh }, 20, kBlue);
-            for (size_t i = 0; i < t->asked.size(); ++i) {
-                put(l, f.regular, t->asked[i], x + w - bw + 20, y + 32 + 30.0f * (float) i, 22, kInk);
-            }
-        }
-        y += bh + 14;
-        if (t->answered.empty() && running) {
-            // Nothing yet: three dots, as a chat shows the other side typing.
-            for (int i = 0; i < 3; ++i) {
-                l.circle(x + 8 + 20.0f * (float) i, y + 14, 5, kInk2.with_alpha(0.35f + 0.65f * (0.5f + 0.5f * std::sin(clock_ * 6.0f - (float) i))));
-            }
-        }
-        for (size_t i = 0; i < t->answered.size(); ++i) {
-            if (y + 31.0f * (float) i >= top) {
-                put(l, f.regular, t->answered[i], x, y + 22 + 31.0f * (float) i, 22, fault ? kRed : kInk);
-            }
-        }
-        if (t->answered.empty() && !running && y >= top) {
-            put(l, f.regular, kDash, x, y + 22, 22, kInk3);
-        }
-        y += (float) std::max<size_t>(1, t->answered.size()) * 31 + 6;
-        std::string meta = running ? "Answering" : fault ? format("Error %.0f", (double) e.status)
-                                                         : format(e.seconds < 10 ? "%.1f s" : "%.0f s", e.seconds);
-        if (!running && !fault && e.questions > 0) {
-            meta += format(", %.0f ms per decision", 1000.0 * e.seconds / e.questions);
-        }
-        if (y >= top) {
-            put(l, f.regular, meta, x, y + 22, 17, fault ? kRed : kInk3);
-        }
-        y += 28 + 26;
+        put(l, f.regular, f.regular.font->fit(m.text, 24, kRight - kLeft - 360.0f),
+            kLeft + 48.0f, y + 48.0f, 24, kInk);
+        put(l, f.mono, confirm ? "PRESS AGAIN TO DELETE" : m.category.empty() ? "general" : m.category,
+            kRight - 28.0f, y + 47.0f, 18, confirm ? kRed : kInk3, gfx::Align::right);
     }
 }
 
@@ -2149,14 +2431,28 @@ void Dashboard::draw_settings(gfx::DrawList & l) const {
         } else if (r.id == Setting::storage) {
             put(l, f.regular, full_storage_ ? "Full storage, /data/ORBIT" : app_storage_text(live_.drives, app_storage_gib_),
                  kRight - 28, y + 50, 24, in_rows_ && i == setting_row_ ? kInk : kInk2, gfx::Align::right);
+        } else if (r.id == Setting::orbit_tone) {
+            const bool focus = in_rows_ && i == setting_row_;
+            const Color tc = focus ? kInk : kInk2;
+            put(l, f.regular, orbit_ui::tone_display_label(orbit_.tone), kRight - 68, y + 50, 24, tc, gfx::Align::right);
+            l.line(kRight - 44, cy - 4, kRight - 36, cy + 4, 2.4f, tc);
+            l.line(kRight - 36, cy + 4, kRight - 28, cy - 4, 2.4f, tc);
+        } else if (r.id == Setting::orbit_endpoint) {
+            put(l, f.mono, orbit_.endpoint_label, kRight - 28, y + 50, 21,
+                orbit_.server_serving ? kGreen : kAmber, gfx::Align::right);
+        } else if (r.id == Setting::orbit_storage) {
+            put(l, f.regular,
+                orbit_.backend_name + "  \xC2\xB7  " + std::to_string(orbit_.memories.size()) + " mem  \xC2\xB7  " +
+                    std::to_string(orbit_.games_count) + " games",
+                kRight - 28, y + 50, 22, kInk2, gfx::Align::right);
         } else if (!is_action(r.id)) {
             const bool focus = in_rows_ && i == setting_row_;
-            const Color c = focus ? kInk : kInk2;
-            put(l, f.regular, setting_text(settings_, r.id, live_.models, live_.drives), kRight - 68, y + 50, 24, c,
+            const Color tc = focus ? kInk : kInk2;
+            put(l, f.regular, setting_text(settings_, r.id, live_.models, live_.drives), kRight - 68, y + 50, 24, tc,
                  gfx::Align::right);
             // A chevron down: X opens a list of the choices.
-            l.line(kRight - 44, cy - 4, kRight - 36, cy + 4, 2.4f, c);
-            l.line(kRight - 36, cy + 4, kRight - 28, cy - 4, 2.4f, c);
+            l.line(kRight - 44, cy - 4, kRight - 36, cy + 4, 2.4f, tc);
+            l.line(kRight - 36, cy + 4, kRight - 28, cy - 4, 2.4f, tc);
         } else if (live_.scratch_gib > 0) {
             put(l, f.regular, format("%.1f GB in it", live_.scratch_gib), kRight - 28, y + 50, 22, kInk2,
                  gfx::Align::right);
@@ -2167,7 +2463,8 @@ void Dashboard::draw_settings(gfx::DrawList & l) const {
 // A row's choices in a list that drops from it, the one set now ticked.
 void Dashboard::draw_picker(gfx::DrawList & l) const {
     const ui::Fonts & f = fonts_;
-    const auto all = choices_of(settings_, kCategories[setting_category_].rows[setting_row_].id, live_.models, live_.drives);
+    const auto all = choices_of(settings_, kCategories[setting_category_].rows[setting_row_].id,
+                                live_.models, live_.drives, orbit_);
     const int   n = (int) all.size(), shown = std::min(n, 7);
     const float pitch = 64, w = 700, h = (float) shown * pitch + 24;
     const float below = kListY + kRowPitch * (float) setting_row_ + kRowH + 8;
@@ -2383,16 +2680,14 @@ void Dashboard::draw_report_dialog(gfx::DrawList & l) const {
 void Dashboard::draw_busy(gfx::DrawList & l) const {
     const ui::Fonts & f = fonts_;
     l.rounded_rect({ 0, 0, 1920, 1080 }, 0, kBase);
-    const float ps5 = f.semibold.measure("PS5", 120), lm = f.semibold.measure("LM", 120);
-    const float x = 960 - (ps5 + lm) * 0.5f;
-    put(l, f.semibold, "PS5", x, 500, 120, kInk);
-    put(l, f.semibold, "LM", x + ps5, 500, 120, kBlue);
-    put(l, f.regular, f.regular.font->fit(busy_title_, 32, 1400), 960, 600, 32, kInk, gfx::Align::center);
-    put(l, f.regular, f.regular.font->fit(busy_text_, 24, 1400), 960, 646, 24, kInk2, gfx::Align::center);
+    draw_orbit_core(l, 960.0f, 380.0f, 72.0f, clock_, orbit_ui::RuntimeSeverity::loading, true, true);
+    put(l, f.display, "ORBIT", 960, 534, 88, kInk, gfx::Align::center);
+    put(l, f.regular, f.regular.font->fit(busy_title_, 30, 1400), 960, 608, 30, kInk, gfx::Align::center);
+    put(l, f.regular, f.regular.font->fit(busy_text_, 23, 1400), 960, 650, 23, kInk2, gfx::Align::center);
     const float track = 360, seg = 96;
     const float t = 0.5f + 0.5f * std::sin(clock_ * 2.4f);
-    l.rounded_rect({ 960 - track * 0.5f, 700, track, 3 }, 1.5f, kHair);
-    l.rounded_rect({ 960 - track * 0.5f + (track - seg) * t, 700, seg, 3 }, 1.5f, kInk);
+    l.rounded_rect({ 960 - track * 0.5f, 704, track, 3 }, 1.5f, kHair);
+    l.rounded_rect({ 960 - track * 0.5f + (track - seg) * t, 704, seg, 3 }, 1.5f, kCyan);
 }
 
 void Dashboard::update_prompt_text(const TextInput & text, ui::Feedback & feedback) {
@@ -2400,6 +2695,7 @@ void Dashboard::update_prompt_text(const TextInput & text, ui::Feedback & feedba
         return;
     }
     if (text.cancel) {
+        prompt_target_ = PromptTarget::none;
         prompt_.close(feedback);
         return;
     }
@@ -2443,7 +2739,7 @@ void Dashboard::update_prompt_text(const TextInput & text, ui::Feedback & feedba
             feedback.play(Cue::error);
             return;
         }
-        request_ = { Request::ask, prompt_.text() };
+        submit_prompt_text(prompt_.text());
         feedback.play(Cue::select);
         prompt_.dismiss();
     }
@@ -2497,6 +2793,7 @@ void Dashboard::handle_pointer(const PointerInput & pointer, hui::InputFrame * i
     if (prompt_.is_open()) {
         const Rect panel = prompt_.panel_rect();
         if (pointer.left_pressed && !in_rect(px, py, panel)) {
+            prompt_target_ = PromptTarget::none;
             prompt_.close(feedback);
             return;
         }
@@ -2510,6 +2807,7 @@ void Dashboard::handle_pointer(const PointerInput & pointer, hui::InputFrame * i
             const Rect  cancel_r{ bx0, by, bw, prompt_.style.button_height };
             const Rect  done_r{ bx0 + bw + prompt_.style.button_gap, by, bw, prompt_.style.button_height };
             if (in_rect(px, py, cancel_r)) {
+                prompt_target_ = PromptTarget::none;
                 prompt_.close(feedback);
                 return;
             }
@@ -2590,8 +2888,8 @@ void Dashboard::handle_pointer(const PointerInput & pointer, hui::InputFrame * i
 
     if (picker_ && page_ == kSettingsPage) {
         // Mirrors draw_picker() dropdown geometry and row pitch.
-        const auto  all   = choices_of(settings_, kCategories[setting_category_].rows[setting_row_].id, live_.models,
-                                       live_.drives);
+        const auto  all   = choices_of(settings_, kCategories[setting_category_].rows[setting_row_].id,
+                                       live_.models, live_.drives, orbit_);
         const int   n     = (int) all.size();
         const int   shown = std::min(n, 7);
         const float pitch = 64.0f;
@@ -2707,10 +3005,9 @@ void Dashboard::handle_pointer(const PointerInput & pointer, hui::InputFrame * i
 
     // Dock page switcher along the bottom bar (mirrors draw_dock() tab pitch and bounds).
     if (pointer.left_pressed && py >= kDockY) {
-        constexpr float pitch = 168.0f;
         for (int i = 0; i < kPages; ++i) {
-            const float cx = kLeft + 44.0f + pitch * (float) i;
-            const Rect  tab{ cx - 72.0f, kDockY + 4.0f, 144.0f, 1080.0f - kDockY - 4.0f };
+            const float cx = kLeft + 44.0f + kDockPitch * (float) i;
+            const Rect  tab{ cx - 62.0f, kDockY + 4.0f, 124.0f, 1080.0f - kDockY - 4.0f };
             if (in_rect(px, py, tab)) {
                 if (i != page_) {
                     go_to(i, &feedback);
@@ -2745,13 +3042,59 @@ void Dashboard::handle_pointer(const PointerInput & pointer, hui::InputFrame * i
     }
 
     if (page_ == kHomePage) {
-        if (!pointer.left_pressed) {
-            return;
+        for (int i = 0; i < 4; ++i) {
+            if (in_rect(px, py, home_tile_rect(i))) {
+                if (pointer.moved && home_tile_ != i) {
+                    home_tile_ = i;
+                    feedback.play(Cue::focus);
+                }
+                if (pointer.left_pressed) {
+                    home_tile_ = i;
+                    press(Action::confirm);
+                }
+                return;
+            }
         }
-        // Mirrors draw_home() right-column card bounds.
-        const bool serving = live_.state == ServerState::ready || live_.state == ServerState::generating;
-        if (serving && in_rect(px, py, { 1056.0f, 196.0f, kRight - 1056.0f, 728.0f })) {
-            press(Action::north);
+        if (pointer.left_pressed && in_rect(px, py, { 1032.0f, 656.0f, kRight - 1032.0f, 248.0f })) {
+            go_to(kChatPage, &feedback);
+        }
+        return;
+    }
+
+    if (page_ == kChatPage) {
+        if (pointer.wheel != 0) {
+            const int max_scroll = std::max(0, (int) orbit_.visible_messages.size() * 4);
+            chat_scroll_ = std::clamp(chat_scroll_ + (pointer.wheel > 0 ? 2 : -2), 0, max_scroll);
+        }
+        if (pointer.left_pressed && in_rect(px, py, { kLeft, 216.0f, kRight - kLeft, 710.0f })) {
+            press(Action::confirm);
+        }
+        return;
+    }
+
+    if (page_ == kMemoryPage) {
+        const int count = (int) orbit_.memories.size();
+        if (pointer.wheel != 0 && count > 0) {
+            memory_cursor_ = std::clamp(memory_cursor_ + (pointer.wheel > 0 ? -1 : 1), 0, count - 1);
+            memory_confirm_ = -1;
+        }
+        const int first = first_visible(memory_cursor_, count);
+        const int shown = std::min(kVisibleRows, std::max(0, count - first));
+        for (int i = 0; i < shown; ++i) {
+            const float y = kListY + 40.0f + (float) i * kRowPitch;
+            if (in_rect(px, py, { kLeft, y, kRight - kLeft, kRowH })) {
+                const int idx = first + i;
+                if (pointer.moved && memory_cursor_ != idx) {
+                    memory_cursor_ = idx;
+                    memory_confirm_ = -1;
+                    feedback.play(Cue::focus);
+                }
+                if (pointer.left_pressed) {
+                    memory_cursor_ = idx;
+                    memory_confirm_ = -1;
+                }
+                return;
+            }
         }
         return;
     }

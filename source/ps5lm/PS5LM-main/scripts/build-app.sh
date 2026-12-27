@@ -252,7 +252,9 @@ for pid in "${kit_pending[@]}"; do wait "$pid"; done
 rm -f "$obj/libps5lm_kit.a"
 "$sdk/bin/llvm-ar" rcs "$obj/libps5lm_kit.a" "${kit_objects[@]}"
 for src in display dashboard stats usb_input; do
-    cxx -fexceptions -fcxx-exceptions "${kitflags[@]}" -c "$root/ps5/app/$src.cpp" -o "$obj/$src.o"
+    extra=()
+    [ "$src" = dashboard ] && extra=(-I "$orbit_core/src")
+    cxx -fexceptions -fcxx-exceptions "${kitflags[@]}" "${extra[@]}" -c "$root/ps5/app/$src.cpp" -o "$obj/$src.o"
 done
 
 # AGC comes from system modules; these stubs only name the imports, every

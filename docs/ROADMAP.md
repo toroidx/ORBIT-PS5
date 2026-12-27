@@ -3,7 +3,7 @@
 Each phase produces a **buildable, testable milestone**. Do not advance past a blocking hardware verification gate without recording real console measurements.
 
 > **Target Console:** PS5 Digital Edition · Firmware **14.42** (`UNVERIFIED / REQUIRES HARDWARE TEST`)  
-> **Current Position:** **Phase 2.1B ORBIT Core Integration (Host-Verified, CI Cross-Build Pending)** — Baseline commit `b0e77a6` **PASSED** GitHub Actions for Target A (`PPSA99575`) and Target B (`PPSA94700`) with valid FSELF and Kstuff recognition. Portable C++17 `orbit-ps5` core, `Ps5PlatformBridge`, and `OrbitApp` shell are now wired into Target B (`main.cpp` + `build-app.sh`). Host tests: `orbit_tests` **11/11** + `orbit_app_ps5_host_test` **8/8** passing, 0 warnings. Next gate: run GitHub Actions on updated `main` to verify Target B links cleanly with the integrated ORBIT core before FW 14.42 console testing.
+> **Current Position:** **Phase 2.2A Native ORBIT Interface Foundation (Host-Verified, CI Cross-Build Pending)** — Baseline commit `597ee27c2e03fecaed131be2037a55b9426dbf3e` **PASSED** GitHub Actions for Target A (`PPSA99575`) and Target B (`PPSA94700`). `Dashboard` now owns the ORBIT visual identity and 7-page dock (Home, Chat, Models, Memory, Settings, Console, API) wired directly to `OrbitApp::ui_snapshot()`. Host tests: `orbit_tests` **11/11** + `orbit_app_ps5_host_test` **8/8** + `orbit_ui_host_test` **5/5** passing, 0 warnings. Next gate: run GitHub Actions on updated `main` to verify Target B compiles cleanly with the Phase 2.2A UI before FW 14.42 console testing.
 
 ---
 

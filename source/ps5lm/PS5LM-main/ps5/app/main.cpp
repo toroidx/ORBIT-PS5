@@ -1462,6 +1462,7 @@ int main(int, char **) {
             models.publish(stats);
         }
         dash.set_live(live);
+        dash.set_orbit_snapshot(orbit_app.ui_snapshot());
         feedback.clear();
         // A button pressed from the PC (scripts/ps5lm-app.sh press r1), for
         // testing the screens without a controller in hand.
@@ -1626,6 +1627,44 @@ int main(int, char **) {
         }
         switch (req.kind) {
             case Dashboard::Request::ask: ask_self(kPort, req.path, !live.decision.empty()); break;
+            case Dashboard::Request::orbit_ask: {
+                std::string reject;
+                if (!orbit_app.submit_ask_async(req.path, &reject)) {
+                    ps5lm::log_line("orbit-ui ask rejected: %s\n", reject.c_str());
+                    notify(("ORBIT: " + reject).c_str());
+                }
+                break;
+            }
+            case Dashboard::Request::orbit_remember: {
+                std::string err;
+                if (!orbit_app.remember(req.path, "general", false, err)) {
+                    ps5lm::log_line("orbit-ui remember failed: %s\n", err.c_str());
+                    notify(("ORBIT: memory save failed (" + err + ")").c_str());
+                } else {
+                    notify("ORBIT: memory saved");
+                }
+                break;
+            }
+            case Dashboard::Request::orbit_forget: {
+                std::string err;
+                if (!orbit_app.forget_memory(req.path, err)) {
+                    ps5lm::log_line("orbit-ui forget failed: %s\n", err.c_str());
+                    notify(("ORBIT: memory delete failed (" + err + ")").c_str());
+                } else {
+                    notify("ORBIT: memory deleted");
+                }
+                break;
+            }
+            case Dashboard::Request::orbit_tone: {
+                std::string err;
+                if (!orbit_app.set_tone(req.path, err)) {
+                    ps5lm::log_line("orbit-ui tone failed: %s\n", err.c_str());
+                    notify(("ORBIT: tone change failed (" + err + ")").c_str());
+                } else {
+                    notify(("ORBIT: tone set to " + req.path).c_str());
+                }
+                break;
+            }
             case Dashboard::Request::market_search: market.search(req.path); break;
             case Dashboard::Request::market_open: market.open_repo(req.repo); break;
             case Dashboard::Request::market_plan: market.plan_file(req.repo, req.file); break;

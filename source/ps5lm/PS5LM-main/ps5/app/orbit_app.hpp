@@ -15,6 +15,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <vector>
 
 #include "core/config_store.hpp"
 #include "core/conversation_manager.hpp"
@@ -27,6 +28,29 @@
 #include "providers/posix_http_transport.hpp"
 
 namespace orbit::ps5 {
+
+// Lightweight copyable snapshot consumed by the 60 Hz native ORBIT Dashboard.
+// Intentionally free of ps5-homebrew-ui types so it can be host-tested directly.
+struct OrbitUiSnapshot {
+  bool initialized = false;
+  bool busy = false;
+  bool server_serving = false;
+  orbit::CoreState core_state = orbit::CoreState::Idle;
+  orbit::EndpointState endpoint_state = orbit::EndpointState::Disconnected;
+  std::string endpoint_label = "127.0.0.1:8081/v1";
+  std::string active_model;
+  std::string tone = "quiet_jarvis";
+  std::string backend_name = "json-file";
+  std::string status_banner = "Initializing ORBIT core";
+  std::string last_error;
+  std::string active_prompt;
+  std::string streaming_text;
+  std::string active_game_title;
+  std::size_t games_count = 0;
+  std::size_t messages_count = 0;
+  std::vector<orbit::ChatMessage> visible_messages;
+  std::vector<orbit::MemoryEntry> memories;
+};
 
 // Single application shell owning ORBIT state, config, memory, game notes,
 // conversation lifecycle, input dispatch, and clean shutdown.
@@ -69,14 +93,23 @@ class OrbitApp {
                 bool pinned,
                 std::string& error_out);
 
+  // Deletes a persisted memory entry by ID via ConversationManager + FileMemoryStore.
+  bool forget_memory(const std::string& id, std::string& error_out);
+
   // Switches active game profile by ID or exact title (case-sensitive).
   bool set_active_game(const std::string& id_or_title, std::string& error_out);
 
   // Updates ORBIT personality tone preset and persists orbit_config.json.
   bool set_tone(const std::string& tone_name, std::string& error_out);
 
+  // Returns the active personality tone preset string.
+  std::string tone() const;
+
   // Builds a UI snapshot describing current ORBIT state and recent messages.
   orbit::platform::UiFrameModel build_frame_model() const;
+
+  // Builds a richer read-only snapshot for the native PS5 Dashboard without blocking on I/O.
+  OrbitUiSnapshot ui_snapshot() const;
 
   // Plain-text single-line status summary for app.log and diagnostics.
   std::string status_summary() const;
@@ -124,8 +157,10 @@ class OrbitApp {
   orbit::EndpointStatus last_endpoint_status_;
   std::string last_assistant_reply_;
   std::string last_error_;
+  std::string active_prompt_;
+  std::string streaming_text_;
 
-  // Cached snapshot fields updated after mutations so build_frame_model()/status_summary()
+  // Cached snapshot fields updated after mutations so build_frame_model()/ui_snapshot()/status_summary()
   // never read conversation_ or game_notes_ while an HTTP turn is executing.
   orbit::CoreState cached_core_state_ = orbit::CoreState::Idle;
   std::string cached_active_game_title_;
@@ -133,6 +168,7 @@ class OrbitApp {
   std::size_t cached_messages_count_ = 0;
   std::size_t cached_games_count_ = 0;
   std::vector<orbit::ChatMessage> cached_visible_messages_;
+  std::vector<orbit::MemoryEntry> cached_memories_;
 
   std::unique_ptr<orbit::FileMemoryStore> memory_store_;
   std::unique_ptr<orbit::GameNotesManager> game_notes_;

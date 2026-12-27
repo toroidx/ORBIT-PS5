@@ -28,4 +28,29 @@ CXX="${CXX:-g++}"
   "$ORBIT_CORE/tests/orbit_app_ps5_host_test.cpp" \
   -o "$BIN"
 
+UI_BIN="$OUT_DIR/orbit_ui_host_test"
+
+"$CXX" -std=c++17 -O2 -Wall -Wextra -Wpedantic -pthread \
+  -I"$ORBIT_CORE/src" \
+  -I"$PS5_APP" \
+  "$ORBIT_CORE/src/core/json_min.cpp" \
+  "$ORBIT_CORE/src/core/personality.cpp" \
+  "$ORBIT_CORE/src/core/config_store.cpp" \
+  "$ORBIT_CORE/src/core/memory_store.cpp" \
+  "$ORBIT_CORE/src/core/game_notes.cpp" \
+  "$ORBIT_CORE/src/core/conversation_manager.cpp" \
+  "$ORBIT_CORE/src/providers/posix_http_transport.cpp" \
+  "$ORBIT_CORE/src/providers/openai_http_provider.cpp" \
+  "$PS5_APP/orbit_ps5_adapter.cpp" \
+  "$PS5_APP/orbit_app.cpp" \
+  "$ORBIT_CORE/tests/orbit_ui_host_test.cpp" \
+  -o "$UI_BIN"
+
+# Match dashboard.cpp's C++20 compilation mode for headers it includes.
+printf '#include "orbit_ui_state.hpp"\n' | "$CXX" -std=c++20 -fsyntax-only -Wall -Wextra -Wpedantic \
+  -I"$ORBIT_CORE/src" \
+  -I"$PS5_APP" \
+  -x c++ -
+
 "$BIN"
+"$UI_BIN"

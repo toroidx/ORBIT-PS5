@@ -2,8 +2,8 @@
 
 This document tracks **exactly** what builds, what has been tested on desktop, what is stubbed, what upstream PS5LM verified on ≤13.60, and what still requires testing on your **PS5 Digital Edition (Firmware 14.42)**.
 
-> **Phase 2.1B Core Integration (`docs/PHASE_2_1B_INTEGRATION_REPORT.md`).** Prior baseline commit `b0e77a6` **PASSED** GitHub Actions for **Target A (`PPSA99575`)** and **Target B (`PPSA94700`)** with valid FSELF integrity and Kstuff recognition. Phase 2.1B integrates the portable C++17 `orbit-ps5` core, `Ps5PlatformBridge`, and `OrbitApp` shell into `source/ps5lm/PS5LM-main/ps5/app/main.cpp` and `scripts/build-app.sh` (Target B only).  
-> **Build Boundary:** **Desktop:** `orbit_tests` **11/11** + `orbit_app_ps5_host_test` **8/8** passing, 0 warnings (`SQLITE=1` untested). **Updated Target B cross-build (with ORBIT core linked):** awaiting GitHub Actions run. **Zero FW 14.42 hardware tests have been run.**
+> **Phase 2.2A Native ORBIT UI Foundation (`docs/PHASE_2_2A_NATIVE_UI_REPORT.md`).** Known-good baseline commit `597ee27c2e03fecaed131be2037a55b9426dbf3e` **PASSED** GitHub Actions for **Target A (`PPSA99575`)** and **Target B (`PPSA94700`)**. Phase 2.2A transforms `Dashboard` into ORBIT's native 7-page TV shell (Home, Chat, Models, Memory, Settings, Console, API) with live `OrbitUiSnapshot` streaming, memory management, and tone control connected directly to `OrbitApp`.  
+> **Build Boundary:** **Desktop:** `orbit_tests` **11/11** + `orbit_app_ps5_host_test` **8/8** + `orbit_ui_host_test` **5/5** passing, 0 warnings (`SQLITE=1` untested). **Updated Target B cross-build (with Phase 2.2A native UI):** awaiting GitHub Actions run (`ps5-homebrew-ui` headers are not present in this local container). **Zero FW 14.42 hardware tests have been run.**
 
 ---
 

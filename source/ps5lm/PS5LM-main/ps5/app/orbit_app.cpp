@@ -322,6 +322,9 @@ orbit::SendTurnResult OrbitApp::ask_sync(const std::string& user_text,
 
     conversation_->set_core_state(orbit::CoreState::Thinking);
     cached_core_state_ = orbit::CoreState::Thinking;
+    active_prompt_ = user_text;
+    streaming_text_.clear();
+    last_error_.clear();
     set_status_banner_locked("Thinking...");
     conv = conversation_.get();
     primary = server_serving_.load() ? static_cast<orbit::IInferenceProvider*>(llm_provider_.get())
@@ -343,12 +346,16 @@ orbit::SendTurnResult OrbitApp::ask_sync(const std::string& user_text,
 
   bool spoke = false;
   auto wrapped_delta = [&](const std::string& chunk) {
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      streaming_text_.append(chunk);
+      if (!spoke) {
+        cached_core_state_ = orbit::CoreState::Speaking;
+        set_status_banner_locked("Responding...");
+      }
+    }
     if (!spoke) {
       spoke = true;
-      {
-        std::lock_guard<std::mutex> lock(mutex_);
-        cached_core_state_ = orbit::CoreState::Speaking;
-      }
       emit_core_state(orbit::CoreState::Speaking);
     }
     if (on_delta) on_delta(chunk);
@@ -358,6 +365,8 @@ orbit::SendTurnResult OrbitApp::ask_sync(const std::string& user_text,
 
   {
     std::lock_guard<std::mutex> lock(mutex_);
+    active_prompt_.clear();
+    streaming_text_.clear();
     if (conversation_) {
       conversation_->set_core_state(orbit::CoreState::Idle);
     }
@@ -422,6 +431,14 @@ bool OrbitApp::submit_ask_async(const std::string& user_text, std::string* rejec
     return false;
   }
 
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    active_prompt_ = user_text;
+    streaming_text_.clear();
+    cached_core_state_ = orbit::CoreState::Thinking;
+    set_status_banner_locked("Thinking...");
+  }
+
   join_worker_if_needed();
   worker_ = std::make_unique<WorkerState>();
   worker_active_.store(true);
@@ -430,8 +447,8 @@ bool OrbitApp::submit_ask_async(const std::string& user_text, std::string* rejec
     const auto res = ask_sync(user_text);
     if (res.ok) {
       platform_.notify(res.assistant_message.is_fallback
-                           ? "ORBIT (offline): reply saved to orbit_runtime_status.txt"
-                           : "ORBIT: reply saved to orbit_runtime_status.txt");
+                           ? "ORBIT (offline): reply ready"
+                           : "ORBIT: reply ready");
     } else {
       platform_.notify("ORBIT: request failed, see app.log");
     }
@@ -439,6 +456,12 @@ bool OrbitApp::submit_ask_async(const std::string& user_text, std::string* rejec
   });
 
   if (!started) {
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      active_prompt_.clear();
+      streaming_text_.clear();
+      cached_core_state_ = orbit::CoreState::Idle;
+    }
     worker_active_.store(false);
     busy_.store(false);
     worker_.reset();
@@ -462,6 +485,23 @@ bool OrbitApp::remember(const std::string& text,
   if (ok) {
     refresh_snapshot_locked();
     platform_.log("memory saved (" + category + "): \"" + truncate_for_log(text, 96) + "\"");
+    std::string status_err;
+    atomic_write_text(platform_.paths().status_file, write_status_report_locked(), status_err);
+  }
+  return ok;
+}
+
+bool OrbitApp::forget_memory(const std::string& id, std::string& error_out) {
+  std::lock_guard<std::mutex> turn_lock(turn_mutex_);
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!initialized_.load() || !conversation_) {
+    error_out = "ORBIT core is not initialized";
+    return false;
+  }
+  const bool ok = conversation_->delete_memory(id, error_out);
+  if (ok) {
+    refresh_snapshot_locked();
+    platform_.log("memory deleted: id=" + id);
     std::string status_err;
     atomic_write_text(platform_.paths().status_file, write_status_report_locked(), status_err);
   }
@@ -503,7 +543,17 @@ bool OrbitApp::set_tone(const std::string& tone_name, std::string& error_out) {
   }
   config_.personality.tone = parsed;
   conversation_->set_personality(config_.personality);
-  return save_config_without_secret_locked(error_out);
+  refresh_snapshot_locked();
+  const bool ok = save_config_without_secret_locked(error_out);
+  if (ok) {
+    platform_.log("tone updated: " + std::string(orbit::tone_to_string(parsed)));
+  }
+  return ok;
+}
+
+std::string OrbitApp::tone() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return orbit::tone_to_string(config_.personality.tone);
 }
 
 orbit::platform::UiFrameModel OrbitApp::build_frame_model() const {
@@ -517,6 +567,30 @@ orbit::platform::UiFrameModel OrbitApp::build_frame_model() const {
   model.core_state = cached_core_state_;
   model.visible_messages = cached_visible_messages_;
   return model;
+}
+
+OrbitUiSnapshot OrbitApp::ui_snapshot() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  OrbitUiSnapshot snap;
+  snap.initialized = initialized_.load();
+  snap.busy = busy_.load();
+  snap.server_serving = server_serving_.load();
+  snap.core_state = cached_core_state_;
+  snap.endpoint_state = last_endpoint_status_.state;
+  snap.endpoint_label = "127.0.0.1:" + std::to_string(server_port_) + "/v1";
+  snap.active_model = !discovered_model_.empty() ? discovered_model_ : loaded_model_hint_;
+  snap.tone = orbit::tone_to_string(config_.personality.tone);
+  snap.backend_name = memory_store_ ? memory_store_->backend_name() : "none";
+  snap.status_banner = status_banner_;
+  snap.last_error = last_error_;
+  snap.active_prompt = active_prompt_;
+  snap.streaming_text = streaming_text_;
+  snap.active_game_title = cached_active_game_title_;
+  snap.games_count = cached_games_count_;
+  snap.messages_count = cached_messages_count_;
+  snap.visible_messages = cached_visible_messages_;
+  snap.memories = cached_memories_;
+  return snap;
 }
 
 std::string OrbitApp::status_summary() const {
@@ -586,14 +660,16 @@ void OrbitApp::set_status_banner_locked(const std::string& banner) {
 void OrbitApp::refresh_snapshot_locked() {
   if (conversation_) {
     cached_core_state_ = conversation_->core_state();
-    cached_memories_count_ = conversation_->memories().size();
+    cached_memories_ = conversation_->memories();
+    cached_memories_count_ = cached_memories_.size();
     const auto& hist = conversation_->history();
     cached_messages_count_ = hist.size();
-    const std::size_t kMaxVisible = 12;
+    const std::size_t kMaxVisible = 24;
     const std::size_t start = hist.size() > kMaxVisible ? hist.size() - kMaxVisible : 0;
     cached_visible_messages_.assign(hist.begin() + static_cast<std::ptrdiff_t>(start), hist.end());
   } else {
     cached_core_state_ = orbit::CoreState::Idle;
+    cached_memories_.clear();
     cached_memories_count_ = 0;
     cached_messages_count_ = 0;
     cached_visible_messages_.clear();

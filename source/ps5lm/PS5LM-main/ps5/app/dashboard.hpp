@@ -1,16 +1,17 @@
-// PS5LM's screen on the TV, five pages along a dock, switched with L1/R1:
-//   - Home: the loaded model and how fast it runs, and where the network
-//     reaches it.
-//   - Models: the models on this console, the ones suggested for it, a
-//     Hugging Face search, and the downloads.
-//   - API: the endpoints the loaded model answers, and how to call them.
+// ORBIT's native screen on the TV, seven pages along a dock, switched with L1/R1:
+//   - Home: central ORBIT core emblem, honest runtime/model status, quick nav.
+//   - Chat: conversation backed directly by OrbitApp with live streaming deltas.
+//   - Models: local models, suggested models, Hugging Face search, downloads.
+//   - Memory: persistent JSON memories backed by OrbitApp.
+//   - Settings: ORBIT tone & runtime info, model/chat/storage settings, logs.
 //   - Console: temperature, power and load over the last minutes or hour.
-//   - Settings: categories of rows, with the logs under Diagnostics.
+//   - API: the endpoints the loaded model answers, and how to call them.
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
 #include "market.hpp"
+#include "orbit_app.hpp"
 #include "settings.hpp"
 #include "stats.hpp"
 #include "usb_input.hpp"
@@ -40,8 +41,9 @@ struct DashboardFrame {
 
 class Dashboard {
   public:
-    static constexpr int kPages = 5;
-    static constexpr int kHomePage = 0, kModelsPage = 1, kApiPage = 2, kConsolePage = 3, kSettingsPage = 4;
+    static constexpr int kPages = 7;
+    static constexpr int kHomePage = 0, kChatPage = 1, kModelsPage = 2, kMemoryPage = 3,
+                         kSettingsPage = 4, kConsolePage = 5, kApiPage = 6;
     // The Models page's sections.
     static constexpr int kSections = 4;
     static constexpr int kLocal = 0, kSuggested = 1, kSearch = 2, kDownloads = 3;
@@ -49,6 +51,7 @@ class Dashboard {
     explicit Dashboard(const hui::ui::Fonts & fonts);
 
     void set_live(const Live & live) { live_ = live; }
+    void set_orbit_snapshot(const orbit::ps5::OrbitUiSnapshot & snap) { orbit_ = snap; }
     // Slow work in progress: a spinner and these lines over everything, and
     // no input until it is cleared (empty title).
     void set_busy(std::string title, std::string text = {}) {
@@ -87,13 +90,14 @@ class Dashboard {
                      const InputActivity & activity = {});
     void      draw(DashboardFrame & frame) const;
 
-    // What the user asked for, once: load or unload a model, or the settings
-    // changed (read them with settings()).
+    // What the user asked for, once: load or unload a model, ORBIT actions, or
+    // settings changed (read them with settings()).
     struct Request {
         enum Kind { none, load, unload, settings, clear_scratch, market_search, market_open, market_plan, market_download,
                     market_download_unload, download_pause, download_resume, download_remove, suggested_download, ask,
+                    orbit_ask, orbit_remember, orbit_forget, orbit_tone,
                     debug_report, storage_app, restart } kind = none;
-        std::string path;   // a model, a market query, the folder a download goes to (empty: the setting), or what to ask
+        std::string path;   // a model, query, prompt text, memory text/ID, tone preset, or download dir
         int repo = -1, file = -1;  // a market file, a download's index (repo), or a suggestion's (repo)
     };
     Request take_request() {
@@ -103,8 +107,14 @@ class Dashboard {
     }
 
   private:
+    enum class PromptTarget { none, chat, memory };
+
     void go_to(int page, hui::ui::Feedback * feedback);
+    void open_prompt(PromptTarget target, hui::ui::Feedback & feedback);
+    void submit_prompt_text(const std::string & text);
     void update_home(const hui::InputFrame & input, hui::ui::Feedback & feedback);
+    void update_chat(const hui::InputFrame & input, hui::ui::Feedback & feedback);
+    void update_memory(const hui::InputFrame & input, hui::ui::Feedback & feedback);
     void update_models(const hui::InputFrame & input, hui::ui::Feedback & feedback);
     void update_local(const hui::InputFrame & input, hui::ui::Feedback & feedback);
     void update_suggested(const hui::InputFrame & input, hui::ui::Feedback & feedback);
@@ -123,6 +133,8 @@ class Dashboard {
     void draw_dock(hui::gfx::DrawList & list) const;
     void draw_cursor(hui::gfx::DrawList & list) const;
     void draw_home(hui::gfx::DrawList & list) const;
+    void draw_chat(hui::gfx::DrawList & list) const;
+    void draw_memory(hui::gfx::DrawList & list) const;
     void draw_models(hui::gfx::DrawList & list) const;
     void draw_local(hui::gfx::DrawList & list, const hui::gfx::Rect & area) const;
     void draw_suggested(hui::gfx::DrawList & list, const hui::gfx::Rect & area) const;
@@ -151,14 +163,16 @@ class Dashboard {
                           const hui::ui::HintLayout & layout) const;
 
     const hui::ui::Fonts & fonts_;
-    Live        live_;
-    Request     request_;
+    Live                        live_;
+    orbit::ps5::OrbitUiSnapshot orbit_;
+    Request                     request_;
 
     float age_   = 0;  // seconds since start
     float clock_ = 0;  // idle motion
     std::string busy_title_, busy_text_;
-    hui::ui::InputPrompt prompt_;          // a message typed on Home
-    int   demo_ = 0;                       // the next demo to send
+    hui::ui::InputPrompt prompt_;          // native OSK + USB keyboard input for Chat & Memory
+    PromptTarget prompt_target_ = PromptTarget::none;
+    int   demo_ = 0;                       // the next quick prompt to send
     float load_shown_ = 0;                 // the load's share as drawn, eased between samples
     bool  was_serving_ = false;              // for the sound when a model becomes ready
     std::vector<std::string> unfinished_;    // downloads not saved yet, for the sound when one is
@@ -167,7 +181,17 @@ class Dashboard {
     int   page_from_ = 0;
     float page_age_ = 10;           // seconds since the page changed
     hui::tween::Spring dock_x_;     // the current tab's marker
-    hui::tween::Spring rows_y_;     // the focused row's highlight, on the Models and Settings pages
+    hui::tween::Spring rows_y_;     // the focused row's highlight, on the Models, Memory and Settings pages
+
+    // Home quick-navigation focus (0=Chat, 1=Models, 2=Memory, 3=Settings).
+    int   home_tile_ = 0;
+
+    // Chat.
+    int   chat_scroll_ = 0;         // lines scrolled up from bottom
+
+    // Memory.
+    int   memory_cursor_ = 0;
+    int   memory_confirm_ = -1;     // row index awaiting second Square press to delete
 
     // Models.
     int   section_ = kLocal;
