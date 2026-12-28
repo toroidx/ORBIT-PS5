@@ -2,9 +2,9 @@
 
 Each phase produces a **buildable, testable milestone**. Do not advance past a blocking hardware verification gate without recording real console measurements.
 
-> **Target Console:** PS5 Digital Edition · Firmware **14.42** (**Launch & 7-page Native UI VERIFIED**; model loading/inference & retail-game coexistence **NOT YET VERIFIED**)  
-> **Current Position:** **Phase 2.4C — Observation Controller & Background Observation** (`docs/PHASE_2_4C_OBSERVATION_CONTROLLER_REPORT.md`, local only — not synced; **v0.2.2 / `01.002.002` unchanged**).  
-> **5-Tier Verification Status:** (1) Desktop host tests: **PASS (incl. Phase 2.4B.1 6/6 & Phase 2.4C 6/6)** · (2) PS5 cross-build: **PASS (Run #6; rerun pending for Phase 2.3D + 2.4B/2.4B.1/2.4C)** · (3) Actual PS5 FW 14.42 launch & native UI: **PASS** · (4) Model loading, `mmproj`, LAN upload & background observation on FW 14.42: **NOT YET VERIFIED** · (5) Retail-game coexistence: **NOT YET VERIFIED**.
+> **Target Console:** PS5 Digital Edition · Firmware **14.42** (**Launch & 7-page Native UI VERIFIED**; model loading, `mmproj`, multimodal inference & retail-game coexistence **NOT YET VERIFIED**)  
+> **Current Position:** **Phase 2.4D — Multimodal Inference Integration** (`docs/PHASE_2_4D_MULTIMODAL_INFERENCE_REPORT.md`, local only — not synced; CI manual-only `workflow_dispatch:`; **v0.2.2 / `01.002.002` unchanged**).  
+> **5-Tier Verification Status:** (1) Desktop host tests: **PASS (incl. Phase 2.4D 10/10 MOCK transport, OrbitApp 9/9, UI 6/6)** · (2) PS5 cross-build: **PASS (Run #6; manual rerun pending for Phase 2.3D + 2.4B/2.4B.1/2.4C/2.4D)** · (3) Actual PS5 FW 14.42 launch & native UI: **PASS** · (4) Model loading, `mmproj`, real multimodal inference, LAN upload & background observation on FW 14.42: **NOT YET VERIFIED** · (5) Retail-game coexistence: **NOT YET VERIFIED**.
 
 ---
 

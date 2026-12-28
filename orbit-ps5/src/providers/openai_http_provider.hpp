@@ -49,7 +49,10 @@ class OpenAiHttpProvider : public IInferenceProvider {
   static bool parse_sse_delta(const std::string& line,
                               std::string& delta_out,
                               bool& done_out,
-                              std::string* model_out = nullptr);
+                              std::string* model_out = nullptr,
+                              std::uint64_t* prompt_tokens_out = nullptr,
+                              std::uint64_t* completion_tokens_out = nullptr,
+                              bool* usage_reported_out = nullptr);
 };
 
 }  // namespace orbit

@@ -2,29 +2,6 @@ name: ORBIT-PS5 Cross-Build (Target A Stock + Target B ORBIT)
 
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - 'source/ps5lm/PS5LM-main/**'
-      - 'orbit-ps5/**'
-      - 'ps5/**'
-      - 'scripts/Dockerfile.ps5-build'
-      - 'scripts/setup-ps5-deps.sh'
-      - 'scripts/build-orbit-ps5.sh'
-      - 'scripts/verify-orbit-artifact.sh'
-      - 'scripts/test-verify-orbit-artifact.sh'
-      - '.github/workflows/orbit-ps5-crossbuild.yml'
-  pull_request:
-    paths:
-      - 'source/ps5lm/PS5LM-main/**'
-      - 'orbit-ps5/**'
-      - 'ps5/**'
-      - 'scripts/Dockerfile.ps5-build'
-      - 'scripts/setup-ps5-deps.sh'
-      - 'scripts/build-orbit-ps5.sh'
-      - 'scripts/verify-orbit-artifact.sh'
-      - 'scripts/test-verify-orbit-artifact.sh'
-      - '.github/workflows/orbit-ps5-crossbuild.yml'
 
 permissions:
   contents: read

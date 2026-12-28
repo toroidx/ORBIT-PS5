@@ -180,7 +180,8 @@ for rel in \
     src/core/inference_scheduler.cpp \
     src/core/observation_controller.cpp \
     src/providers/posix_http_transport.cpp \
-    src/providers/openai_http_provider.cpp; do
+    src/providers/openai_http_provider.cpp \
+    src/providers/multimodal_adapter.cpp; do
     out_o="$obj/orbit/$(echo "${rel#src/}" | tr '/' '_').o"
     extra=()
     if [ "$rel" = "src/core/visual_input.cpp" ]; then

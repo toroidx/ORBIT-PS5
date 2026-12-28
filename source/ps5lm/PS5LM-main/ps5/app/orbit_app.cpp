@@ -2,6 +2,7 @@
 #include "orbit_app.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <fstream>
 #include <sstream>
@@ -58,6 +59,11 @@ std::string truncate_for_log(const std::string& text, std::size_t max_len) {
     out.push_back((c == '\n' || c == '\r') ? ' ' : c);
   }
   return out;
+}
+
+std::int64_t steady_now_ms() {
+  using namespace std::chrono;
+  return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
 }
 
 }  // namespace
@@ -220,6 +226,17 @@ bool OrbitApp::init(const std::string& data_root,
   visual_adapter_ = std::make_shared<orbit::DirectoryVisualCaptureAdapter>(paths.capture_dir);
   photo_probe_.set_opt_in_enabled(false);
   vision_model_capable_.store(false);
+  multimodal_ = std::make_unique<orbit::MultimodalInferenceAdapter>(
+      *llm_provider_, resources_, scheduler_, visual_buffer_);
+  multimodal_->set_pre_request_sync_callback([this](orbit::OpenAiHttpProvider& provider) {
+    orbit::ProviderConfig live_cfg;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      live_cfg = config_.provider;
+      live_cfg.api_key = runtime_api_key_;  // Strictly in-memory; never persisted.
+    }
+    provider.update_config(live_cfg);
+  });
   resources_.register_cleanup_callback(
       "visual_context_buffer",
       [this](orbit::PressureLevel level, const std::string& /*reason*/) -> std::uint64_t {
@@ -234,8 +251,8 @@ bool OrbitApp::init(const std::string& data_root,
         return before > after ? static_cast<std::uint64_t>(before - after) : 0ull;
       });
 
-  // Phase 2.4C: configure central ObservationController using the single existing
-  // llama-server-impl loopback slot (never creates a second server or model).
+  // Phase 2.4C/2.4D: configure central ObservationController using the single existing
+  // llama-server-impl loopback slot via MultimodalInferenceAdapter.
   observation_.set_log_callback(
       [this](const std::string& category, const std::string& message) {
         platform_.log("obs[" + category + "]: " + message);
@@ -247,96 +264,35 @@ bool OrbitApp::init(const std::string& data_root,
              const std::shared_ptr<std::atomic<bool>>& cancel_flag,
              std::string& summary_out,
              std::string& error_out) -> bool {
-        if (!server_serving_.load() || !vision_model_capable_.load()) {
-          error_out = "Vision model unavailable";
-          return false;
-        }
-        orbit::InferenceRequest req;
-        orbit::OpenAiHttpProvider* provider = nullptr;
+        orbit::MultimodalInferenceAdapter* mm = nullptr;
+        std::string sys_prompt;
         {
           std::lock_guard<std::mutex> lock(mutex_);
-          if (shutting_down_.load() || !llm_provider_ || !conversation_ || !game_notes_) {
+          if (shutting_down_.load() || !multimodal_ || !conversation_ || !game_notes_) {
             error_out = "ORBIT shutting down";
             return false;
           }
-          orbit::ProviderConfig live_cfg = config_.provider;
-          live_cfg.api_key = runtime_api_key_;
-          llm_provider_->update_config(live_cfg);
-          llm_provider_->set_vision_supported(vision_model_capable_.load());
-          provider = llm_provider_.get();
-          req.system_prompt = orbit::build_system_prompt(
+          mm = multimodal_.get();
+          sys_prompt = orbit::build_system_prompt(
               conversation_->personality(), conversation_->memories(),
               game_notes_->active_game(), true, true);
-          orbit::ChatMessage user_msg;
-          user_msg.role = orbit::MessageRole::User;
-          user_msg.content = "Briefly describe any notable change in this frame.";
-          req.messages.push_back(std::move(user_msg));
-          req.cancel_flag = cancel_flag;
         }
-        orbit::ImageAttachment att;
-        att.mime_type = frame.metadata.mime_type;
-        att.label = frame.label;
-        att.encoded_bytes = frame.encoded_bytes;  // Zero-copy shared_ptr handoff.
-        req.images.push_back(std::move(att));
-        const auto resp = provider->complete(req);
-        if (resp.status.state == orbit::EndpointState::Connected && resp.error.empty()) {
-          summary_out = truncate_for_log(resp.text, 120);
+        orbit::MultimodalPromptConfig mm_cfg;
+        mm_cfg.max_frames = 1;
+        mm_cfg.allow_text_only_fallback = false;
+        const std::int64_t now_ms = frame.timestamp_ms > 0 ? frame.timestamp_ms : steady_now_ms();
+        const auto res = mm->infer_background(
+            sys_prompt, "Briefly describe any notable change in this frame.",
+            frame, cancel_flag, mm_cfg, now_ms);
+        if (res.response.ok && res.response.status.state == orbit::EndpointState::Connected &&
+            res.response.error.empty()) {
+          summary_out = truncate_for_log(res.response.text, 120);
           return true;
         }
-        error_out = !resp.error.empty() ? resp.error : "Observation inference failed";
-        return false;
-      });
-
-  // Phase 2.4C: configure central ObservationController using the single existing
-  // llama-server-impl loopback slot (never creates a second server or model).
-  observation_.set_log_callback(
-      [this](const std::string& category, const std::string& message) {
-        platform_.log("obs[" + category + "]: " + message);
-      });
-  observation_.set_source_available(visual_adapter_ && visual_adapter_->is_available());
-  observation_.set_vision_ready(false, "No compatible vision model/projector (mmproj) ready");
-  observation_.set_analyze_callback(
-      [this](const orbit::VisualFrame& frame,
-             const std::shared_ptr<std::atomic<bool>>& cancel_flag,
-             std::string& summary_out,
-             std::string& error_out) -> bool {
-        if (!server_serving_.load() || !vision_model_capable_.load()) {
-          error_out = "Vision model unavailable";
-          return false;
-        }
-        orbit::InferenceRequest req;
-        orbit::OpenAiHttpProvider* provider = nullptr;
-        {
-          std::lock_guard<std::mutex> lock(mutex_);
-          if (shutting_down_.load() || !llm_provider_ || !conversation_ || !game_notes_) {
-            error_out = "ORBIT shutting down";
-            return false;
-          }
-          orbit::ProviderConfig live_cfg = config_.provider;
-          live_cfg.api_key = runtime_api_key_;
-          llm_provider_->update_config(live_cfg);
-          llm_provider_->set_vision_supported(vision_model_capable_.load());
-          provider = llm_provider_.get();
-          req.system_prompt = orbit::build_system_prompt(
-              conversation_->personality(), conversation_->memories(),
-              game_notes_->active_game(), true, true);
-          orbit::ChatMessage user_msg;
-          user_msg.role = orbit::MessageRole::User;
-          user_msg.content = "Briefly describe any notable change in this frame.";
-          req.messages.push_back(std::move(user_msg));
-          req.cancel_flag = cancel_flag;
-        }
-        orbit::ImageAttachment att;
-        att.mime_type = frame.metadata.mime_type;
-        att.label = frame.label;
-        att.encoded_bytes = frame.encoded_bytes;  // Zero-copy shared_ptr handoff.
-        req.images.push_back(std::move(att));
-        const auto resp = provider->complete(req);
-        if (resp.status.state == orbit::EndpointState::Connected && resp.error.empty()) {
-          summary_out = truncate_for_log(resp.text, 120);
-          return true;
-        }
-        error_out = !resp.error.empty() ? resp.error : "Observation inference failed";
+        error_out = !res.diagnostics.reason.empty()
+                        ? res.diagnostics.reason
+                        : (!res.response.error.empty() ? res.response.error
+                                                       : "Observation inference failed");
         return false;
       });
 
@@ -390,6 +346,15 @@ void OrbitApp::sync_runtime_endpoint(std::uint16_t port,
                                        : discovered_model_;
     last_endpoint_status_.message = "Local llama-server ready on 127.0.0.1:" + std::to_string(server_port_);
     set_status_banner_locked("Local inference ready");
+    if (multimodal_) {
+      auto cap = multimodal_->capability();
+      cap.server_serving = true;
+      if (!last_endpoint_status_.active_model.empty()) {
+        cap.model_id = last_endpoint_status_.active_model;
+      }
+      cap.reason.clear();
+      multimodal_->update_capability(cap);
+    }
     if (!was_serving) {
       platform_.log("runtime endpoint ready: 127.0.0.1:" + std::to_string(server_port_) +
                     "/v1 model=" + (loaded_model_hint_.empty() ? "(auto)" : loaded_model_hint_) +
@@ -405,6 +370,12 @@ void OrbitApp::sync_runtime_endpoint(std::uint16_t port,
     if (was_serving) {
       vision_model_capable_.store(false);
       if (llm_provider_) llm_provider_->set_vision_supported(false);
+      if (multimodal_) {
+        orbit::MultimodalCapability cap;
+        cap.server_serving = false;
+        cap.reason = "Local inference endpoint stopped";
+        multimodal_->update_capability(cap);
+      }
       observation_.set_vision_ready(false, "Local inference endpoint stopped");
       platform_.log("runtime endpoint offline; fallback recall active");
     }
@@ -799,6 +770,16 @@ OrbitUiSnapshot OrbitApp::ui_snapshot() const {
   snap.observation_last_received_ms = ost.last_received_timestamp_ms;
   snap.observation_last_processed_ms = ost.last_processed_timestamp_ms;
   snap.observation_reason = ost.status_reason;
+  if (multimodal_) {
+    const auto cap = multimodal_->capability();
+    const auto agg = multimodal_->aggregate_diagnostics();
+    snap.projector_loaded = cap.projector_loaded;
+    snap.projector_id = cap.projector_id;
+    snap.vision_status_reason = cap.reason;
+    snap.multimodal_requests = agg.multimodal_requests;
+    snap.multimodal_fallbacks = agg.text_only_fallbacks;
+    snap.multimodal_cancelled = agg.cancelled_requests;
+  }
   return snap;
 }
 
@@ -838,16 +819,64 @@ orbit::PressureLevel OrbitApp::update_memory_snapshot(const orbit::MemorySnapsho
 }
 
 void OrbitApp::set_model_vision_capable(bool capable) {
-  vision_model_capable_.store(capable);
+  orbit::MultimodalCapability cap;
+  cap.server_serving = server_serving_.load();
+  cap.vision_model_loaded = capable;
+  cap.projector_loaded = capable;
+  cap.architecture_supported = true;
+  cap.image_input_supported = capable;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    cap.model_id = !discovered_model_.empty() ? discovered_model_ : loaded_model_hint_;
+  }
+  cap.reason = capable ? "Vision model ready"
+                       : "No compatible vision model/projector (mmproj) ready";
+  set_multimodal_capability(cap);
+}
+
+void OrbitApp::set_multimodal_capability(const orbit::MultimodalCapability& cap) {
+  const bool ready = cap.is_vision_ready();
+  std::string reason;
+  vision_model_capable_.store(ready);
   {
     std::lock_guard<std::mutex> lock(mutex_);
     if (llm_provider_) {
-      llm_provider_->set_vision_supported(capable);
+      llm_provider_->set_vision_supported(ready);
+    }
+    if (multimodal_) {
+      multimodal_->update_capability(cap);
+      reason = multimodal_->capability().reason;
+    } else {
+      reason = orbit::MultimodalCapability::derive_reason(cap);
     }
   }
-  observation_.set_vision_ready(
-      server_serving_.load() && capable,
-      capable ? "Vision model ready" : "No compatible vision model/projector (mmproj) ready");
+  observation_.set_vision_ready(ready, reason);
+}
+
+orbit::MultimodalCapability OrbitApp::multimodal_capability() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (multimodal_) return multimodal_->capability();
+  return orbit::MultimodalCapability{};
+}
+
+std::string OrbitApp::multimodal_diagnostics() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (multimodal_) return multimodal_->diagnostics_report();
+  return "ORBIT Multimodal Inference Diagnostics\nvision_model_available: no\n";
+}
+
+orbit::MultimodalAggregateDiagnostics OrbitApp::multimodal_aggregate_diagnostics() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (multimodal_) return multimodal_->aggregate_diagnostics();
+  return orbit::MultimodalAggregateDiagnostics{};
+}
+
+orbit::MultimodalInferenceAdapter& OrbitApp::multimodal_adapter() {
+  return *multimodal_;
+}
+
+const orbit::MultimodalInferenceAdapter& OrbitApp::multimodal_adapter() const {
+  return *multimodal_;
 }
 
 void OrbitApp::set_visual_adapter(std::unique_ptr<orbit::IVisualInputAdapter> adapter) {
@@ -1044,6 +1073,49 @@ orbit::PhotoProbeResult OrbitApp::probe_photo_library_read_only() const {
   return photo_probe_.probe_read_only();
 }
 
+orbit::MultimodalInferenceResult OrbitApp::ask_with_visual_context_full(
+    const std::string& user_text,
+    const orbit::MultimodalPromptConfig& cfg,
+    std::int64_t now_ms,
+    std::function<void(const std::string&)> on_delta,
+    const std::vector<orbit::VisualFrame>* explicit_frames,
+    const std::shared_ptr<std::atomic<bool>>& external_cancel) {
+  orbit::MultimodalInferenceResult result;
+  result.response.provider_id = "openai-http";
+  if (!initialized_.load() || shutting_down_.load()) {
+    result.diagnostics.failed = true;
+    result.diagnostics.reason = "ORBIT core is not active";
+    result.response.status.state = orbit::EndpointState::Disconnected;
+    result.response.error = result.diagnostics.reason;
+    return result;
+  }
+
+  std::lock_guard<std::mutex> turn_lock(turn_mutex_);
+  orbit::MultimodalInferenceAdapter* mm = nullptr;
+  std::string sys_prompt;
+  std::vector<orbit::ChatMessage> history;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (shutting_down_.load() || !conversation_ || !multimodal_ || !game_notes_) {
+      result.diagnostics.failed = true;
+      result.diagnostics.reason = "ORBIT core shutting down";
+      result.response.status.state = orbit::EndpointState::Disconnected;
+      result.response.error = result.diagnostics.reason;
+      return result;
+    }
+    mm = multimodal_.get();
+    // Static text-only system prompt + text-only history preserves patch 0104 prefix KV cache.
+    sys_prompt = orbit::build_system_prompt(
+        conversation_->personality(), conversation_->memories(),
+        game_notes_->active_game(), true, true);
+    history = conversation_->build_context_window();
+  }
+
+  const std::int64_t effective_now = now_ms > 0 ? now_ms : steady_now_ms();
+  return mm->infer_interactive(sys_prompt, history, user_text, cfg, effective_now,
+                               std::move(on_delta), explicit_frames, external_cancel);
+}
+
 orbit::InferenceResponse OrbitApp::ask_with_visual_context_sync(
     const std::string& user_text,
     std::size_t max_frames,
@@ -1061,60 +1133,15 @@ orbit::InferenceResponse OrbitApp::ask_with_visual_context_sync(
         "Multimodal input unavailable: no compatible vision model/projector (mmproj) is loaded";
     return resp;
   }
-  const auto frames = visual_buffer_.snapshot_latest(max_frames);
-  if (frames.empty()) {
+  if (visual_buffer_.snapshot_latest(max_frames).empty()) {
     resp.status.state = orbit::EndpointState::ModelUnavailable;
     resp.error = "No visual frames available in buffer";
     return resp;
   }
-
-  std::lock_guard<std::mutex> turn_lock(turn_mutex_);
-  auto ticket = scheduler_.acquire_interactive("visual_chat", true, 2000);
-  if (!ticket.allowed()) {
-    resp.status.state = orbit::EndpointState::Disconnected;
-    resp.error = ticket.reason;
-    return resp;
-  }
-
-  orbit::InferenceRequest req;
-  orbit::OpenAiHttpProvider* provider = nullptr;
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (!conversation_ || !llm_provider_ || !game_notes_) {
-      scheduler_.release(ticket);
-      resp.error = "ORBIT core shutting down";
-      return resp;
-    }
-    orbit::ProviderConfig live_cfg = config_.provider;
-    live_cfg.api_key = runtime_api_key_;
-    llm_provider_->update_config(live_cfg);
-    llm_provider_->set_vision_supported(vision_model_capable_.load());
-    provider = llm_provider_.get();
-
-    req.system_prompt = orbit::build_system_prompt(
-        conversation_->personality(), conversation_->memories(), game_notes_->active_game(), true,
-        true);
-    req.messages = conversation_->build_context_window();
-    orbit::ChatMessage user_msg;
-    user_msg.role = orbit::MessageRole::User;
-    user_msg.content = user_text;
-    req.messages.push_back(std::move(user_msg));
-    req.memories = conversation_->memories();
-    req.active_game = game_notes_->active_game();
-    req.on_delta = std::move(on_delta);
-  }
-  req.images.reserve(frames.size());
-  for (const auto& f : frames) {
-    orbit::ImageAttachment att;
-    att.mime_type = f.metadata.mime_type;
-    att.label = f.label;
-    att.encoded_bytes = f.encoded_bytes;  // Zero-copy shared_ptr handoff.
-    req.images.push_back(std::move(att));
-  }
-
-  resp = provider->complete(req);
-  scheduler_.release(ticket);
-  return resp;
+  orbit::MultimodalPromptConfig cfg;
+  cfg.max_frames = max_frames;
+  cfg.allow_text_only_fallback = false;
+  return ask_with_visual_context_full(user_text, cfg, 0, std::move(on_delta)).response;
 }
 
 orbit::InferenceResponse OrbitApp::run_background_visual_check_sync(
@@ -1144,7 +1171,7 @@ orbit::InferenceResponse OrbitApp::run_background_visual_check_sync(
         "Multimodal input unavailable: no compatible vision model/projector (mmproj) is loaded";
     return resp;
   }
-  const auto frames = visual_buffer_.snapshot_latest(max_frames);
+  const auto frames = visual_buffer_.snapshot_latest(max_frames > 0 ? 1 : 0);
   if (frames.empty()) {
     resp.status.state = orbit::EndpointState::ModelUnavailable;
     resp.error = "No visual frames available for background check";
@@ -1158,40 +1185,26 @@ orbit::InferenceResponse OrbitApp::run_background_visual_check_sync(
     return resp;
   }
 
-  orbit::InferenceRequest req;
-  orbit::OpenAiHttpProvider* provider = nullptr;
+  orbit::MultimodalInferenceAdapter* mm = nullptr;
+  std::string sys_prompt;
   {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (!conversation_ || !llm_provider_ || !game_notes_) {
+    if (!conversation_ || !multimodal_ || !game_notes_) {
       scheduler_.release(ticket);
       resp.error = "ORBIT core shutting down";
       return resp;
     }
-    orbit::ProviderConfig live_cfg = config_.provider;
-    live_cfg.api_key = runtime_api_key_;
-    llm_provider_->update_config(live_cfg);
-    llm_provider_->set_vision_supported(vision_model_capable_.load());
-    provider = llm_provider_.get();
-
-    req.system_prompt = orbit::build_system_prompt(
-        conversation_->personality(), conversation_->memories(), game_notes_->active_game(), true,
-        true);
-    orbit::ChatMessage user_msg;
-    user_msg.role = orbit::MessageRole::User;
-    user_msg.content = prompt;
-    req.messages.push_back(std::move(user_msg));
-    req.cancel_flag = ticket.cancel_flag;
-  }
-  req.images.reserve(frames.size());
-  for (const auto& f : frames) {
-    orbit::ImageAttachment att;
-    att.mime_type = f.metadata.mime_type;
-    att.label = f.label;
-    att.encoded_bytes = f.encoded_bytes;
-    req.images.push_back(std::move(att));
+    mm = multimodal_.get();
+    sys_prompt = orbit::build_system_prompt(
+        conversation_->personality(), conversation_->memories(),
+        game_notes_->active_game(), true, true);
   }
 
-  resp = provider->complete(req);
+  orbit::MultimodalPromptConfig cfg;
+  cfg.max_frames = 1;
+  cfg.allow_text_only_fallback = false;
+  const std::int64_t now_ms = frames.back().timestamp_ms > 0 ? frames.back().timestamp_ms : steady_now_ms();
+  resp = mm->infer_background(sys_prompt, prompt, frames.back(), ticket.cancel_flag, cfg, now_ms).response;
   scheduler_.release(ticket);
   return resp;
 }
@@ -1325,6 +1338,9 @@ std::string OrbitApp::write_status_report_locked() const {
     oss << "last_reply:\n" << last_assistant_reply_ << "\n";
   }
   oss << "\n" << resources_.diagnostics_report();
+  if (multimodal_) {
+    oss << "\n" << multimodal_->diagnostics_report();
+  }
   return oss.str();
 }
 

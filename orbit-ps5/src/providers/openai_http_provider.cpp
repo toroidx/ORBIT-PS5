@@ -85,10 +85,32 @@ std::vector<std::string> OpenAiHttpProvider::parse_models_json(const std::string
   return out;
 }
 
+bool extract_usage_tokens(const json::Value& root,
+                          std::uint64_t* prompt_tokens_out,
+                          std::uint64_t* completion_tokens_out,
+                          bool* usage_reported_out) {
+  const auto* usage = root.get("usage");
+  if (!usage || !usage->is_object()) return false;
+  bool any = false;
+  if (const auto* pt = usage->get("prompt_tokens"); pt && pt->is_number() && pt->num_val >= 0.0) {
+    if (prompt_tokens_out) *prompt_tokens_out = static_cast<std::uint64_t>(pt->num_val);
+    any = true;
+  }
+  if (const auto* ct = usage->get("completion_tokens"); ct && ct->is_number() && ct->num_val >= 0.0) {
+    if (completion_tokens_out) *completion_tokens_out = static_cast<std::uint64_t>(ct->num_val);
+    any = true;
+  }
+  if (any && usage_reported_out) *usage_reported_out = true;
+  return any;
+}
+
 bool OpenAiHttpProvider::parse_sse_delta(const std::string& line,
                                          std::string& delta_out,
                                          bool& done_out,
-                                         std::string* model_out) {
+                                         std::string* model_out,
+                                         std::uint64_t* prompt_tokens_out,
+                                         std::uint64_t* completion_tokens_out,
+                                         bool* usage_reported_out) {
   delta_out.clear();
   done_out = false;
   if (model_out) model_out->clear();
@@ -104,6 +126,8 @@ bool OpenAiHttpProvider::parse_sse_delta(const std::string& line,
   if (model_out) {
     *model_out = parsed.value.get_string("model");
   }
+  (void)extract_usage_tokens(parsed.value, prompt_tokens_out, completion_tokens_out,
+                             usage_reported_out);
   const auto* choices = parsed.value.get("choices");
   if (!choices || !choices->is_array() || choices->arr_val.empty()) return false;
   const auto& first = choices->arr_val.front();
@@ -223,6 +247,18 @@ InferenceResponse OpenAiHttpProvider::complete(const InferenceRequest& request) 
     }));
   }
 
+  std::size_t valid_image_count = 0;
+  for (const auto& img : request.images) {
+    if (!img.encoded_bytes || img.encoded_bytes->empty()) continue;
+    if (img.mime_type != "image/jpeg" && img.mime_type != "image/png") continue;
+    ++valid_image_count;
+  }
+  if (has_images && valid_image_count == 0) {
+    out.status.state = EndpointState::ModelUnavailable;
+    out.error = "Multimodal input rejected: no valid JPEG/PNG image attachments supplied";
+    return out;
+  }
+
   auto build_multimodal_content = [&](const std::string& text) -> json::Value {
     std::vector<json::Value> parts;
     if (!text.empty()) {
@@ -290,6 +326,9 @@ InferenceResponse OpenAiHttpProvider::complete(const InferenceRequest& request) 
     std::string streamed_text;
     std::string streamed_model;
     bool stream_done = false;
+    std::uint64_t streamed_prompt_tokens = 0;
+    std::uint64_t streamed_completion_tokens = 0;
+    bool streamed_usage_reported = false;
 
     HttpRequest req;
     req.method = "POST";
@@ -307,7 +346,9 @@ InferenceResponse OpenAiHttpProvider::complete(const InferenceRequest& request) 
         std::string delta;
         std::string chunk_model;
         bool done = false;
-        const bool parsed_ok = parse_sse_delta(line, delta, done, &chunk_model);
+        const bool parsed_ok =
+            parse_sse_delta(line, delta, done, &chunk_model, &streamed_prompt_tokens,
+                            &streamed_completion_tokens, &streamed_usage_reported);
         if (streamed_model.empty() && !chunk_model.empty()) {
           streamed_model = chunk_model;
         }
@@ -388,6 +429,9 @@ InferenceResponse OpenAiHttpProvider::complete(const InferenceRequest& request) 
       out.ok = true;
       out.text = streamed_text;
       out.model_id = resolved_model;
+      out.prompt_tokens = streamed_prompt_tokens;
+      out.completion_tokens = streamed_completion_tokens;
+      out.usage_reported = streamed_usage_reported;
       out.status.state = EndpointState::Connected;
       out.status.active_model = out.model_id;
       out.status.message = stream_done ? "Stream completed" : "Stream ended";
@@ -436,6 +480,8 @@ InferenceResponse OpenAiHttpProvider::complete(const InferenceRequest& request) 
             : (!discovered_model_.empty()
                    ? discovered_model_
                    : (!json_model.empty() ? json_model : "server-default"));
+    (void)extract_usage_tokens(parsed.value, &out.prompt_tokens, &out.completion_tokens,
+                               &out.usage_reported);
     if (request.on_delta) request.on_delta(text);
     out.ok = true;
     out.text = text;

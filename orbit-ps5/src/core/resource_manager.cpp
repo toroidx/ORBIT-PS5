@@ -523,6 +523,9 @@ std::string ResourceManager::diagnostics_report() const {
         << "model_budget_state: " << format_budget_bytes(s.budget.state_bytes) << "\n"
         << "model_budget_reserve: " << format_budget_bytes(s.budget.reserve_bytes) << "\n"
         << "model_budget_ui_overhead: " << format_budget_bytes(s.budget.ui_overhead_bytes) << "\n"
+        << "model_budget_image_buffers: " << format_budget_bytes(s.budget.image_buffer_bytes) << "\n"
+        << "model_budget_temp_inference: " << format_budget_bytes(s.budget.temp_inference_bytes) << "\n"
+        << "model_budget_background_obs: " << format_budget_bytes(s.budget.background_observation_bytes) << "\n"
         << "model_budget_total: " << format_budget_bytes(s.budget.total_planned_bytes()) << "\n"
         << "model_budget_ctx: " << s.budget.ctx_tokens << " (" << s.budget.kv_type
         << ", ub=" << s.budget.ubatch << ", mtp=" << (s.budget.mtp_enabled ? "on" : "off") << ")\n";

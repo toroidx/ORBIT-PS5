@@ -293,6 +293,35 @@ int main() {
   assert(status_file.find(secret_key) == std::string::npos);
   pass("Async worker ask, UiFrameModel snapshot & secret-free status file");
 
+  // Phase 2.4D: OrbitApp multimodal capability, UI snapshot & zero-leak verification.
+  orbit::MultimodalCapability mm_cap;
+  mm_cap.server_serving = true;
+  mm_cap.vision_model_loaded = true;
+  mm_cap.projector_loaded = false;  // Simulate loaded model without mmproj.
+  mm_cap.architecture_supported = true;
+  mm_cap.image_input_supported = false;
+  mm_cap.model_id = "qwen3.5-0.8b-mock-gguf";
+  mm_cap.model_architecture = "qwen35";
+  app.set_multimodal_capability(mm_cap);
+  const auto snap_no_mm = app.ui_snapshot();
+  assert(!snap_no_mm.vision_model_ready);
+  assert(!snap_no_mm.projector_loaded);
+  assert(snap_no_mm.vision_status_reason.find("mmproj") != std::string::npos);
+
+  orbit::MultimodalPromptConfig mm_cfg;
+  mm_cfg.allow_text_only_fallback = true;
+  const auto mm_res = app.ask_with_visual_context_full("Describe screen", mm_cfg, 1000);
+  assert(mm_res.response.ok);
+  assert(app.ui_snapshot().multimodal_fallbacks == 0);  // No frames buffered yet.
+  assert(app.multimodal_diagnostics().find("projector_available: no") != std::string::npos);
+  assert(app.write_status_file(err));
+  const std::string mm_status_file = read_file(root + "/orbit_runtime_status.txt");
+  assert(mm_status_file.find("ORBIT Multimodal Inference Diagnostics") != std::string::npos);
+  assert(mm_status_file.find("data:image/") == std::string::npos);
+  assert(mm_status_file.find(secret_key) == std::string::npos);
+  assert(read_file(root + "/orbit_memory.json").find("data:image/") == std::string::npos);
+  pass("OrbitApp multimodal capability, diagnostics & zero image/secret leak check");
+
   // Clean shutdown + config secrecy re-check.
   app.shutdown();
   assert(!app.is_initialized());

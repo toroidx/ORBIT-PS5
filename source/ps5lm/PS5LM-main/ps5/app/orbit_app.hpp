@@ -28,6 +28,7 @@
 #include "core/visual_input.hpp"
 #include "orbit_ps5_adapter.hpp"
 #include "platform/platform_interfaces.hpp"
+#include "providers/multimodal_adapter.hpp"
 #include "providers/offline_fallback_provider.hpp"
 #include "providers/openai_http_provider.hpp"
 #include "providers/posix_http_transport.hpp"
@@ -78,6 +79,13 @@ struct OrbitUiSnapshot {
   std::int64_t observation_last_received_ms = 0;
   std::int64_t observation_last_processed_ms = 0;
   std::string observation_reason = "Observation disabled";
+  // Phase 2.4D multimodal capability & aggregate counters (no image bytes).
+  bool projector_loaded = false;
+  std::string projector_id;
+  std::string vision_status_reason = "No compatible vision model/projector (mmproj) loaded";
+  std::uint64_t multimodal_requests = 0;
+  std::uint64_t multimodal_fallbacks = 0;
+  std::uint64_t multimodal_cancelled = 0;
 };
 
 // Single application shell owning ORBIT state, config, memory, game notes,
@@ -209,15 +217,21 @@ class OrbitApp {
       const std::string& prompt,
       std::size_t max_frames = 1);
 
-  // Phase 2.4C central observation controller (background sampling + preemption).
-  bool start_observation(std::string* reason_out = nullptr);
-  void pause_observation();
-  bool resume_observation(std::string* reason_out = nullptr);
-  void stop_observation();
-  void set_observation_interval_ms(std::uint32_t interval_ms);
+  // Phase 2.4D multimodal inference capability & diagnostics.
+  void set_multimodal_capability(const orbit::MultimodalCapability& cap);
+  orbit::MultimodalCapability multimodal_capability() const;
+  orbit::MultimodalInferenceResult ask_with_visual_context_full(
+      const std::string& user_text,
+      const orbit::MultimodalPromptConfig& cfg,
+      std::int64_t now_ms = 0,
+      std::function<void(const std::string&)> on_delta = nullptr,
+      const std::vector<orbit::VisualFrame>* explicit_frames = nullptr,
+      const std::shared_ptr<std::atomic<bool>>& external_cancel = nullptr);
+  std::string multimodal_diagnostics() const;
+  orbit::MultimodalAggregateDiagnostics multimodal_aggregate_diagnostics() const;
+  orbit::MultimodalInferenceAdapter& multimodal_adapter();
+  const orbit::MultimodalInferenceAdapter& multimodal_adapter() const;
 
-  orbit::ObservationController& observation() { return observation_; }
-  const orbit::ObservationController& observation() const { return observation_; }
   // Phase 2.4C central observation controller (background sampling + preemption).
   bool start_observation(std::string* reason_out = nullptr);
   void pause_observation();
@@ -289,6 +303,7 @@ class OrbitApp {
   orbit::ResourceManager resources_{orbit::UnloadStrategy::RestartProcessLoadExec};
   orbit::InferenceScheduler scheduler_{resources_};
   orbit::VisualContextBuffer visual_buffer_{&resources_};
+  std::unique_ptr<orbit::MultimodalInferenceAdapter> multimodal_;
   orbit::ObservationController observation_{resources_, scheduler_, visual_buffer_};
   std::shared_ptr<orbit::IVisualInputAdapter> visual_adapter_;
   orbit::PhotoLibraryProbe photo_probe_{"/user/av_contents/photo"};

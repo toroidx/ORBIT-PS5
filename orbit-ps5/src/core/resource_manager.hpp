@@ -56,13 +56,18 @@ struct ModelBudget {
   std::uint64_t state_bytes = 0;
   std::uint64_t reserve_bytes = 0;
   std::uint64_t ui_overhead_bytes = 0;
+  std::uint64_t image_buffer_bytes = 0;
+  std::uint64_t temp_inference_bytes = 0;
+  std::uint64_t background_observation_bytes = 0;
   std::uint32_t ctx_tokens = 0;
   std::uint32_t ubatch = 0;
   std::string kv_type;
   bool mtp_enabled = false;
 
   std::uint64_t total_planned_bytes() const {
-    return weights_bytes + mmproj_bytes + kv_bytes + state_bytes + reserve_bytes + ui_overhead_bytes;
+    return weights_bytes + mmproj_bytes + kv_bytes + state_bytes + reserve_bytes +
+           ui_overhead_bytes + image_buffer_bytes + temp_inference_bytes +
+           background_observation_bytes;
   }
 };
 

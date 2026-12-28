@@ -24,6 +24,7 @@ set(ORBIT_CORE_SOURCES
     src/core/observation_controller.cpp
     src/providers/posix_http_transport.cpp
     src/providers/openai_http_provider.cpp
+    src/providers/multimodal_adapter.cpp
 )
 
 add_library(orbit_core STATIC ${ORBIT_CORE_SOURCES})
@@ -56,6 +57,9 @@ if(ORBIT_BUILD_TESTS)
     add_executable(observation_controller_tests tests/observation_controller_tests.cpp)
     target_link_libraries(observation_controller_tests PRIVATE orbit_core Threads::Threads)
     add_test(NAME observation_controller_tests COMMAND observation_controller_tests)
+    add_executable(multimodal_adapter_tests tests/multimodal_adapter_tests.cpp)
+    target_link_libraries(multimodal_adapter_tests PRIVATE orbit_core Threads::Threads)
+    add_test(NAME multimodal_adapter_tests COMMAND multimodal_adapter_tests)
 endif()
 
 if(ORBIT_BUILD_PS5_STUB)

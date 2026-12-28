@@ -680,6 +680,43 @@ void write_report(ReportJob job) {
 std::atomic<int> g_server_rc{ -1 };   // llama-server's exit code once it returns; -1 while it runs
 std::vector<std::string> g_server_args;
 
+struct LoadedRuntimeMeta {
+    bool        valid = false;
+    std::string model_label;
+    std::string model_arch;
+    std::string mmproj_path;
+    std::string projector_type;
+    bool        causal = false;
+    uint64_t    weights_bytes = 0;
+    uint64_t    mmproj_bytes = 0;
+    uint64_t    kv_bytes = 0;
+    uint64_t    state_bytes = 0;
+    uint64_t    reserve_bytes = 0;
+    uint32_t    ctx = 0;
+    uint32_t    ubatch = 0;
+    uint32_t    image_max_tokens = 0;
+    std::string kv_type;
+    bool        mtp = false;
+};
+std::mutex        g_loaded_meta_mutex;
+LoadedRuntimeMeta g_loaded_meta;
+
+static uint32_t parse_u32_flag(const std::vector<std::string> & args, const char * flag) {
+    const auto it = std::find(args.begin(), args.end(), flag);
+    if (it == args.end() || it + 1 == args.end()) return 0;
+    try {
+        return static_cast<uint32_t>(std::stoul(*(it + 1)));
+    } catch (...) {
+        return 0;
+    }
+}
+
+static uint64_t stat_file_bytes(const std::string & path) {
+    if (path.empty()) return 0;
+    struct stat st{};
+    return (stat(path.c_str(), &st) == 0 && st.st_size > 0) ? static_cast<uint64_t>(st.st_size) : 0;
+}
+
 void * run_server(void *) {
     std::vector<char *> argv;
     argv.push_back(const_cast<char *>("llama-server"));
@@ -810,7 +847,8 @@ struct Models {
     }
 
     // The arguments for a model: the planner's, or app-args.txt's verbatim.
-    std::vector<std::string> args_for(const std::string & path, Live & model_part) {
+    std::vector<std::string> args_for(const std::string & path, Live & model_part,
+                                      LoadedRuntimeMeta * meta_out = nullptr) {
         const ModelInfo m = read_model_info(path);
         const Plan p = plan_model(m, budget_gib, settings.ctx_cap, kv_force(), kPromptUbatchAuto,
                                   settings.disk_cache.c_str(), settings.disk_cache_mib, prompt_cache_dir().c_str());
@@ -826,6 +864,27 @@ struct Models {
         model_part.ctx         = p.ctx;
         model_part.kv_type     = p.kv_type;
         model_part.kv_gib      = p.kv_gib;
+        if (meta_out != nullptr && p.fits) {
+            constexpr double kGiB = 1073741824.0;
+            LoadedRuntimeMeta meta;
+            meta.valid         = true;
+            meta.model_label   = model_part.model_label;
+            meta.model_arch    = m.arch;
+            meta.mmproj_path   = m.mmproj;
+            meta.projector_type = m.projector_type;
+            meta.causal        = causal_projector(m.projector_type);
+            meta.weights_bytes = m.file_bytes;
+            meta.mmproj_bytes  = m.mmproj_bytes;
+            meta.kv_bytes      = p.kv_gib > 0.0 ? static_cast<uint64_t>(p.kv_gib * kGiB) : 0;
+            meta.state_bytes   = p.state_gib > 0.0 ? static_cast<uint64_t>(p.state_gib * kGiB) : m.state_bytes;
+            meta.reserve_bytes = p.reserve_gib > 0.0 ? static_cast<uint64_t>(p.reserve_gib * kGiB) : 0;
+            meta.ctx           = p.ctx;
+            meta.ubatch        = p.ubatch;
+            meta.image_max_tokens = parse_u32_flag(p.args, "--image-max-tokens");
+            meta.kv_type       = p.kv_type;
+            meta.mtp           = p.mtp;
+            *meta_out = std::move(meta);
+        }
         if (p.fits && p.stream_rows) {
             // Respect any explicit overrides in env.txt (overwrite = 0).
             setenv("LLAMA_STREAM_ROWS", "1", 0);
@@ -1283,6 +1342,7 @@ int main(int, char **) {
         // once, else the default model when Settings asks for it at launch. A
         // plain launch otherwise loads nothing and opens the library.
         Live model_part;
+        LoadedRuntimeMeta loaded_meta;
         std::vector<std::string> args = read_lines(g_files.args);
         std::string path;
         if (!args.empty()) {
@@ -1294,6 +1354,24 @@ int main(int, char **) {
             model_part.model_gib = info.file_bytes / 1073741824.0;
             model_part.model_file = path;
             model_part.args = args;
+            loaded_meta.valid = !path.empty();
+            loaded_meta.model_label = model_part.model_label;
+            loaded_meta.model_arch = info.arch;
+            loaded_meta.projector_type = info.projector_type;
+            loaded_meta.causal = causal_projector(info.projector_type);
+            loaded_meta.weights_bytes = info.file_bytes;
+            loaded_meta.state_bytes = info.state_bytes;
+            loaded_meta.ctx = parse_u32_flag(args, "-c");
+            loaded_meta.ubatch = parse_u32_flag(args, "-ub");
+            loaded_meta.image_max_tokens = parse_u32_flag(args, "--image-max-tokens");
+            const auto mm_arg = std::find(args.begin(), args.end(), "--mmproj");
+            if (mm_arg != args.end() && mm_arg + 1 != args.end()) {
+                loaded_meta.mmproj_path = *(mm_arg + 1);
+                loaded_meta.mmproj_bytes = stat_file_bytes(loaded_meta.mmproj_path);
+                if (loaded_meta.mmproj_bytes == 0) {
+                    loaded_meta.mmproj_bytes = info.mmproj_bytes;
+                }
+            }
             ps5lm::log_line("app-args.txt overrides the planner\n");
         } else {
             auto chosen = read_lines(g_files.choice);
@@ -1307,7 +1385,7 @@ int main(int, char **) {
                 }
             }
             if (!path.empty()) {
-                args = models.args_for(path, model_part);
+                args = models.args_for(path, model_part, &loaded_meta);
             }
         }
         // A projector this llama.cpp cannot read stops the server (#15); the
@@ -1319,7 +1397,19 @@ int main(int, char **) {
                 ps5lm::log_line("loading without %s\n", mm + 1 != args.end() ? (mm + 1)->c_str() : "the projector");
                 args.erase(mm, std::min(mm + 2, args.end()));
                 model_part.args = args;
+                loaded_meta.mmproj_path.clear();
+                loaded_meta.mmproj_bytes = 0;
+                loaded_meta.image_max_tokens = 0;
             }
+        }
+        if (std::find(args.begin(), args.end(), "--mmproj") == args.end()) {
+            loaded_meta.mmproj_path.clear();
+            loaded_meta.mmproj_bytes = 0;
+            loaded_meta.image_max_tokens = 0;
+        }
+        {
+            std::lock_guard<std::mutex> lock(g_loaded_meta_mutex);
+            g_loaded_meta = loaded_meta;
         }
         log_memory("before loading");
         if (!args.empty()) {
@@ -1448,6 +1538,60 @@ int main(int, char **) {
             const std::string  env_key     = env_key_raw ? env_key_raw : "";
             const std::string  active_key  = own_api_key(models.settings, g_server_args, env_key);
             orbit_app.sync_runtime_endpoint(static_cast<std::uint16_t>(kPort), live.model_label, active_key, serving);
+
+            LoadedRuntimeMeta meta;
+            {
+                std::lock_guard<std::mutex> lock(g_loaded_meta_mutex);
+                meta = g_loaded_meta;
+            }
+            const bool has_mmproj_arg =
+                std::find(g_server_args.begin(), g_server_args.end(), "--mmproj") != g_server_args.end();
+            const uint32_t live_image_cap = parse_u32_flag(g_server_args, "--image-max-tokens");
+
+            orbit::MultimodalCapability cap;
+            cap.server_serving = serving;
+            cap.vision_model_loaded = serving && !live.model_label.empty();
+            cap.model_id = live.model_label;
+            cap.model_architecture = !live.model_arch.empty() ? live.model_arch : meta.model_arch;
+            cap.architecture_supported =
+                orbit::MultimodalCapability::is_architecture_multimodal_candidate(cap.model_architecture);
+            cap.projector_loaded = serving && has_mmproj_arg;
+            cap.projector_id = has_mmproj_arg ? base_name(meta.mmproj_path) : std::string();
+            cap.projector_type = has_mmproj_arg ? meta.projector_type : std::string();
+            cap.projector_bytes = has_mmproj_arg ? meta.mmproj_bytes : 0;
+            cap.causal_projector = has_mmproj_arg && meta.causal;
+            cap.image_max_tokens = has_mmproj_arg
+                                       ? (live_image_cap > 0 ? live_image_cap : meta.image_max_tokens)
+                                       : 0;
+            cap.image_input_supported =
+                cap.server_serving && cap.vision_model_loaded && cap.projector_loaded &&
+                cap.architecture_supported;
+            cap.reason.clear();
+            orbit_app.set_multimodal_capability(cap);
+
+            if (serving && meta.valid) {
+                constexpr std::uint64_t kMiB = 1024ull * 1024ull;
+                orbit::ModelBudget budget;
+                budget.active = true;
+                budget.model_label = live.model_label;
+                budget.weights_bytes = meta.weights_bytes;
+                budget.mmproj_bytes = has_mmproj_arg ? meta.mmproj_bytes : 0;
+                budget.kv_bytes = meta.kv_bytes;
+                budget.state_bytes = meta.state_bytes;
+                budget.reserve_bytes = meta.reserve_bytes;
+                // Budgeted overheads (strictly separate from measured hardware telemetry).
+                budget.ui_overhead_bytes = 350ull * kMiB;
+                budget.image_buffer_bytes = 8ull * kMiB;
+                budget.temp_inference_bytes = has_mmproj_arg ? 16ull * kMiB : 0;
+                budget.background_observation_bytes = has_mmproj_arg ? 8ull * kMiB : 0;
+                budget.ctx_tokens = meta.ctx;
+                budget.ubatch = meta.ubatch;
+                budget.kv_type = meta.kv_type;
+                budget.mtp_enabled = meta.mtp;
+                orbit_app.set_model_budget(budget);
+            } else if (!serving) {
+                orbit_app.clear_model_budget();
+            }
         }
         if (serving && !was_serving) {
             notify(live.decision.empty() ? "ORBIT: ready, serving local inference on this network" : "ORBIT: ready for decisions at /v1/systemone");
