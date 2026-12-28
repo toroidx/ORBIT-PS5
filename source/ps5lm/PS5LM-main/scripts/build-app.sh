@@ -188,6 +188,11 @@ for rel in \
         extra=("${orbit_vis_flags[@]}")
     fi
     cxx -fexceptions -fcxx-exceptions -I "$orbit_core/src" "${extra[@]}" -c "$orbit_core/$rel" -o "$out_o"
+    if [ "$rel" = "src/core/visual_input.cpp" ] &&
+        "$sdk/bin/llvm-nm" --defined-only -g "$out_o" | grep -qE '[[:space:]]stbi_'; then
+        echo "build-app: visual_input.cpp exports global stbi_* symbols (would collide with libmtmd.a)" >&2
+        exit 2
+    fi
     orbit_objs+=("$out_o")
 done
 cxx -fexceptions -fcxx-exceptions -I "$orbit_core/src" -I "$root/ps5/app" \
