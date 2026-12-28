@@ -21,6 +21,7 @@ set(ORBIT_CORE_SOURCES
     src/core/visual_input.cpp
     src/core/lan_frame_ingest.cpp
     src/core/inference_scheduler.cpp
+    src/core/observation_controller.cpp
     src/providers/posix_http_transport.cpp
     src/providers/openai_http_provider.cpp
 )
@@ -52,6 +53,9 @@ if(ORBIT_BUILD_TESTS)
     add_executable(visual_input_tests tests/visual_input_tests.cpp)
     target_link_libraries(visual_input_tests PRIVATE orbit_core Threads::Threads)
     add_test(NAME visual_input_tests COMMAND visual_input_tests)
+    add_executable(observation_controller_tests tests/observation_controller_tests.cpp)
+    target_link_libraries(observation_controller_tests PRIVATE orbit_core Threads::Threads)
+    add_test(NAME observation_controller_tests COMMAND observation_controller_tests)
 endif()
 
 if(ORBIT_BUILD_PS5_STUB)

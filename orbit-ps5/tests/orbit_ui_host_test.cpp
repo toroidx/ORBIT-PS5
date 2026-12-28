@@ -270,12 +270,51 @@ int main() {
     assert(done.visible_messages[0].content == "Stream test");
     assert(done.visible_messages[1].content == "Chunk one complete.");
     assert(!done.visible_messages[1].is_fallback);
+    assert(done.observation_state == orbit::ObservationState::Disabled);
     pass("OrbitApp::ui_snapshot() exposes live streaming deltas then finalizes history");
 
     app.shutdown();
     remove_temp_dir(root);
   }
 
-  std::cout << "All " << g_passed << " ORBIT Phase 2.2A UI host tests passed!\n";
+  // 4. Phase 2.4C observation status derivation & timestamp formatting.
+  {
+    orbit::ps5::OrbitUiSnapshot snap;
+    snap.observation_state = orbit::ObservationState::Disabled;
+    auto v = ui::derive_visual_status(snap);
+    assert(v.badge == "Observe: Off" && !v.is_active && !v.is_error);
+
+    snap.observation_state = orbit::ObservationState::Paused;
+    v = ui::derive_visual_status(snap);
+    assert(v.badge == "Observe: Paused" && v.is_warning && !v.is_active);
+
+    snap.observation_state = orbit::ObservationState::Observing;
+    v = ui::derive_visual_status(snap);
+    assert(v.badge == "Observe: Active" && v.is_active && !v.is_warning);
+
+    snap.observation_elevated_pressure = true;
+    v = ui::derive_visual_status(snap);
+    assert(v.badge == "Observe: Active (reduced)" && v.is_active && v.is_warning);
+    snap.observation_elevated_pressure = false;
+
+    snap.observation_state = orbit::ObservationState::Processing;
+    v = ui::derive_visual_status(snap);
+    assert(v.badge == "Observe: Processing" && v.is_active);
+
+    snap.observation_state = orbit::ObservationState::Unavailable;
+    v = ui::derive_visual_status(snap);
+    assert(v.badge == "Observe: Unavailable" && v.is_error);
+
+    snap.observation_state = orbit::ObservationState::MemoryLimited;
+    snap.observation_memory_limited = true;
+    v = ui::derive_visual_status(snap);
+    assert(v.badge == "Observe: Low mem" && v.state_label == "Memory Limited" && v.is_warning);
+
+    assert(ui::format_observation_timestamp(0) == "none");
+    assert(ui::format_observation_timestamp(3661000) == "01:01:01");
+    pass("derive_visual_status() covers all 6 ObservationController states honestly");
+  }
+
+  std::cout << "All " << g_passed << " ORBIT Phase 2.2A/2.4C UI host tests passed!\n";
   return 0;
 }

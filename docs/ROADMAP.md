@@ -3,8 +3,8 @@
 Each phase produces a **buildable, testable milestone**. Do not advance past a blocking hardware verification gate without recording real console measurements.
 
 > **Target Console:** PS5 Digital Edition · Firmware **14.42** (**Launch & 7-page Native UI VERIFIED**; model loading/inference & retail-game coexistence **NOT YET VERIFIED**)  
-> **Current Position:** **Phase 2.3 — Model Intelligence, Runtime Audit & Resource Manager** (`docs/PHASE_2_3_MODEL_RUNTIME_REPORT.md`).  
-> **5-Tier Verification Status:** (1) Desktop host tests: **PASS** · (2) PS5 cross-build: **PASS (Run #6; rerun pending for Phase 2.3D Resource Manager)** · (3) Actual PS5 FW 14.42 launch & native UI: **PASS** · (4) Model loading & inference on FW 14.42: **NOT YET VERIFIED** · (5) Retail-game coexistence: **NOT YET VERIFIED**.
+> **Current Position:** **Phase 2.4C — Observation Controller & Background Observation** (`docs/PHASE_2_4C_OBSERVATION_CONTROLLER_REPORT.md`, local only — not synced; **v0.2.2 / `01.002.002` unchanged**).  
+> **5-Tier Verification Status:** (1) Desktop host tests: **PASS (incl. Phase 2.4B.1 6/6 & Phase 2.4C 6/6)** · (2) PS5 cross-build: **PASS (Run #6; rerun pending for Phase 2.3D + 2.4B/2.4B.1/2.4C)** · (3) Actual PS5 FW 14.42 launch & native UI: **PASS** · (4) Model loading, `mmproj`, LAN upload & background observation on FW 14.42: **NOT YET VERIFIED** · (5) Retail-game coexistence: **NOT YET VERIFIED**.
 
 ---
 
@@ -130,8 +130,13 @@ Each phase produces a **buildable, testable milestone**. Do not advance past a b
 - **2.3B Runtime/Vulkan Audit:** Confirmed pinned `llama.cpp` `d2bceda3d` + 75 PS5LM patches already support `qwen3_5` hybrid Gated DeltaNet + MTP + Qwen VL vision.
 - **2.3C Memory Budget & Benchmark Plan:** Documented honest budgeted vs measured direct-pool breakdown (`12.1875 GiB` pool) and ascending FW 14.42 benchmark sequence (`0.8B` → `9B` → `27B` → `mmproj`).
 - **2.3D Resource Manager (Implemented):** Central portable C++17 manager with explicit measured-vs-budgeted telemetry, pressure hysteresis, KV context clamping, single-slot GPU scheduler, vision buffer reuse/purge, cleanup hooks, and `RestartProcessLoadExec` safe unload planning.
-- **Phases 2.4–2.8 (Roadmap Design Only — Not Implemented):**
-  - **2.4** Real-Time Visual Intelligence (`2.4A–2.4E`; foreground app cannot automatically read retail game framebuffer).
+- **Phase 2.4 — Controlled Visual Input (`2.4A` Audit & `2.4B` / `2.4B.1` / `2.4C` HOST-TESTED — CI & FW 14.42 PENDING):**
+  - `2.4A` Feasibility Audit: `docs/PHASE_2_4A_CAPTURE_AND_HYBRID_AUDIT.md` (complete).
+  - `2.4B` Visual Input Implementation: `docs/PHASE_2_4B_VISUAL_INPUT_REPORT.md` (capture adapter, LAN upload, rolling buffer, multimodal gate, priority scheduler).
+  - `2.4B.1` Visual Input Hardening: `docs/PHASE_2_4B_1_HARDENING_REPORT.md` (full PNG CRC-32/DEFLATE/Adler-32, strict JPEG Huffman/framing + CI `ORBIT_HAVE_STB_IMAGE` hook, CSPRNG `0600` token rotation/invalidation, private/loopback bind default, rate limits, RAII temp cleanup, thread-safe `shared_ptr` adapter, plain-HTTP trusted-LAN-only disclosure).
+  - `2.4C` Observation Controller & Background Observation: `docs/PHASE_2_4C_OBSERVATION_CONTROLLER_REPORT.md` (6-state lifecycle controller, deduplication, coarse scene-change signal-only event candidates, cancellable background worker, user-priority preemption, memory-pressure degradation, secret-free diagnostics, DualSense Settings → Observation UI controls).
+  - Foreground app cannot automatically read another running retail game's framebuffer; retail-game coexistence remains unsupported/unverified.
+- **Phases 2.5–2.8 (Roadmap Design Only — Not Implemented):**
   - **2.5** Game Knowledge & Retrieval (structured guides/checklists + lightweight local retrieval).
   - **2.6** Persistent Memory (compaction, relevance scoring, pinned facts, backup/export).
   - **2.7** Voice & Audio (LAN Web Speech, TV `AudioOut` chimes, isolated DualSense speaker/mic FW 14.42 probe).

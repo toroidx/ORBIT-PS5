@@ -72,6 +72,7 @@ constexpr int          kMarketChipCount = 7;
 // ---- Settings -------------------------------------------------------------------
 
 enum class Setting : int { orbit_tone, orbit_endpoint, orbit_storage,
+                           obs_status, obs_frames, obs_timestamps, obs_interval, obs_start, obs_pause_resume, obs_stop,
                            auto_load, default_model, ctx_cap, kv_type, disk_cache, disk_cache_mib,
                            sounds, tools, introspect, scratch_limit, clear_scratch, download_dir, api_key,
                            storage, debug_report, report_kernel_log };
@@ -84,7 +85,7 @@ struct SettingRow {
 
 struct SettingCategory {
     const char * name;
-    SettingRow   rows[4];
+    SettingRow   rows[7];
     int          count;
 };
 
@@ -94,6 +95,15 @@ constexpr SettingCategory kCategories[] = {
         { Setting::orbit_endpoint, "Loopback runtime", "Internal llama-server endpoint owned by this application" },
         { Setting::orbit_storage, "Memory backend", "Persistent local JSON storage for chat and memories" } },
       3 },
+    { "Observation",
+      { { Setting::obs_status, "Status", "Signal-only observation controller (no retail framebuffer capture)" },
+        { Setting::obs_frames, "Frames", "Deduplication and coarse scene-change signal counters" },
+        { Setting::obs_timestamps, "Timestamps", "Last received and last processed frame times (UTC)" },
+        { Setting::obs_interval, "Sampling interval", "Experimental 1-2 FPS target; reduced under Elevated pressure" },
+        { Setting::obs_start, "Start observation", "Begins accepting validated frames for background sampling" },
+        { Setting::obs_pause_resume, "Pause / Resume", "Pauses or resumes without dropping existing chat" },
+        { Setting::obs_stop, "Stop observation", "Stops background jobs and releases observation buffers" } },
+      7 },
     { "Startup",
       { { Setting::auto_load, "Load a model at launch", "Off: the app opens and waits for a choice" },
         { Setting::default_model, "Model to load", "One of the models on this PS5" } },
@@ -125,9 +135,10 @@ constexpr SettingCategory kCategories[] = {
       2 },
     { "Diagnostics", {}, 0 },
 };
-constexpr int kCategoryCount = 8;
-constexpr int kDiagnostics = 7;
+constexpr int kCategoryCount = 9;
+constexpr int kDiagnostics = 8;
 
+constexpr uint32_t     kObsIntervalSteps[] = { 500, 1000, 2000, 5000 };
 constexpr uint32_t     kCtxSteps[] = { 4096, 8192, 12288, 16384, 24576, 32768, 49152, 65536, 98304, 131072, 196608, 262144 };
 constexpr const char * kKvSteps[] = { "auto", "f16", "q8_0", "q8_0/q4_0", "q4_0" };
 constexpr const char * kDiskCacheSteps[] = { "off", "auto", "on" };
@@ -605,10 +616,16 @@ bool toggle_value(const Settings & s, Setting id) {
 }
 
 // A row that does something when pressed, with no value of its own.
-bool is_action(Setting id) { return id == Setting::clear_scratch || id == Setting::debug_report; }
+bool is_action(Setting id) {
+    return id == Setting::clear_scratch || id == Setting::debug_report ||
+           id == Setting::obs_start || id == Setting::obs_pause_resume || id == Setting::obs_stop;
+}
 
-// Read-only status rows under ORBIT Settings.
-bool is_info(Setting id) { return id == Setting::orbit_endpoint || id == Setting::orbit_storage; }
+// Read-only status rows under ORBIT Settings and Observation.
+bool is_info(Setting id) {
+    return id == Setting::orbit_endpoint || id == Setting::orbit_storage ||
+           id == Setting::obs_status || id == Setting::obs_frames || id == Setting::obs_timestamps;
+}
 
 // Used and whole size of the app's storage, from its drive, as the row shows it.
 std::string app_storage_text(const std::vector<Drive> & drives, double size_gib) {
@@ -626,6 +643,7 @@ struct Choice {
     std::string label, note;
     Settings    value;
     std::string orbit_tone;
+    uint32_t    obs_interval_ms = 0;
     bool        current = false;
 };
 
@@ -633,15 +651,26 @@ std::vector<Choice> choices_of(const Settings & s, Setting id, const std::vector
                                const std::vector<Drive> & drives, const orbit::ps5::OrbitUiSnapshot & orbit) {
     std::vector<Choice> out;
     const auto add = [&](std::string label, std::string note, bool current, auto set) {
-        Choice c{ std::move(label), std::move(note), s, "", current };
+        Choice c{ std::move(label), std::move(note), s, "", 0, current };
         set(c.value);
         out.push_back(std::move(c));
     };
     switch (id) {
         case Setting::orbit_tone:
             for (const char * key : orbit_ui::kOrbitToneKeys) {
-                Choice c{ orbit_ui::tone_display_label(key), orbit_ui::tone_description(key), s, key,
+                Choice c{ orbit_ui::tone_display_label(key), orbit_ui::tone_description(key), s, key, 0,
                           orbit.tone == key };
+                out.push_back(std::move(c));
+            }
+            break;
+        case Setting::obs_interval:
+            for (uint32_t ms : kObsIntervalSteps) {
+                const char * note = ms == 500 ? "Experimental 2 FPS target"
+                                  : ms == 1000 ? "Experimental 1 FPS default"
+                                  : ms == 2000 ? "Lower CPU / memory load (0.5 FPS)"
+                                               : "Minimal polling (0.2 FPS)";
+                Choice c{ format("%u ms", ms), note, s, "", ms,
+                          orbit.observation_configured_interval_ms == ms };
                 out.push_back(std::move(c));
             }
             break;
@@ -1367,7 +1396,23 @@ void Dashboard::update_settings(const hui::InputFrame & input, ui::Feedback & fe
         return;
     }
     // Cross does what the row is: clears, flips a switch, or opens its choices.
-    if (id == Setting::clear_scratch) {
+    if (id == Setting::obs_start) {
+        request_ = { Request::orbit_obs_start, "" };
+        feedback.play(Cue::select);
+    } else if (id == Setting::obs_pause_resume) {
+        if (orbit_.observation_state == orbit::ObservationState::Paused) {
+            request_ = { Request::orbit_obs_resume, "" };
+        } else if (orbit_.observation_state != orbit::ObservationState::Disabled) {
+            request_ = { Request::orbit_obs_pause, "" };
+        } else {
+            feedback.play(Cue::error);
+            return;
+        }
+        feedback.play(Cue::select);
+    } else if (id == Setting::obs_stop) {
+        request_ = { Request::orbit_obs_stop, "" };
+        feedback.play(Cue::select);
+    } else if (id == Setting::clear_scratch) {
         request_ = { Request::clear_scratch, "" };
         feedback.play(Cue::select);
     } else if (id == Setting::storage) {
@@ -1412,6 +1457,8 @@ void Dashboard::update_picker(const hui::InputFrame & input, ui::Feedback & feed
     if (input.is_pressed(Action::confirm) && !all.empty()) {
         if (id == Setting::orbit_tone) {
             request_ = { Request::orbit_tone, all[(size_t) picker_cursor_].orbit_tone };
+        } else if (id == Setting::obs_interval) {
+            request_ = { Request::orbit_obs_interval, "", (int) all[(size_t) picker_cursor_].obs_interval_ms };
         } else {
             settings_ = all[(size_t) picker_cursor_].value;
             request_ = { Request::settings, "" };
@@ -1510,7 +1557,7 @@ void Dashboard::draw_status(gfx::DrawList & l) const {
     const float ow = put(l, f.semibold, "ORBIT", kLeft + 32, y, 28, kInk);
     const float tw = put(l, f.regular, rv.title, kLeft + 32 + ow + 22, y - 1, 20, dot);
     const auto vv = orbit_ui::derive_visual_status(orbit_);
-    const Color vc = vv.is_active ? kCyan : (vv.is_warning ? kAmber : kInk3);
+    const Color vc = vv.is_error ? kRed : (vv.is_warning ? kAmber : (vv.is_active ? kCyan : kInk3));
     put(l, f.regular, vv.badge, kLeft + 32 + ow + 22 + tw + 28, y - 1, 18, vc);
 
     // Right to left: temperature, power, uptime, version.
@@ -1634,7 +1681,17 @@ std::vector<Dashboard::ActionHint> Dashboard::current_hints() const {
               { { ui::Button::triangle, log_errors_ ? "All lines" : "Errors only" }, Action::north } };
     } else {
         const Setting id = kCategories[setting_category_].rows[setting_row_].id;
-        if (id == Setting::clear_scratch) {
+        if (id == Setting::obs_start) {
+            h = { { { ui::Button::circle, "Back" }, Action::back },
+                  { { ui::Button::cross, "Start" }, Action::confirm } };
+        } else if (id == Setting::obs_pause_resume) {
+            const char * lbl = orbit_.observation_state == orbit::ObservationState::Paused ? "Resume" : "Pause";
+            h = { { { ui::Button::circle, "Back" }, Action::back },
+                  { { ui::Button::cross, lbl }, Action::confirm } };
+        } else if (id == Setting::obs_stop) {
+            h = { { { ui::Button::circle, "Back" }, Action::back },
+                  { { ui::Button::cross, "Stop" }, Action::confirm } };
+        } else if (id == Setting::clear_scratch) {
             h = { { { ui::Button::circle, "Back" }, Action::back },
                   { { ui::Button::cross, "Clear" }, Action::confirm } };
         } else if (id == Setting::debug_report) {
@@ -2423,11 +2480,29 @@ void Dashboard::draw_settings(gfx::DrawList & l) const {
     for (int i = 0; i < c.count; ++i) {
         const SettingRow & r = c.rows[i];
         const float y = kListY + kRowPitch * (float) i;
-        put(l, f.regular, r.label, kListX + 28, y + 36, 26, kInk);
-        // The debug report's row says where the last one went, in place of its help.
+        std::string row_label = r.label;
+        if (r.id == Setting::obs_pause_resume) {
+            row_label = orbit_.observation_state == orbit::ObservationState::Paused
+                            ? "Resume observation"
+                            : "Pause observation";
+        }
+        put(l, f.regular, row_label, kListX + 28, y + 36, 26, kInk);
+        // Dynamic help line for debug report and Observation rows.
         const bool status = r.id == Setting::debug_report && !report_status_.empty();
-        put(l, f.regular, f.regular.font->fit(status ? report_status_ : std::string(r.help), 20, kRight - kListX - 140),
-             kListX + 28, y + 66, 20, status && report_status_.rfind("Failed", 0) == 0 ? kRed : status ? kInk2 : kInk3);
+        std::string help_text = status ? report_status_ : std::string(r.help);
+        Color help_color = status && report_status_.rfind("Failed", 0) == 0 ? kRed : status ? kInk2 : kInk3;
+        if (r.id == Setting::obs_status && !orbit_.observation_reason.empty()) {
+            help_text = orbit_.observation_reason;
+            if (orbit_.observation_memory_limited) {
+                help_color = kAmber;
+            }
+        } else if (r.id == Setting::obs_frames) {
+            help_text = "Deduplicated " + std::to_string(orbit_.observation_frames_deduplicated) +
+                        "  \xC2\xB7  Scene changes " + std::to_string(orbit_.observation_scene_changes) +
+                        "  \xC2\xB7  Events " + std::to_string(orbit_.observation_event_candidates) + " (signal only)";
+        }
+        put(l, f.regular, f.regular.font->fit(help_text, 20, kRight - kListX - 180),
+             kListX + 28, y + 66, 20, help_color);
         const float cy = y + kRowH * 0.5f;
         if (is_toggle(r.id)) {
             toggle_switch(l, kRight - 28, cy, toggle_value(settings_, r.id));
@@ -2448,6 +2523,32 @@ void Dashboard::draw_settings(gfx::DrawList & l) const {
                 orbit_.backend_name + "  \xC2\xB7  " + std::to_string(orbit_.memories.size()) + " mem  \xC2\xB7  " +
                     std::to_string(orbit_.games_count) + " games",
                 kRight - 28, y + 50, 22, kInk2, gfx::Align::right);
+        } else if (r.id == Setting::obs_status) {
+            const Color sc = orbit_.observation_memory_limited ? kAmber
+                           : orbit_.observation_state == orbit::ObservationState::Unavailable ? kRed
+                           : orbit_.observation_state == orbit::ObservationState::Paused ? kAmber
+                           : (orbit_.observation_state == orbit::ObservationState::Observing ||
+                              orbit_.observation_state == orbit::ObservationState::Processing) ? kCyan
+                           : kInk3;
+            put(l, f.regular, orbit::to_string(orbit_.observation_state), kRight - 28, y + 50, 24, sc, gfx::Align::right);
+        } else if (r.id == Setting::obs_frames) {
+            put(l, f.mono,
+                "Recv " + std::to_string(orbit_.observation_frames_received) +
+                    "  \xC2\xB7  Proc " + std::to_string(orbit_.observation_frames_processed),
+                kRight - 28, y + 50, 21, kInk2, gfx::Align::right);
+        } else if (r.id == Setting::obs_timestamps) {
+            put(l, f.mono,
+                "R: " + orbit_ui::format_observation_timestamp(orbit_.observation_last_received_ms) +
+                    "  \xC2\xB7  P: " + orbit_ui::format_observation_timestamp(orbit_.observation_last_processed_ms),
+                kRight - 28, y + 50, 20, kInk2, gfx::Align::right);
+        } else if (r.id == Setting::obs_interval) {
+            const bool focus = in_rows_ && i == setting_row_;
+            const Color tc = focus ? kInk : (orbit_.observation_elevated_pressure ? kAmber : kInk2);
+            const std::string iv = std::to_string(orbit_.observation_effective_interval_ms) + " ms" +
+                                   (orbit_.observation_elevated_pressure ? " (reduced)" : "");
+            put(l, f.regular, iv, kRight - 68, y + 50, 24, tc, gfx::Align::right);
+            l.line(kRight - 44, cy - 4, kRight - 36, cy + 4, 2.4f, tc);
+            l.line(kRight - 36, cy + 4, kRight - 28, cy - 4, 2.4f, tc);
         } else if (!is_action(r.id)) {
             const bool focus = in_rows_ && i == setting_row_;
             const Color tc = focus ? kInk : kInk2;
@@ -2456,7 +2557,7 @@ void Dashboard::draw_settings(gfx::DrawList & l) const {
             // A chevron down: X opens a list of the choices.
             l.line(kRight - 44, cy - 4, kRight - 36, cy + 4, 2.4f, tc);
             l.line(kRight - 36, cy + 4, kRight - 28, cy - 4, 2.4f, tc);
-        } else if (live_.scratch_gib > 0) {
+        } else if (r.id == Setting::clear_scratch && live_.scratch_gib > 0) {
             put(l, f.regular, format("%.1f GB in it", live_.scratch_gib), kRight - 28, y + 50, 22, kInk2,
                  gfx::Align::right);
         }

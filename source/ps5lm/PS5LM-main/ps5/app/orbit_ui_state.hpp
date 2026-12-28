@@ -6,6 +6,7 @@
 #pragma once
 
 #include <cstdint>
+#include <cstdio>
 #include <string>
 
 #include "orbit_app.hpp"
@@ -183,17 +184,56 @@ inline std::string single_line_preview(const std::string& text, std::size_t max_
 
 struct VisualStatusView {
   std::string badge;
+  std::string state_label;
   bool is_active = false;
   bool is_warning = false;
+  bool is_error = false;
 };
+
+// Formats an epoch millisecond timestamp concisely for the native PS5 UI.
+inline std::string format_observation_timestamp(std::int64_t timestamp_ms) {
+  if (timestamp_ms <= 0) return "none";
+  const std::int64_t total_sec = timestamp_ms / 1000;
+  const int sec = static_cast<int>(total_sec % 60);
+  const int min = static_cast<int>((total_sec / 60) % 60);
+  const int hrs = static_cast<int>((total_sec / 3600) % 24);
+  char buf[16];
+  std::snprintf(buf, sizeof(buf), "%02d:%02d:%02d", hrs, min, sec);
+  return std::string(buf);
+}
 
 // Derives an honest compact observation indicator strictly from OrbitUiSnapshot.
 inline VisualStatusView derive_visual_status(const OrbitUiSnapshot& snap) {
   VisualStatusView v;
-  if (snap.visual_pressure_suspended) {
+  v.state_label = orbit::to_string(snap.observation_state);
+  if (snap.observation_memory_limited || snap.visual_pressure_suspended ||
+      snap.observation_state == orbit::ObservationState::MemoryLimited) {
     v.badge = "Observe: Low mem";
+    v.state_label = "Memory Limited";
     v.is_warning = true;
     return v;
+  }
+  switch (snap.observation_state) {
+    case orbit::ObservationState::Processing:
+      v.badge = "Observe: Processing";
+      v.is_active = true;
+      return v;
+    case orbit::ObservationState::Observing:
+      v.badge = snap.observation_elevated_pressure ? "Observe: Active (reduced)" : "Observe: Active";
+      v.is_active = true;
+      v.is_warning = snap.observation_elevated_pressure;
+      return v;
+    case orbit::ObservationState::Paused:
+      v.badge = "Observe: Paused";
+      v.is_warning = true;
+      return v;
+    case orbit::ObservationState::Unavailable:
+      v.badge = "Observe: Unavailable";
+      v.is_error = true;
+      return v;
+    case orbit::ObservationState::Disabled:
+    default:
+      break;
   }
   if (snap.visual_mode == orbit::VisualBufferMode::Disabled) {
     v.badge = "Observe: Off";

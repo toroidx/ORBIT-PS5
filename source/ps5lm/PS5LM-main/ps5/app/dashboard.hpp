@@ -96,9 +96,10 @@ class Dashboard {
         enum Kind { none, load, unload, settings, clear_scratch, market_search, market_open, market_plan, market_download,
                     market_download_unload, download_pause, download_resume, download_remove, suggested_download, ask,
                     orbit_ask, orbit_remember, orbit_forget, orbit_tone,
+                    orbit_obs_start, orbit_obs_pause, orbit_obs_resume, orbit_obs_stop, orbit_obs_interval,
                     debug_report, storage_app, restart } kind = none;
         std::string path;   // a model, query, prompt text, memory text/ID, tone preset, or download dir
-        int repo = -1, file = -1;  // a market file, a download's index (repo), or a suggestion's (repo)
+        int repo = -1, file = -1;  // a market file, a download's index (repo), or a suggestion's (repo), or interval ms
     };
     Request take_request() {
         Request r = request_;

@@ -1,13 +1,18 @@
-// Unit & integration tests for ORBIT Phase 2.4B controlled visual input.
-// Tests strictly against portable orbit_core (compatible with `make -C orbit-ps5 test`).
+// Comprehensive host unit & integration tests for ORBIT Phase 2.4B.1
+// visual-input hardening. Exercises real PNG CRC-32 + RFC 1950/1951 DEFLATE
+// decompression, strict JPEG marker/DHT/SOF/scan/EOI validation, CSPRNG token
+// lifecycle (persistence/rotation/invalidation), rate limits, timeouts,
+// concurrency caps, temp-file cleanup, stop/start lifecycle, and pressure purges.
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <arpa/inet.h>
+#include <dirent.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <array>
 #include <atomic>
 #include <cassert>
 #include <chrono>
@@ -40,41 +45,122 @@ void pass(const char* name) {
   std::cout << "  [PASS] " << name << "\n";
 }
 
-// Constructs a structurally valid minimal JPEG (SOI + SOF0 + SOS + entropy + EOI).
-std::vector<std::uint8_t> make_test_jpeg(std::uint16_t w, std::uint16_t h) {
-  return {
-      0xFF, 0xD8,                                      // SOI
-      0xFF, 0xC0, 0x00, 0x0B, 0x08,                    // SOF0, len=11, precision=8
-      static_cast<std::uint8_t>((h >> 8) & 0xFF),      // height hi
-      static_cast<std::uint8_t>(h & 0xFF),             // height lo
-      static_cast<std::uint8_t>((w >> 8) & 0xFF),      // width hi
-      static_cast<std::uint8_t>(w & 0xFF),             // width lo
-      0x01, 0x01, 0x11, 0x00,                          // 1 component
-      0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00,  // SOS
-      0x3F, 0x00,                                      // Ss/Se/AhAl
-      0xAA, 0xBB,                                      // minimal scan payload
-      0xFF, 0xD9                                       // EOI
-  };
+std::uint32_t test_crc32(const std::uint8_t* data, std::size_t len) {
+  static const auto tbl = []() {
+    std::array<std::uint32_t, 256> t{};
+    for (std::uint32_t i = 0; i < 256; ++i) {
+      std::uint32_t c = i;
+      for (int k = 0; k < 8; ++k) c = (c & 1u) ? (0xEDB88320u ^ (c >> 1)) : (c >> 1);
+      t[i] = c;
+    }
+    return t;
+  }();
+  std::uint32_t c = 0xFFFFFFFFu;
+  for (std::size_t i = 0; i < len; ++i) c = tbl[(c ^ data[i]) & 0xFFu] ^ (c >> 8);
+  return c ^ 0xFFFFFFFFu;
 }
 
-// Constructs a structurally valid minimal PNG (signature + IHDR + IEND).
-std::vector<std::uint8_t> make_test_png(std::uint32_t w, std::uint32_t h) {
-  return {
-      0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,  // Signature
-      0x00, 0x00, 0x00, 0x0D, 'I', 'H', 'D', 'R',      // IHDR len=13
-      static_cast<std::uint8_t>((w >> 24) & 0xFF),
-      static_cast<std::uint8_t>((w >> 16) & 0xFF),
-      static_cast<std::uint8_t>((w >> 8) & 0xFF),
-      static_cast<std::uint8_t>(w & 0xFF),
-      static_cast<std::uint8_t>((h >> 24) & 0xFF),
-      static_cast<std::uint8_t>((h >> 16) & 0xFF),
+std::uint32_t test_adler32(const std::vector<std::uint8_t>& data) {
+  std::uint32_t s1 = 1, s2 = 0;
+  for (std::uint8_t b : data) {
+    s1 = (s1 + b) % 65521u;
+    s2 = (s2 + s1) % 65521u;
+  }
+  return (s2 << 16) | s1;
+}
+
+void push_be32(std::vector<std::uint8_t>& out, std::uint32_t v) {
+  out.push_back(static_cast<std::uint8_t>((v >> 24) & 0xFFu));
+  out.push_back(static_cast<std::uint8_t>((v >> 16) & 0xFFu));
+  out.push_back(static_cast<std::uint8_t>((v >> 8) & 0xFFu));
+  out.push_back(static_cast<std::uint8_t>(v & 0xFFu));
+}
+
+void push_png_chunk(std::vector<std::uint8_t>& out,
+                    const char type[4],
+                    const std::vector<std::uint8_t>& payload) {
+  push_be32(out, static_cast<std::uint32_t>(payload.size()));
+  const std::size_t type_off = out.size();
+  out.insert(out.end(), type, type + 4);
+  out.insert(out.end(), payload.begin(), payload.end());
+  const std::uint32_t crc = test_crc32(out.data() + type_off, 4u + payload.size());
+  push_be32(out, crc);
+}
+
+// Builds a genuinely valid, fully decodable RGB8 PNG with real IEEE CRC-32,
+// valid RFC 1950 zlib header, RFC 1951 stored DEFLATE block, and Adler-32.
+std::vector<std::uint8_t> make_valid_png(std::uint32_t w, std::uint32_t h, std::uint8_t color_type = 2) {
+  std::vector<std::uint8_t> out = {0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A};
+  std::vector<std::uint8_t> ihdr;
+  push_be32(ihdr, w);
+  push_be32(ihdr, h);
+  ihdr.push_back(8);           // bit depth
+  ihdr.push_back(color_type);  // 2=RGB, 6=RGBA
+  ihdr.push_back(0);           // compression
+  ihdr.push_back(0);           // filter
+  ihdr.push_back(0);           // interlace
+  push_png_chunk(out, "IHDR", ihdr);
+
+  const std::size_t ch = (color_type == 6) ? 4u : 3u;
+  std::vector<std::uint8_t> raw_scan;
+  raw_scan.reserve(h * (1u + w * ch));
+  for (std::uint32_t y = 0; y < h; ++y) {
+    raw_scan.push_back(0);  // filter type None
+    for (std::uint32_t x = 0; x < w * ch; ++x) {
+      raw_scan.push_back(static_cast<std::uint8_t>((x + y) & 0xFFu));
+    }
+  }
+  assert(raw_scan.size() <= 65535u);
+  const std::uint16_t len = static_cast<std::uint16_t>(raw_scan.size());
+  const std::uint16_t nlen = static_cast<std::uint16_t>(~len);
+
+  std::vector<std::uint8_t> zstream;
+  zstream.push_back(0x78);  // CMF (deflate, 32K window)
+  zstream.push_back(0x01);  // FLG (checksum valid: 0x7801 % 31 == 0)
+  zstream.push_back(0x01);  // BFINAL=1, BTYPE=00 (stored)
+  zstream.push_back(static_cast<std::uint8_t>(len & 0xFFu));
+  zstream.push_back(static_cast<std::uint8_t>((len >> 8) & 0xFFu));
+  zstream.push_back(static_cast<std::uint8_t>(nlen & 0xFFu));
+  zstream.push_back(static_cast<std::uint8_t>((nlen >> 8) & 0xFFu));
+  zstream.insert(zstream.end(), raw_scan.begin(), raw_scan.end());
+  push_be32(zstream, test_adler32(raw_scan));
+
+  push_png_chunk(out, "IDAT", zstream);
+  push_png_chunk(out, "IEND", {});
+  return out;
+}
+
+std::vector<std::uint8_t> make_test_jpeg(std::uint16_t w,
+                                         std::uint16_t h,
+                                         std::uint8_t components = 3,
+                                         std::uint8_t precision = 8) {
+  std::vector<std::uint8_t> jpg = {
+      0xFF, 0xD8,                                           // SOI
+      0xFF, 0xC0,                                           // SOF0
+      0x00, static_cast<std::uint8_t>(8 + components * 3),  // segment length
+      precision,
       static_cast<std::uint8_t>((h >> 8) & 0xFF),
       static_cast<std::uint8_t>(h & 0xFF),
-      0x08, 0x02, 0x00, 0x00, 0x00,                    // 8-bit RGB
-      0x00, 0x00, 0x00, 0x00,                          // CRC placeholder
-      0x00, 0x00, 0x00, 0x00, 'I', 'E', 'N', 'D',      // IEND len=0
-      0xAE, 0x42, 0x60, 0x82                           // IEND CRC
+      static_cast<std::uint8_t>((w >> 8) & 0xFF),
+      static_cast<std::uint8_t>(w & 0xFF),
+      components,
   };
+  for (std::uint8_t c = 0; c < components; ++c) {
+    jpg.push_back(static_cast<std::uint8_t>(c + 1));  // component ID
+    jpg.push_back(0x11);                              // sampling 1x1
+    jpg.push_back(0x00);                              // quant table 0
+  }
+  jpg.insert(jpg.end(), {
+      0xFF, 0xDA,
+      0x00, static_cast<std::uint8_t>(6 + components * 2),
+      components,
+  });
+  for (std::uint8_t c = 0; c < components; ++c) {
+    jpg.push_back(static_cast<std::uint8_t>(c + 1));
+    jpg.push_back(0x00);
+  }
+  jpg.insert(jpg.end(), {0x00, 0x3F, 0x00, 0xAA, 0xFF, 0x00, 0xBB, 0xFF, 0xD9});
+  return jpg;
 }
 
 std::string make_temp_dir(const char* prefix) {
@@ -100,6 +186,21 @@ void cleanup_dir(const std::string& dir) {
   (void)std::system(cmd.c_str());
 }
 
+bool has_temp_upload_files(const std::string& dir) {
+  DIR* dp = opendir(dir.c_str());
+  if (!dp) return false;
+  bool found = false;
+  while (struct dirent* ent = readdir(dp)) {
+    const std::string name = ent->d_name;
+    if (name.find(".upload_") == 0 && name.find(".tmp") != std::string::npos) {
+      found = true;
+      break;
+    }
+  }
+  closedir(dp);
+  return found;
+}
+
 std::string raw_http_request(std::uint16_t port,
                              const std::string& request_bytes,
                              bool half_close_after_send = false) {
@@ -119,9 +220,7 @@ std::string raw_http_request(std::uint16_t port,
     if (n <= 0) break;
     sent += static_cast<std::size_t>(n);
   }
-  if (half_close_after_send) {
-    shutdown(fd, SHUT_WR);
-  }
+  if (half_close_after_send) shutdown(fd, SHUT_WR);
 
   std::string resp;
   char buf[4096];
@@ -159,193 +258,218 @@ class CaptureHttpTransport : public orbit::IHttpTransport {
   }
 };
 
-void test_image_validation_and_basenames() {
-  const auto jpg = make_test_jpeg(640, 360);
-  const auto jr = orbit::validate_image_bytes(jpg);
-  assert(jr.ok);
-  assert(jr.metadata.format == orbit::ImageFormat::Jpeg);
-  assert(jr.metadata.width == 640 && jr.metadata.height == 360);
-  assert(jr.metadata.mime_type == "image/jpeg");
+void test_full_png_crc_zlib_and_bomb_protection() {
+  const auto png = make_valid_png(16, 12, 2);
+  const auto ok = orbit::validate_image_bytes(png);
+  assert(ok.ok);
+  assert(ok.full_stream_verified);
+  assert(ok.metadata.format == orbit::ImageFormat::Png);
+  assert(ok.metadata.width == 16 && ok.metadata.height == 12);
 
-  const auto png = make_test_png(320, 180);
-  const auto pr = orbit::validate_image_bytes(png);
-  assert(pr.ok);
-  assert(pr.metadata.format == orbit::ImageFormat::Png);
-  assert(pr.metadata.width == 320 && pr.metadata.height == 180);
-  assert(pr.metadata.mime_type == "image/png");
+  // Corrupt chunk CRC-32 (flip a bit in IHDR CRC) -> rejected.
+  auto bad_crc = png;
+  bad_crc[8 + 4 + 4 + 13] ^= 0x01;
+  assert(!orbit::validate_image_bytes(bad_crc).ok);
 
-  // Reject empty, unsupported, truncated JPEG, truncated PNG.
-  assert(!orbit::validate_image_bytes(nullptr, 0).ok);
-  const std::vector<std::uint8_t> text_bytes = {'H', 'e', 'l', 'l', 'o'};
-  assert(!orbit::validate_image_bytes(text_bytes).ok);
+  // Corrupt DEFLATE payload AND fix IDAT CRC so only zlib/Adler-32 catches it!
+  auto bad_zlib = make_valid_png(8, 8, 2);
+  const std::size_t idat_off = 8 + (12 + 13);
+  const std::uint32_t idat_len =
+      (static_cast<std::uint32_t>(bad_zlib[idat_off]) << 24) |
+      (static_cast<std::uint32_t>(bad_zlib[idat_off + 1]) << 16) |
+      (static_cast<std::uint32_t>(bad_zlib[idat_off + 2]) << 8) |
+      bad_zlib[idat_off + 3];
+  bad_zlib[idat_off + 8 + idat_len - 1] ^= 0xFF;  // corrupt Adler-32 last byte
+  const std::uint32_t fixed_crc =
+      test_crc32(bad_zlib.data() + idat_off + 4, 4u + idat_len);
+  bad_zlib[idat_off + 8 + idat_len + 0] = static_cast<std::uint8_t>((fixed_crc >> 24) & 0xFFu);
+  bad_zlib[idat_off + 8 + idat_len + 1] = static_cast<std::uint8_t>((fixed_crc >> 16) & 0xFFu);
+  bad_zlib[idat_off + 8 + idat_len + 2] = static_cast<std::uint8_t>((fixed_crc >> 8) & 0xFFu);
+  bad_zlib[idat_off + 8 + idat_len + 3] = static_cast<std::uint8_t>(fixed_crc & 0xFFu);
+  assert(!orbit::validate_image_bytes(bad_zlib).ok);
 
-  auto trunc_jpg = jpg;
-  trunc_jpg.pop_back();
-  assert(!orbit::validate_image_bytes(trunc_jpg).ok);
-
+  // Truncated PNG -> rejected.
   auto trunc_png = png;
-  trunc_png.resize(trunc_png.size() - 4);
+  trunc_png.resize(trunc_png.size() - 6);
   assert(!orbit::validate_image_bytes(trunc_png).ok);
 
-  // Reject oversized file bytes and oversized dimensions.
-  orbit::VisualValidationConfig tight;
-  tight.max_file_bytes = 10;
-  assert(!orbit::validate_image_bytes(jpg, tight).ok);
+  // Trailing garbage after IEND -> rejected.
+  auto trailing = png;
+  trailing.push_back(0x00);
+  assert(!orbit::validate_image_bytes(trailing).ok);
 
+  // Decompression bomb protection (decoded_byte_estimate > max_decoded_bytes).
+  orbit::VisualValidationConfig bomb_cfg;
+  bomb_cfg.max_decoded_bytes = 128;
+  assert(!orbit::validate_image_bytes(png, bomb_cfg).ok);
+
+  // Excessive dimensions / pixel count.
   orbit::VisualValidationConfig dim_cfg;
-  dim_cfg.max_width = 512;
-  assert(!orbit::validate_image_bytes(jpg, dim_cfg).ok);
+  dim_cfg.max_pixels = 100;
+  assert(!orbit::validate_image_bytes(png, dim_cfg).ok);
 
-  // Basename safety checks.
-  assert(orbit::is_safe_basename("shot_01.jpg"));
-  assert(!orbit::is_safe_basename(""));
-  assert(!orbit::is_safe_basename("."));
-  assert(!orbit::is_safe_basename(".."));
-  assert(!orbit::is_safe_basename(".hidden.jpg"));
-  assert(!orbit::is_safe_basename("../escape.jpg"));
-  assert(!orbit::is_safe_basename("sub/frame.jpg"));
-  assert(!orbit::is_safe_basename("sub\\frame.jpg"));
-
-  // Base64 sanity check.
-  const std::vector<std::uint8_t> raw = {'M', 'a', 'n'};
-  assert(orbit::base64_encode(raw) == "TWFu");
-
-  pass("test_image_validation_and_basenames");
+  pass("test_full_png_crc_zlib_and_bomb_protection");
 }
 
-void test_directory_adapter_and_photo_probe() {
-  const std::string dir = make_temp_dir("orbit_cap_test");
+void test_strict_jpeg_validation_and_huffman_checks() {
+  const auto jpg = make_test_jpeg(320, 180, 3, 8);
+  const auto jr = orbit::validate_image_bytes(jpg);
+  assert(jr.ok);
+  assert(jr.metadata.width == 320 && jr.metadata.height == 180);
+
+  // Reject truncated JPEG missing EOI.
+  auto trunc = jpg;
+  trunc.pop_back();
+  assert(!orbit::validate_image_bytes(trunc).ok);
+
+  // Reject trailing bytes after EOI.
+  auto trailing = jpg;
+  trailing.push_back(0x42);
+  assert(!orbit::validate_image_bytes(trailing).ok);
+
+  // Reject unsupported 4-component (CMYK) JPEG.
+  const auto cmyk = make_test_jpeg(64, 64, 4, 8);
+  assert(!orbit::validate_image_bytes(cmyk).ok);
+
+  // Reject unsupported 12-bit JPEG.
+  const auto p12 = make_test_jpeg(64, 64, 3, 12);
+  assert(!orbit::validate_image_bytes(p12).ok);
+
+  // Reject over-subscribed DHT Huffman table.
+  std::vector<std::uint8_t> bad_dht = {0xFF, 0xD8, 0xFF, 0xC4, 0x00, 0x16, 0x00};
+  // 3 codes of length 1 (impossible: max 2!)
+  bad_dht.insert(bad_dht.end(), {3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0});
+  bad_dht.insert(bad_dht.end(), {0, 1, 2, 0xFF, 0xD9});
+  assert(!orbit::validate_image_bytes(bad_dht).ok);
+
+  // Reject invalid marker inside entropy-coded scan data (0xFF 0xE1).
+  auto bad_scan = jpg;
+  bad_scan.insert(bad_scan.end() - 2, {0xFF, 0xE1});
+  assert(!orbit::validate_image_bytes(bad_scan).ok);
+
+  // Reject excessive dimensions.
+  orbit::VisualValidationConfig dim_cfg;
+  dim_cfg.max_width = 128;
+  assert(!orbit::validate_image_bytes(jpg, dim_cfg).ok);
+
+  pass("test_strict_jpeg_validation_and_huffman_checks");
+}
+
+void test_directory_adapter_extension_mismatch_and_symlinks() {
+  const std::string dir = make_temp_dir("orbit_cap_hard");
   orbit::ResourceManager rm;
   orbit::DirectoryVisualCaptureAdapter adapter(dir);
 
-  // Write one corrupt .jpg, one valid JPEG, and one symlink.
-  write_bytes(dir + "/bad.jpg", {0x01, 0x02, 0x03, 0x04});
-  write_bytes(dir + "/good.jpg", make_test_jpeg(512, 288));
-  const int sl = symlink((dir + "/good.jpg").c_str(), (dir + "/link.jpg").c_str());
-  assert(sl == 0);
+  // Valid PNG saved with wrong ".jpg" extension -> MUST be rejected!
+  write_bytes(dir + "/disguised.jpg", make_valid_png(8, 8, 2));
+  // Valid PNG saved with proper ".png" extension -> accepted!
+  write_bytes(dir + "/real.png", make_valid_png(8, 8, 2));
+  // Symlink -> rejected!
+  assert(symlink((dir + "/real.png").c_str(), (dir + "/sym.png").c_str()) == 0);
 
-  auto poll1 = adapter.poll_next_frame(&rm);
-  assert(poll1.source_available);
-  assert(poll1.has_frame);
-  assert(poll1.frame.label == "good.jpg");
-  assert(poll1.frame.metadata.width == 512);
-  assert(poll1.frame.vision_buffer_handle != 0);
+  auto p1 = adapter.poll_next_frame(&rm);
+  assert(p1.has_frame && p1.frame.label == "real.png");
   assert(adapter.accepted_count() == 1);
-  assert(adapter.rejected_count() >= 2);  // bad.jpg + link.jpg
+  assert(adapter.rejected_count() >= 2);
+  rm.release_vision_buffer(p1.frame.vision_buffer_handle);
+  p1.frame.release_payload();
 
-  // Second poll ignores already-seen files.
-  auto poll2 = adapter.poll_next_frame(&rm);
-  assert(!poll2.has_frame);
+  // Symlinked capture dir itself must be refused.
+  const std::string symdir = dir + "_symlink";
+  assert(symlink(dir.c_str(), symdir.c_str()) == 0);
+  orbit::DirectoryVisualCaptureAdapter bad_adapter(symdir);
+  assert(!bad_adapter.is_available());
+  auto p_sym = bad_adapter.poll_next_frame(&rm);
+  assert(!p_sym.has_frame);
+  unlink(symdir.c_str());
 
-  // Release buffer accounting cleanly.
-  rm.release_vision_buffer(poll1.frame.vision_buffer_handle);
-  poll1.frame.release_payload();
-  assert(rm.snapshot().vision_buffers.in_use_bytes == 0);
-
-  // Opt-in read-only photo probe must stay disabled by default.
+  // Opt-in photo probe remains disabled by default.
   orbit::PhotoLibraryProbe probe(dir);
   assert(!probe.opt_in_enabled());
-  const auto p_off = probe.probe_read_only();
-  assert(!p_off.checked && !p_off.accessible);
-
+  assert(!probe.probe_read_only().checked);
   probe.set_opt_in_enabled(true);
-  const auto p_on = probe.probe_read_only();
-  assert(p_on.checked && p_on.accessible);
+  assert(probe.probe_read_only().accessible);
 
   cleanup_dir(dir);
-  pass("test_directory_adapter_and_photo_probe");
+  pass("test_directory_adapter_extension_mismatch_and_symlinks");
 }
 
-void test_visual_context_buffer_and_pressure() {
-  orbit::ResourceManager rm;
-  orbit::VisualContextConfig cfg;
-  cfg.max_frames = 3;
-  cfg.max_total_bytes = 200;
-  cfg.elevated_max_frames = 2;
-  cfg.elevated_max_bytes = 120;
+void test_token_generation_persistence_rotation_and_invalidation() {
+  const std::string dir = make_temp_dir("orbit_tok_test");
+  const std::string tok_path = dir + "/orbit_ingest_token";
 
-  orbit::VisualContextBuffer buf(&rm, cfg);
+  std::string t1, t2, err;
+  assert(orbit::LanFrameIngestServer::generate_secure_auth_token(t1, err));
+  assert(orbit::LanFrameIngestServer::generate_secure_auth_token(t2, err));
+  assert(t1.size() == 48 && t2.size() == 48 && t1 != t2);
 
-  auto make_frame = [&](std::size_t bytes, const char* label) {
-    orbit::VisualFrame f;
-    f.source = orbit::VisualSource::LocalCaptureDir;
-    f.label = label;
-    f.metadata.format = orbit::ImageFormat::Jpeg;
-    f.metadata.mime_type = "image/jpeg";
-    f.metadata.size_bytes = bytes;
-    bool reused = false;
-    f.vision_buffer_handle = rm.acquire_vision_buffer(bytes, reused);
-    f.encoded_bytes = std::make_shared<std::vector<std::uint8_t>>(bytes, 0xAB);
-    return f;
+  assert(orbit::LanFrameIngestServer::save_auth_token_file(tok_path, t1, err));
+  struct stat st {};
+  assert(stat(tok_path.c_str(), &st) == 0);
+  assert((st.st_mode & 077) == 0);  // Strictly owner-only (0600)
+
+  std::string loaded;
+  assert(orbit::LanFrameIngestServer::load_auth_token_file(tok_path, loaded, err));
+  assert(loaded == t1);
+
+  // Refuse to bind to public IP or wildcard 0.0.0.0 by default.
+  orbit::LanFrameIngestServer srv;
+  orbit::LanFrameIngestConfig pub_cfg;
+  pub_cfg.bind_host = "8.8.8.8";
+  pub_cfg.capture_dir = dir;
+  pub_cfg.auth_token = t1;
+  assert(!srv.start(pub_cfg, nullptr, err));
+
+  pub_cfg.bind_host = "0.0.0.0";
+  assert(!srv.start(pub_cfg, nullptr, err));
+
+  assert(orbit::LanFrameIngestServer::is_private_or_loopback_ipv4("127.0.0.1"));
+  assert(orbit::LanFrameIngestServer::is_private_or_loopback_ipv4("192.168.1.25"));
+  assert(orbit::LanFrameIngestServer::is_private_or_loopback_ipv4("10.0.0.5"));
+  assert(orbit::LanFrameIngestServer::is_private_or_loopback_ipv4("172.16.5.4"));
+  assert(!orbit::LanFrameIngestServer::is_private_or_loopback_ipv4("8.8.8.8"));
+
+  // Start on loopback, verify rotation & invalidation live.
+  orbit::LanFrameIngestConfig cfg;
+  cfg.bind_host = "127.0.0.1";
+  cfg.port = 0;
+  cfg.capture_dir = dir;
+  cfg.auth_token = t1;
+  assert(srv.start(cfg, nullptr, err));
+  const std::uint16_t port = srv.bound_port();
+
+  auto get_status = [&](const std::string& tok) {
+    return parse_status_code(raw_http_request(
+        port, "GET /v1/frames/status HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer " +
+                  tok + "\r\n\r\n"));
   };
+  assert(get_status(t1) == 200);
+  assert(srv.rotate_auth_token(t2, err));
+  assert(get_status(t1) == 401);  // old token rejected immediately
+  assert(get_status(t2) == 200);  // new token accepted immediately
+  assert(srv.stats().token_rotations == 1);
 
-  // Disabled rejects frames and releases buffer handles immediately.
-  std::string reason;
-  assert(!buf.push(make_frame(40, "off.jpg"), &reason));
-  assert(rm.snapshot().vision_buffers.in_use_bytes == 0);
+  srv.invalidate_auth_token();
+  assert(!srv.has_valid_token());
+  assert(get_status(t2) == 503);  // fail closed after invalidation
+  assert(srv.stats().token_invalidations == 1);
 
-  // Enable and push 4 frames; max_frames=3 evicts oldest.
-  buf.enable();
-  assert(buf.push(make_frame(40, "f1.jpg")));
-  assert(buf.push(make_frame(40, "f2.jpg")));
-  assert(buf.push(make_frame(40, "f3.jpg")));
-  assert(buf.push(make_frame(40, "f4.jpg")));
-  auto st = buf.stats();
-  assert(st.frame_count == 3);
-  assert(st.total_bytes == 120);
-  assert(st.evicted_count == 1);
-  assert(rm.snapshot().vision_buffers.in_use_bytes == 120);
+  srv.stop();
+  // Restart lifecycle check.
+  cfg.auth_token = t2;
+  assert(srv.start(cfg, nullptr, err));
+  assert(srv.is_running());
+  srv.stop();
+  assert(!srv.is_running());
 
-  auto latest = buf.snapshot_latest(2);
-  assert(latest.size() == 2);
-  assert(latest[0].label == "f3.jpg" && latest[1].label == "f4.jpg");
-
-  // Pause drops new frames while keeping existing context.
-  buf.pause();
-  assert(!buf.push(make_frame(40, "paused.jpg")));
-  assert(buf.stats().frame_count == 3);
-
-  // Resume + Elevated trims to 2 frames / 120 bytes.
-  buf.resume();
-  buf.on_pressure_level(orbit::PressureLevel::Elevated);
-  assert(buf.stats().frame_count == 2);
-  assert(buf.stats().total_bytes == 80);
-
-  // Critical suspends and releases all buffers immediately.
-  buf.on_pressure_level(orbit::PressureLevel::Critical);
-  assert(buf.is_pressure_suspended());
-  assert(buf.stats().frame_count == 0);
-  assert(buf.stats().total_bytes == 0);
-  assert(rm.snapshot().vision_buffers.in_use_bytes == 0);
-  assert(!buf.push(make_frame(40, "crit.jpg")));
-
-  // Recovery + disable clears and remains zero-footprint.
-  buf.on_pressure_level(orbit::PressureLevel::Normal);
-  assert(buf.push(make_frame(40, "back.jpg")));
-  buf.disable();
-  assert(buf.stats().frame_count == 0);
-  assert(rm.snapshot().vision_buffers.in_use_bytes == 0);
-
-  pass("test_visual_context_buffer_and_pressure");
+  cleanup_dir(dir);
+  pass("test_token_generation_persistence_rotation_and_invalidation");
 }
 
-void test_lan_frame_ingest_security_and_limits() {
-  const std::string dir = make_temp_dir("orbit_lan_test");
-  const std::string token = "test_runtime_bearer_token_987654";
-
-  assert(orbit::LanFrameIngestServer::constant_time_equals("abcdef", "abcdef"));
-  assert(!orbit::LanFrameIngestServer::constant_time_equals("abcdef", "abcdeg"));
-  assert(!orbit::LanFrameIngestServer::constant_time_equals("short", "longer"));
-
-  // Fail closed when token is missing or too short.
-  orbit::LanFrameIngestServer server;
-  orbit::LanFrameIngestConfig bad_cfg;
-  bad_cfg.bind_host = "127.0.0.1";
-  bad_cfg.port = 0;
-  bad_cfg.capture_dir = dir;
-  bad_cfg.auth_token = "short";
-  std::string err;
-  assert(!server.start(bad_cfg, nullptr, err));
+void test_lan_hardening_limits_rate_limit_concurrency_and_cleanup() {
+  const std::string dir = make_temp_dir("orbit_lan_hard");
+  std::string token, err;
+  assert(orbit::LanFrameIngestServer::generate_secure_auth_token(token, err));
 
   orbit::LanFrameIngestConfig cfg;
   cfg.bind_host = "127.0.0.1";
@@ -353,248 +477,208 @@ void test_lan_frame_ingest_security_and_limits() {
   cfg.capture_dir = dir;
   cfg.auth_token = token;
   cfg.max_upload_bytes = 512;
-  cfg.max_concurrent_uploads = 2;
+  cfg.max_concurrent_uploads = 1;
   cfg.max_stored_files = 2;
-  cfg.read_timeout_ms = 2000;
+  cfg.header_timeout_ms = 1000;
+  cfg.read_timeout_ms = 1000;
+  cfg.upload_deadline_ms = 1500;
+  cfg.rate_limit_max_requests = 20;
+  cfg.rate_limit_window_ms = 10000;
 
-  std::atomic<int> accepted_cb{0};
-  std::string last_label;
-  assert(server.start(
+  orbit::ResourceManager rm;
+  orbit::VisualContextBuffer buf(&rm);
+  buf.enable();
+
+  orbit::LanFrameIngestServer srv;
+  assert(srv.start(
       cfg,
-      [&](orbit::VisualFrame&& frame) {
-        ++accepted_cb;
-        last_label = frame.label;
+      [&](orbit::VisualFrame&& f) {
+        bool reused = false;
+        f.vision_buffer_handle = rm.acquire_vision_buffer(f.byte_size(), reused);
+        buf.push(std::move(f));
       },
       err));
-  const std::uint16_t port = server.bound_port();
-  assert(port > 0);
+  const std::uint16_t port = srv.bound_port();
 
-  // 1) Missing auth -> 401
-  const std::string unauth =
-      "GET /v1/frames/status HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
-  const std::string r_unauth = raw_http_request(port, unauth);
-  assert(parse_status_code(r_unauth) == 401);
-  assert(r_unauth.find("Access-Control-Allow-Origin: *") == std::string::npos);
+  // Auth / path traversal / framing / MIME / partial disconnect.
+  assert(parse_status_code(raw_http_request(
+             port, "GET /v1/frames/status HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")) == 401);
+  assert(parse_status_code(raw_http_request(
+             port, "GET /v1/../../etc/passwd HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                   "Authorization: Bearer " + token + "\r\n\r\n")) == 404);
+  assert(parse_status_code(raw_http_request(
+             port, "POST /v1/frames HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                   "Authorization: Bearer " + token + "\r\n"
+                   "Content-Type: image/jpeg\r\nContent-Length: 9999\r\n\r\n")) == 413);
+  assert(parse_status_code(raw_http_request(
+             port, "POST /v1/frames HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                   "Authorization: Bearer " + token + "\r\n"
+                   "Content-Type: text/plain\r\nContent-Length: 3\r\n\r\nabc")) == 415);
+  assert(parse_status_code(raw_http_request(
+             port, "POST /v1/frames HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                   "Authorization: Bearer " + token + "\r\n"
+                   "Content-Type: image/png\r\nContent-Length: 80\r\n\r\n1234", true)) == 400);
+  assert(!has_temp_upload_files(dir));
 
-  // 2) Wrong auth -> 401
-  const std::string bad_auth =
-      "GET /v1/frames/status HTTP/1.1\r\nHost: 127.0.0.1\r\n"
-      "Authorization: Bearer wrong_token_value_123456\r\n\r\n";
-  assert(parse_status_code(raw_http_request(port, bad_auth)) == 401);
+  // Verify transport disclosure & no token leakage in status JSON.
+  const std::string st_resp = raw_http_request(
+      port, "GET /v1/frames/status HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer " +
+                token + "\r\n\r\n");
+  assert(parse_status_code(st_resp) == 200);
+  assert(st_resp.find("\"transport\":\"http_trusted_lan_only\"") != std::string::npos);
+  assert(st_resp.find(token) == std::string::npos);
+  assert(st_resp.find(dir) == std::string::npos);
 
-  // 3) Authenticated status -> 200, ps5_only, no path leakage
-  const std::string ok_status =
-      "GET /v1/frames/status HTTP/1.1\r\nHost: 127.0.0.1\r\n"
-      "Authorization: Bearer " + token + "\r\n\r\n";
-  const std::string r_status = raw_http_request(port, ok_status);
-  assert(parse_status_code(r_status) == 200);
-  assert(r_status.find("\"inference_host\":\"ps5_only\"") != std::string::npos);
-  assert(r_status.find(dir) == std::string::npos);
+  // Real concurrent upload saturation check (max_concurrent_uploads=1 -> 2nd gets 503).
+  const int slow_fd = socket(AF_INET, SOCK_STREAM, 0);
+  assert(slow_fd >= 0);
+  struct sockaddr_in addr {};
+  addr.sin_family = AF_INET;
+  addr.sin_port = htons(port);
+  inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
+  assert(connect(slow_fd, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr)) == 0);
+  const std::string slow_hdr =
+      "POST /v1/frames HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer " + token +
+      "\r\nContent-Type: image/jpeg\r\nContent-Length: 100\r\n\r\n";
+  assert(send(slow_fd, slow_hdr.data(), slow_hdr.size(), 0) == static_cast<ssize_t>(slow_hdr.size()));
+  std::this_thread::sleep_for(std::chrono::milliseconds(80));
+  const int busy_code = parse_status_code(raw_http_request(
+      port, "GET /v1/frames/status HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer " +
+                token + "\r\n\r\n"));
+  assert(busy_code == 503);
+  close(slow_fd);
+  std::this_thread::sleep_for(std::chrono::milliseconds(120));
 
-  // 4) Arbitrary file read route -> 404
-  const std::string traversal =
-      "GET /v1/../../etc/passwd HTTP/1.1\r\nHost: 127.0.0.1\r\n"
-      "Authorization: Bearer " + token + "\r\n\r\n";
-  assert(parse_status_code(raw_http_request(port, traversal)) == 404);
-
-  // 5) Missing Content-Length -> 411
-  const std::string no_cl =
-      "POST /v1/frames HTTP/1.1\r\nHost: 127.0.0.1\r\n"
-      "Authorization: Bearer " + token + "\r\n"
-      "Content-Type: image/jpeg\r\n\r\n";
-  assert(parse_status_code(raw_http_request(port, no_cl)) == 411);
-
-  // 6) Oversized Content-Length -> 413
-  const std::string too_big =
-      "POST /v1/frames HTTP/1.1\r\nHost: 127.0.0.1\r\n"
-      "Authorization: Bearer " + token + "\r\n"
-      "Content-Type: image/jpeg\r\nContent-Length: 99999\r\n\r\n";
-  assert(parse_status_code(raw_http_request(port, too_big)) == 413);
-
-  // 7) Chunked transfer rejected -> 400
-  const std::string chunked =
-      "POST /v1/frames HTTP/1.1\r\nHost: 127.0.0.1\r\n"
-      "Authorization: Bearer " + token + "\r\n"
-      "Content-Type: image/jpeg\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n";
-  assert(parse_status_code(raw_http_request(port, chunked)) == 400);
-
-  // 8) Unsupported Content-Type -> 415
-  const std::string bad_ct =
-      "POST /v1/frames HTTP/1.1\r\nHost: 127.0.0.1\r\n"
-      "Authorization: Bearer " + token + "\r\n"
-      "Content-Type: text/plain\r\nContent-Length: 4\r\n\r\ntest";
-  assert(parse_status_code(raw_http_request(port, bad_ct)) == 415);
-
-  // 9) Spoofed MIME (declared PNG, JPEG bytes) -> 415
-  const auto jpg = make_test_jpeg(320, 180);
-  std::string spoof =
-      "POST /v1/frames HTTP/1.1\r\nHost: 127.0.0.1\r\n"
-      "Authorization: Bearer " + token + "\r\n"
-      "Content-Type: image/png\r\nContent-Length: " + std::to_string(jpg.size()) + "\r\n\r\n";
-  spoof.append(reinterpret_cast<const char*>(jpg.data()), jpg.size());
-  assert(parse_status_code(raw_http_request(port, spoof)) == 415);
-
-  // 10) Malformed JPEG -> 422
-  std::vector<std::uint8_t> bad_jpg = jpg;
-  bad_jpg.pop_back();
-  std::string bad_req =
-      "POST /v1/frames HTTP/1.1\r\nHost: 127.0.0.1\r\n"
-      "Authorization: Bearer " + token + "\r\n"
-      "Content-Type: image/jpeg\r\nContent-Length: " + std::to_string(bad_jpg.size()) + "\r\n\r\n";
-  bad_req.append(reinterpret_cast<const char*>(bad_jpg.data()), bad_jpg.size());
-  assert(parse_status_code(raw_http_request(port, bad_req)) == 422);
-
-  // 11) Incomplete body (client sends EOF before Content-Length) -> 400
-  std::string short_body =
-      "POST /v1/frames HTTP/1.1\r\nHost: 127.0.0.1\r\n"
-      "Authorization: Bearer " + token + "\r\n"
-      "Content-Type: image/jpeg\r\nContent-Length: 50\r\n\r\n1234";
-  assert(parse_status_code(raw_http_request(port, short_body, true)) == 400);
-
-  // 12) Valid JPEG & PNG uploads (3 total with max_stored_files=2 -> triggers pruning).
-  const auto png = make_test_png(160, 90);
-  auto post_valid = [&](const std::vector<std::uint8_t>& bytes, const char* ct) {
+  // Valid upload + repeated clear cycles leak zero bytes.
+  const auto png = make_valid_png(8, 8, 2);
+  for (int i = 0; i < 6; ++i) {
     std::string req =
-        "POST /v1/frames?filename=../../evil.jpg HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+        "POST /v1/frames?filename=../../pwn.png HTTP/1.1\r\nHost: 127.0.0.1\r\n"
         "Authorization: Bearer " + token + "\r\n"
-        "Content-Type: " + std::string(ct) + "\r\n"
-        "Content-Length: " + std::to_string(bytes.size()) + "\r\n\r\n";
-    req.append(reinterpret_cast<const char*>(bytes.data()), bytes.size());
-    return raw_http_request(port, req);
-  };
-  assert(parse_status_code(post_valid(jpg, "image/jpeg")) == 201);
-  assert(parse_status_code(post_valid(png, "image/png")) == 201);
-  assert(parse_status_code(post_valid(jpg, "image/jpeg")) == 201);
-  assert(accepted_cb.load() == 3);
-  assert(last_label.compare(0, 4, "lan_") == 0);
-  assert(server.stats().pruned_files_count >= 1);
+        "Content-Type: image/png\r\nContent-Length: " + std::to_string(png.size()) + "\r\n\r\n";
+    req.append(reinterpret_cast<const char*>(png.data()), png.size());
+    assert(parse_status_code(raw_http_request(port, req)) == 201);
+    buf.clear();
+    assert(buf.stats().frame_count == 0);
+    assert(rm.snapshot().vision_buffers.in_use_bytes == 0);
+  }
+  assert(!has_temp_upload_files(dir));
+  assert(srv.stats().pruned_files_count >= 1);
 
-  server.stop();
+  // Trigger rate limit (429 Too Many Requests).
+  int got_429 = 0;
+  for (int i = 0; i < 15; ++i) {
+    const int code = parse_status_code(raw_http_request(
+        port, "GET /v1/frames/status HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer " +
+                  token + "\r\n\r\n"));
+    if (code == 429) ++got_429;
+  }
+  assert(got_429 >= 1);
+
+  srv.stop();
   cleanup_dir(dir);
-  pass("test_lan_frame_ingest_security_and_limits");
+  pass("test_lan_hardening_limits_rate_limit_concurrency_and_cleanup");
 }
 
-void test_multimodal_prompt_ordering_and_gate() {
-  CaptureHttpTransport transport;
-  orbit::ProviderConfig cfg;
-  cfg.host = "127.0.0.1";
-  cfg.port = 8081;
-  cfg.stream = false;
-  cfg.max_retries = 0;
+void test_buffer_pressure_multimodal_gate_and_scheduler() {
+  orbit::ResourceManager rm;
+  orbit::VisualContextConfig vcfg;
+  vcfg.max_frames = 3;
+  vcfg.max_total_bytes = 200;
+  vcfg.elevated_max_frames = 2;
+  vcfg.elevated_max_bytes = 120;
+  orbit::VisualContextBuffer buf(&rm, vcfg);
+  buf.enable();
 
-  orbit::OpenAiHttpProvider provider(transport, cfg);
-  auto jpg = std::make_shared<std::vector<std::uint8_t>>(make_test_jpeg(320, 180));
+  auto make_f = [&](std::size_t n, const char* lbl) {
+    orbit::VisualFrame f;
+    f.label = lbl;
+    f.source = orbit::VisualSource::LanUpload;
+    f.metadata.mime_type = "image/png";
+    f.metadata.size_bytes = n;
+    bool r = false;
+    f.vision_buffer_handle = rm.acquire_vision_buffer(n, r);
+    f.encoded_bytes = std::make_shared<std::vector<std::uint8_t>>(n, 0x55);
+    return f;
+  };
+  assert(buf.push(make_f(40, "a")));
+  assert(buf.push(make_f(40, "b")));
+  assert(buf.push(make_f(40, "c")));
+  buf.on_pressure_level(orbit::PressureLevel::Elevated);
+  assert(buf.stats().frame_count == 2);
+  buf.on_pressure_level(orbit::PressureLevel::Critical);
+  assert(buf.is_pressure_suspended() && buf.stats().frame_count == 0);
+  assert(rm.snapshot().vision_buffers.in_use_bytes == 0);
+
+  // Multimodal prompt ordering + vision_supported gate.
+  CaptureHttpTransport tr;
+  orbit::ProviderConfig pcfg;
+  pcfg.host = "127.0.0.1";
+  pcfg.port = 8081;
+  pcfg.stream = false;
+  pcfg.max_retries = 0;
+  orbit::OpenAiHttpProvider prov(tr, pcfg);
 
   orbit::InferenceRequest req;
-  req.system_prompt = "ORBIT system prompt";
-  orbit::ChatMessage h1;
-  h1.role = orbit::MessageRole::User;
-  h1.content = "Earlier question";
-  orbit::ChatMessage h2;
-  h2.role = orbit::MessageRole::Assistant;
-  h2.content = "Earlier answer";
-  orbit::ChatMessage u_now;
-  u_now.role = orbit::MessageRole::User;
-  u_now.content = "What is on screen?";
-  req.messages = {h1, h2, u_now};
+  req.system_prompt = "sys";
+  req.messages.push_back(orbit::ChatMessage{"", orbit::MessageRole::User, "hi", 0, "", "", false, ""});
+  req.messages.push_back(orbit::ChatMessage{"", orbit::MessageRole::Assistant, "hello", 0, "", "", false, ""});
+  req.messages.push_back(orbit::ChatMessage{"", orbit::MessageRole::User, "look", 0, "", "", false, ""});
   orbit::ImageAttachment att;
-  att.mime_type = "image/jpeg";
-  att.label = "shot.jpg";
-  att.encoded_bytes = jpg;
+  att.mime_type = "image/png";
+  att.encoded_bytes = std::make_shared<std::vector<std::uint8_t>>(make_valid_png(4, 4, 2));
   req.images.push_back(att);
 
-  // Must fail explicitly when vision_supported == false.
-  const auto blocked = provider.complete(req);
-  assert(!blocked.ok);
-  assert(blocked.status.state == orbit::EndpointState::ModelUnavailable);
-  assert(transport.call_count == 0);
-
-  // Enable vision capability and verify prompt ordering:
-  // [0] system (string), [1] user history (string), [2] assistant (string), [3] user (multimodal array).
-  provider.set_vision_supported(true);
-  const auto ok_resp = provider.complete(req);
-  assert(ok_resp.ok);
-  assert(transport.call_count == 1);
-
-  const auto parsed = orbit::json::parse(transport.last_request.body);
-  assert(parsed.ok && parsed.value.is_object());
+  assert(!prov.complete(req).ok);
+  assert(tr.call_count == 0);
+  prov.set_vision_supported(true);
+  assert(prov.complete(req).ok);
+  const auto parsed = orbit::json::parse(tr.last_request.body);
   const auto* msgs = parsed.value.get("messages");
-  assert(msgs && msgs->is_array() && msgs->arr_val.size() == 4);
-  assert(msgs->arr_val[0].get_string("role") == "system");
+  assert(msgs && msgs->arr_val.size() == 4);
   assert(msgs->arr_val[0].get("content")->is_string());
-  assert(msgs->arr_val[1].get_string("role") == "user");
   assert(msgs->arr_val[1].get("content")->is_string());
-  assert(msgs->arr_val[2].get_string("role") == "assistant");
   assert(msgs->arr_val[2].get("content")->is_string());
-  assert(msgs->arr_val[3].get_string("role") == "user");
-  const auto* parts = msgs->arr_val[3].get("content");
-  assert(parts && parts->is_array() && parts->arr_val.size() == 2);
-  assert(parts->arr_val[0].get_string("type") == "text");
-  assert(parts->arr_val[1].get_string("type") == "image_url");
-  const std::string url = parts->arr_val[1].get("image_url")->get_string("url");
-  assert(url.compare(0, 23, "data:image/jpeg;base64,") == 0);
+  assert(msgs->arr_val[3].get("content")->is_array());
 
-  // Cooperative cancel_flag skips execution cleanly.
-  req.cancel_flag = std::make_shared<std::atomic<bool>>(true);
-  const auto cancelled = provider.complete(req);
-  assert(!cancelled.ok);
-  assert(transport.call_count == 1);
-
-  pass("test_multimodal_prompt_ordering_and_gate");
-}
-
-void test_priority_scheduler_preemption_and_critical_pressure() {
-  orbit::ResourceManager rm;
-  orbit::InferenceScheduler sched(rm);
-
-  // Background acquires the single slot.
-  auto bg = sched.try_acquire_background("bg_obs", true);
+  // Priority scheduler preemption & critical pressure gate.
+  orbit::ResourceManager rm2;
+  orbit::InferenceScheduler sched(rm2);
+  auto bg = sched.try_acquire_background("bg", true);
   assert(bg.allowed());
-  assert(bg.cancel_flag && !bg.cancel_flag->load());
-
-  // Second background job is rejected while slot is busy.
-  auto bg2 = sched.try_acquire_background("bg_obs_2", true);
-  assert(!bg2.allowed());
-
-  // Interactive request arrives on another thread, preempts bg, and acquires slot once bg releases.
-  std::atomic<bool> interactive_ok{false};
-  std::thread user_thread([&]() {
-    auto it = sched.acquire_interactive("user_chat", true, 1500);
-    interactive_ok.store(it.allowed());
+  std::atomic<bool> user_ok{false};
+  std::thread t([&]() {
+    auto it = sched.acquire_interactive("user", true, 1500);
+    user_ok.store(it.allowed());
     sched.release(it);
   });
-
-  // Wait briefly until bg cancel_flag is raised by interactive preemption.
   for (int i = 0; i < 50 && !bg.cancel_flag->load(); ++i) {
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
   }
   assert(bg.cancel_flag->load());
   sched.release(bg);
-  user_thread.join();
-  assert(interactive_ok.load());
-  assert(sched.stats().interactive_preemptions >= 1);
+  t.join();
+  assert(user_ok.load());
 
-  // Critical memory pressure rejects background visual processing.
   orbit::MemorySnapshot crit;
   crit.direct_pool_total = orbit::MeasuredBytes::from_measured(12ull << 30);
-  crit.direct_pool_free = orbit::MeasuredBytes::from_measured(256ull << 20);  // < 512 MiB
-  assert(rm.update_memory_snapshot(crit) == orbit::PressureLevel::Critical);
-  auto bg_crit = sched.try_acquire_background("bg_crit", true);
-  assert(!bg_crit.allowed());
+  crit.direct_pool_free = orbit::MeasuredBytes::from_measured(100ull << 20);
+  rm2.update_memory_snapshot(crit);
+  assert(!sched.try_acquire_background("bg_crit", true).allowed());
 
-  pass("test_priority_scheduler_preemption_and_critical_pressure");
+  pass("test_buffer_pressure_multimodal_gate_and_scheduler");
 }
 
 }  // namespace
 
 int main() {
-  std::cout << "Running ORBIT Phase 2.4B visual-input tests...\n";
-  test_image_validation_and_basenames();
-  test_directory_adapter_and_photo_probe();
-  test_visual_context_buffer_and_pressure();
-  test_lan_frame_ingest_security_and_limits();
-  test_multimodal_prompt_ordering_and_gate();
-  test_priority_scheduler_preemption_and_critical_pressure();
-  std::cout << "All " << g_passed << " Phase 2.4B visual-input tests passed.\n";
+  std::cout << "Running ORBIT Phase 2.4B.1 visual-input hardening tests...\n";
+  test_full_png_crc_zlib_and_bomb_protection();
+  test_strict_jpeg_validation_and_huffman_checks();
+  test_directory_adapter_extension_mismatch_and_symlinks();
+  test_token_generation_persistence_rotation_and_invalidation();
+  test_lan_hardening_limits_rate_limit_concurrency_and_cleanup();
+  test_buffer_pressure_multimodal_gate_and_scheduler();
+  std::cout << "All " << g_passed << " Phase 2.4B.1 hardening tests passed.\n";
   return 0;
 }

@@ -1,10 +1,12 @@
 # ORBIT Phase 2.4B — Controlled Visual Input Implementation Report
 
-**Status:** Implemented & Host-Tested (awaiting review before GitHub sync or PS5 FW 14.42 hardware validation)
+**Status:** Implemented & Host-Tested — **Hardened in Phase 2.4B.1 (`docs/PHASE_2_4B_1_HARDENING_REPORT.md`)** (awaiting review before GitHub sync or PS5 FW 14.42 hardware validation)
 **Repository:** `toroidx/ORBIT-PS5`
 **Current Version (intermediate dev):** `ORBIT_VERSION = "0.2.2"` · `param.json` `contentVersion = "01.002.002"` (next release target: `0.2.3` / `01.002.003`)
 **Identity (unchanged):** Title ID `PPSA94700` · Content ID `UP9000-PPSA94700_00-ORBITCOMPANION01`
 **Architecture Mandate:** PS5 remains the **sole AI host**. Phone and laptop senders supply raw validated images over LAN only — **zero client-side inference**. No cross-process retail-game framebuffer capture is implemented or attempted.
+
+> **Note:** Default bind host (`127.0.0.1`), CSPRNG token generation/rotation/invalidation, rate limiting, per-phase upload deadlines, RAII temp-file cleanup, full PNG CRC-32/DEFLATE/Adler-32 verification, strict JPEG Huffman/entropy-framing checks, and optional `ORBIT_HAVE_STB_IMAGE` pixel decoding were subsequently hardened in **Phase 2.4B.1** — see [`docs/PHASE_2_4B_1_HARDENING_REPORT.md`](PHASE_2_4B_1_HARDENING_REPORT.md). Plain HTTP remains **trusted private LAN only**.
 
 ---
 

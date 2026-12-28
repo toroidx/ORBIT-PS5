@@ -1694,6 +1694,38 @@ int main(int, char **) {
                 }
                 break;
             }
+            case Dashboard::Request::orbit_obs_start: {
+                std::string reason;
+                if (orbit_app.start_observation(&reason)) {
+                    notify("ORBIT: observation started");
+                } else {
+                    notify(("ORBIT: observation " + reason).c_str());
+                }
+                break;
+            }
+            case Dashboard::Request::orbit_obs_pause:
+                orbit_app.pause_observation();
+                notify("ORBIT: observation paused");
+                break;
+            case Dashboard::Request::orbit_obs_resume: {
+                std::string reason;
+                if (orbit_app.resume_observation(&reason)) {
+                    notify("ORBIT: observation resumed");
+                } else {
+                    notify(("ORBIT: " + reason).c_str());
+                }
+                break;
+            }
+            case Dashboard::Request::orbit_obs_stop:
+                orbit_app.stop_observation();
+                notify("ORBIT: observation stopped");
+                break;
+            case Dashboard::Request::orbit_obs_interval:
+                if (req.repo > 0) {
+                    orbit_app.set_observation_interval_ms(static_cast<std::uint32_t>(req.repo));
+                    notify(("ORBIT: sampling interval " + std::to_string(req.repo) + " ms").c_str());
+                }
+                break;
             case Dashboard::Request::market_search: market.search(req.path); break;
             case Dashboard::Request::market_open: market.open_repo(req.repo); break;
             case Dashboard::Request::market_plan: market.plan_file(req.repo, req.file); break;

@@ -51,12 +51,13 @@ enum class VisualBufferMode {
 const char* to_string(VisualBufferMode mode);
 
 struct VisualValidationConfig {
-  std::size_t max_file_bytes = 4u * 1024u * 1024u;  // 4 MiB default cap
+  std::size_t max_file_bytes = 4u * 1024u * 1024u;  // 4 MiB compressed payload cap
   std::uint32_t min_width = 1;
   std::uint32_t min_height = 1;
   std::uint32_t max_width = 3840;
   std::uint32_t max_height = 2160;
-  std::uint64_t max_pixels = 3840ull * 2160ull;  // 8.29 MP cap
+  std::uint64_t max_pixels = 3840ull * 2160ull;          // 8.29 MP cap
+  std::uint64_t max_decoded_bytes = 36ull * 1024ull * 1024ull;  // 36 MiB decompression bomb cap
 };
 
 struct ImageMetadata {
@@ -64,12 +65,17 @@ struct ImageMetadata {
   std::uint32_t width = 0;
   std::uint32_t height = 0;
   std::size_t size_bytes = 0;
+  std::uint64_t decoded_byte_estimate = 0;
   std::string mime_type;
   std::string extension;
 };
 
 struct ImageValidationResult {
   bool ok = false;
+  // True when full DEFLATE/zlib stream (PNG) or stb_image pixel decode completed.
+  bool full_stream_verified = false;
+  bool full_pixel_decode = false;
+  std::string validator_name;
   ImageMetadata metadata;
   std::string error;
 };

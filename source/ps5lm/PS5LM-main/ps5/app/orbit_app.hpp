@@ -23,6 +23,7 @@
 #include "core/inference_scheduler.hpp"
 #include "core/lan_frame_ingest.hpp"
 #include "core/memory_store.hpp"
+#include "core/observation_controller.hpp"
 #include "core/resource_manager.hpp"
 #include "core/visual_input.hpp"
 #include "orbit_ps5_adapter.hpp"
@@ -63,6 +64,20 @@ struct OrbitUiSnapshot {
   std::size_t visual_frame_count = 0;
   std::size_t visual_total_bytes = 0;
   std::string visual_source_name = "none";
+  // Phase 2.4C observation controller state (received vs processed separated).
+  orbit::ObservationState observation_state = orbit::ObservationState::Disabled;
+  bool observation_memory_limited = false;
+  bool observation_elevated_pressure = false;
+  std::uint32_t observation_configured_interval_ms = 1000;
+  std::uint32_t observation_effective_interval_ms = 1000;
+  std::uint64_t observation_frames_received = 0;
+  std::uint64_t observation_frames_processed = 0;
+  std::uint64_t observation_frames_deduplicated = 0;
+  std::uint64_t observation_scene_changes = 0;
+  std::uint64_t observation_event_candidates = 0;
+  std::int64_t observation_last_received_ms = 0;
+  std::int64_t observation_last_processed_ms = 0;
+  std::string observation_reason = "Observation disabled";
 };
 
 // Single application shell owning ORBIT state, config, memory, game notes,
@@ -166,12 +181,15 @@ class OrbitApp {
   void disable_visual_input();
   bool poll_visual_input(std::string* status_out = nullptr);
 
-  // Authenticated LAN raw-frame upload server (fails closed if token < 16 chars).
+  // Authenticated LAN raw-frame upload server (fails closed if token < 16 chars or non-private bind).
+  // Defaults bind_host to 127.0.0.1 so the endpoint is never exposed unintentionally.
   bool start_lan_frame_ingest(std::uint16_t port,
                               const std::string& auth_token,
                               std::string& error_out,
-                              const std::string& bind_host = "0.0.0.0",
+                              const std::string& bind_host = "127.0.0.1",
                               std::uint16_t* bound_port_out = nullptr);
+  bool rotate_lan_ingest_token(std::string& error_out);
+  void invalidate_lan_ingest_token();
   void stop_lan_frame_ingest();
 
   // Explicit opt-in read-only probe for /user/av_contents/photo/ (off by default).
@@ -191,6 +209,24 @@ class OrbitApp {
       const std::string& prompt,
       std::size_t max_frames = 1);
 
+  // Phase 2.4C central observation controller (background sampling + preemption).
+  bool start_observation(std::string* reason_out = nullptr);
+  void pause_observation();
+  bool resume_observation(std::string* reason_out = nullptr);
+  void stop_observation();
+  void set_observation_interval_ms(std::uint32_t interval_ms);
+
+  orbit::ObservationController& observation() { return observation_; }
+  const orbit::ObservationController& observation() const { return observation_; }
+  // Phase 2.4C central observation controller (background sampling + preemption).
+  bool start_observation(std::string* reason_out = nullptr);
+  void pause_observation();
+  bool resume_observation(std::string* reason_out = nullptr);
+  void stop_observation();
+  void set_observation_interval_ms(std::uint32_t interval_ms);
+
+  orbit::ObservationController& observation() { return observation_; }
+  const orbit::ObservationController& observation() const { return observation_; }
   orbit::VisualContextBuffer& visual_buffer() { return visual_buffer_; }
   const orbit::VisualContextBuffer& visual_buffer() const { return visual_buffer_; }
   orbit::InferenceScheduler& scheduler() { return scheduler_; }
@@ -253,7 +289,8 @@ class OrbitApp {
   orbit::ResourceManager resources_{orbit::UnloadStrategy::RestartProcessLoadExec};
   orbit::InferenceScheduler scheduler_{resources_};
   orbit::VisualContextBuffer visual_buffer_{&resources_};
-  std::unique_ptr<orbit::IVisualInputAdapter> visual_adapter_;
+  orbit::ObservationController observation_{resources_, scheduler_, visual_buffer_};
+  std::shared_ptr<orbit::IVisualInputAdapter> visual_adapter_;
   orbit::PhotoLibraryProbe photo_probe_{"/user/av_contents/photo"};
   orbit::LanFrameIngestServer lan_ingest_;
   std::atomic<bool> vision_model_capable_{false};

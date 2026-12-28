@@ -163,6 +163,10 @@ cxx -std=c++20 -fexceptions -fcxx-exceptions -I "$llama/vendor" -I "$root/ps5/ap
 # Portable ORBIT C++17 core (JSON-only FileMemoryStore; SQLite3 is not linked on PS5).
 mkdir -p "$obj/orbit"
 orbit_objs=()
+orbit_vis_flags=()
+if [ -f "$llama/vendor/stb/stb_image.h" ]; then
+    orbit_vis_flags+=(-DORBIT_HAVE_STB_IMAGE -I "$llama/vendor/stb")
+fi
 for rel in \
     src/core/json_min.cpp \
     src/core/personality.cpp \
@@ -174,10 +178,15 @@ for rel in \
     src/core/visual_input.cpp \
     src/core/lan_frame_ingest.cpp \
     src/core/inference_scheduler.cpp \
+    src/core/observation_controller.cpp \
     src/providers/posix_http_transport.cpp \
     src/providers/openai_http_provider.cpp; do
     out_o="$obj/orbit/$(echo "${rel#src/}" | tr '/' '_').o"
-    cxx -fexceptions -fcxx-exceptions -I "$orbit_core/src" -c "$orbit_core/$rel" -o "$out_o"
+    extra=()
+    if [ "$rel" = "src/core/visual_input.cpp" ]; then
+        extra=("${orbit_vis_flags[@]}")
+    fi
+    cxx -fexceptions -fcxx-exceptions -I "$orbit_core/src" "${extra[@]}" -c "$orbit_core/$rel" -o "$out_o"
     orbit_objs+=("$out_o")
 done
 cxx -fexceptions -fcxx-exceptions -I "$orbit_core/src" -I "$root/ps5/app" \

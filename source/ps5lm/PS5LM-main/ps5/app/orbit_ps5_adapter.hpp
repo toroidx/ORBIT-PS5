@@ -27,6 +27,7 @@ struct Ps5StoragePaths {
   std::string game_notes_file;
   std::string status_file;
   std::string capture_dir;
+  std::string ingest_token_file;
 
   static Ps5StoragePaths from_root(const std::string& data_root);
 };

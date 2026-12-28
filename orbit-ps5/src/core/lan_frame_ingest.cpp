@@ -3,6 +3,7 @@
 
 #include <arpa/inet.h>
 #include <dirent.h>
+#include <fcntl.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <sys/socket.h>
@@ -18,7 +19,6 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
-#include <limits>
 #include <sstream>
 #include <utility>
 #include <vector>
@@ -26,6 +26,12 @@
 namespace orbit {
 
 namespace {
+
+#ifdef MSG_NOSIGNAL
+constexpr int kSendFlags = MSG_NOSIGNAL;
+#else
+constexpr int kSendFlags = 0;
+#endif
 
 std::int64_t monotonic_ms() {
   using namespace std::chrono;
@@ -45,23 +51,31 @@ std::string to_lower_copy(std::string s) {
 
 std::string trim_ows(std::string s) {
   while (!s.empty() && (s.front() == ' ' || s.front() == '\t')) s.erase(s.begin());
-  while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\r')) s.pop_back();
+  while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\r' || s.back() == '\n')) {
+    s.pop_back();
+  }
   return s;
 }
 
-bool send_response(int fd, int status_code, const char* reason, const std::string& json_body) {
+bool send_response(int fd,
+                   int status_code,
+                   const char* reason,
+                   const std::string& json_body,
+                   int retry_after_sec = 0) {
   std::ostringstream oss;
   oss << "HTTP/1.1 " << status_code << " " << reason << "\r\n"
       << "Content-Type: application/json\r\n"
       << "Content-Length: " << json_body.size() << "\r\n"
       << "X-Content-Type-Options: nosniff\r\n"
-      << "Cache-Control: no-store\r\n"
-      << "Connection: close\r\n\r\n"
-      << json_body;
+      << "Cache-Control: no-store\r\n";
+  if (retry_after_sec > 0) {
+    oss << "Retry-After: " << retry_after_sec << "\r\n";
+  }
+  oss << "Connection: close\r\n\r\n" << json_body;
   const std::string raw = oss.str();
   std::size_t sent = 0;
   while (sent < raw.size()) {
-    const ssize_t n = send(fd, raw.data() + sent, raw.size() - sent, 0);
+    const ssize_t n = send(fd, raw.data() + sent, raw.size() - sent, kSendFlags);
     if (n < 0) {
       if (errno == EINTR) continue;
       return false;
@@ -112,18 +126,18 @@ bool resolve_capture_dir(const std::string& raw_dir, std::string& canonical_out,
     return false;
   }
   struct stat st {};
-  if (stat(raw_dir.c_str(), &st) != 0) {
+  if (lstat(raw_dir.c_str(), &st) != 0) {
     if (mkdir(raw_dir.c_str(), 0700) != 0 && errno != EEXIST) {
       err = "Capture directory does not exist and could not be created";
       return false;
     }
-    if (stat(raw_dir.c_str(), &st) != 0) {
+    if (lstat(raw_dir.c_str(), &st) != 0) {
       err = "Capture directory is not accessible";
       return false;
     }
   }
-  if (!S_ISDIR(st.st_mode)) {
-    err = "Capture path is not a directory";
+  if (S_ISLNK(st.st_mode) || !S_ISDIR(st.st_mode)) {
+    err = "Capture path must be a real directory (not a symlink or file)";
     return false;
   }
   char resolved[PATH_MAX];
@@ -149,10 +163,22 @@ std::string json_escape_simple(const std::string& in) {
   return out;
 }
 
+struct TempFileGuard {
+  std::string path;
+  bool active = false;
+  ~TempFileGuard() {
+    if (active && !path.empty()) {
+      std::remove(path.c_str());
+    }
+  }
+  void dismiss() { active = false; }
+};
+
 }  // namespace
 
 LanFrameIngestServer::~LanFrameIngestServer() {
   stop();
+  invalidate_auth_token();
 }
 
 bool LanFrameIngestServer::constant_time_equals(const std::string& a, const std::string& b) {
@@ -164,6 +190,164 @@ bool LanFrameIngestServer::constant_time_equals(const std::string& a, const std:
     diff |= static_cast<unsigned char>(ca ^ cb);
   }
   return diff == 0u;
+}
+
+bool LanFrameIngestServer::is_private_or_loopback_ipv4(const std::string& ipv4) {
+  struct in_addr addr {};
+  if (inet_pton(AF_INET, ipv4.c_str(), &addr) != 1) return false;
+  const std::uint32_t ip = ntohl(addr.s_addr);
+  const std::uint32_t b0 = (ip >> 24) & 0xFFu;
+  const std::uint32_t b1 = (ip >> 16) & 0xFFu;
+  if (b0 == 127u) return true;                                  // 127.0.0.0/8 loopback
+  if (b0 == 10u) return true;                                   // 10.0.0.0/8 RFC1918
+  if (b0 == 172u && b1 >= 16u && b1 <= 31u) return true;        // 172.16.0.0/12 RFC1918
+  if (b0 == 192u && b1 == 168u) return true;                    // 192.168.0.0/16 RFC1918
+  if (b0 == 169u && b1 == 254u) return true;                    // 169.254.0.0/16 link-local
+  return false;
+}
+
+bool LanFrameIngestServer::generate_secure_auth_token(std::string& token_out,
+                                                      std::string& error_out) {
+  token_out.clear();
+  unsigned char raw[24]{};  // 192 bits of entropy
+  const int fd = open("/dev/urandom", O_RDONLY);
+  if (fd < 0) {
+    error_out = "Unable to open OS CSPRNG (/dev/urandom) for token generation";
+    return false;
+  }
+  std::size_t got = 0;
+  while (got < sizeof(raw)) {
+    const ssize_t n = read(fd, raw + got, sizeof(raw) - got);
+    if (n < 0) {
+      if (errno == EINTR) continue;
+      close(fd);
+      error_out = "Failed reading random bytes from OS CSPRNG";
+      return false;
+    }
+    if (n == 0) {
+      close(fd);
+      error_out = "Unexpected EOF reading OS CSPRNG";
+      return false;
+    }
+    got += static_cast<std::size_t>(n);
+  }
+  close(fd);
+
+  static constexpr char kHex[] = "0123456789abcdef";
+  token_out.reserve(sizeof(raw) * 2u);
+  for (unsigned char b : raw) {
+    token_out.push_back(kHex[(b >> 4) & 0x0Fu]);
+    token_out.push_back(kHex[b & 0x0Fu]);
+  }
+  return true;
+}
+
+bool LanFrameIngestServer::save_auth_token_file(const std::string& path,
+                                                const std::string& token,
+                                                std::string& error_out) {
+  if (path.empty() || path.find('\0') != std::string::npos) {
+    error_out = "Invalid token file path";
+    return false;
+  }
+  if (token.size() < kMinAuthTokenLength) {
+    error_out = "Refusing to save weak auth token";
+    return false;
+  }
+  struct stat st {};
+  if (lstat(path.c_str(), &st) == 0 && !S_ISREG(st.st_mode)) {
+    error_out = "Refusing to overwrite non-regular token file";
+    return false;
+  }
+  const std::string tmp = path + ".tmp";
+  struct stat tst {};
+  if (lstat(tmp.c_str(), &tst) == 0 && !S_ISREG(tst.st_mode)) {
+    error_out = "Refusing to write temp token file over symlink";
+    return false;
+  }
+  TempFileGuard tg{tmp, true};
+  const int fd = open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+  if (fd < 0) {
+    error_out = "Unable to open temp token file for writing";
+    return false;
+  }
+  const std::string data = token + "\n";
+  std::size_t off = 0;
+  while (off < data.size()) {
+    const ssize_t n = write(fd, data.data() + off, data.size() - off);
+    if (n < 0) {
+      if (errno == EINTR) continue;
+      close(fd);
+      error_out = "Failed writing token file";
+      return false;
+    }
+    off += static_cast<std::size_t>(n);
+  }
+  (void)chmod(tmp.c_str(), 0600);
+  close(fd);
+  if (std::rename(tmp.c_str(), path.c_str()) != 0) {
+    error_out = "Failed finalizing token file";
+    return false;
+  }
+  tg.dismiss();
+  return true;
+}
+
+bool LanFrameIngestServer::load_auth_token_file(const std::string& path,
+                                                std::string& token_out,
+                                                std::string& error_out) {
+  token_out.clear();
+  struct stat st {};
+  if (lstat(path.c_str(), &st) != 0 || !S_ISREG(st.st_mode)) {
+    error_out = "Token file missing or not a regular file";
+    return false;
+  }
+  if (st.st_size <= 0 || st.st_size > 1024) {
+    error_out = "Token file has invalid size";
+    return false;
+  }
+  std::ifstream in(path, std::ios::binary);
+  if (!in) {
+    error_out = "Unable to open token file";
+    return false;
+  }
+  std::string line;
+  std::getline(in, line);
+  line = trim_ows(line);
+  if (line.size() < kMinAuthTokenLength) {
+    error_out = "Stored token is shorter than minimum length";
+    return false;
+  }
+  token_out = std::move(line);
+  return true;
+}
+
+bool LanFrameIngestServer::rotate_auth_token(const std::string& new_token, std::string& error_out) {
+  if (new_token.size() < kMinAuthTokenLength) {
+    error_out = "New auth token must be at least 16 characters";
+    return false;
+  }
+  {
+    std::lock_guard<std::mutex> lock(token_mutex_);
+    active_auth_token_ = new_token;
+    token_valid_ = true;
+  }
+  ++token_rotations_;
+  return true;
+}
+
+void LanFrameIngestServer::invalidate_auth_token() {
+  std::lock_guard<std::mutex> lock(token_mutex_);
+  std::fill(active_auth_token_.begin(), active_auth_token_.end(), '\0');
+  active_auth_token_.clear();
+  if (token_valid_) {
+    token_valid_ = false;
+    ++token_invalidations_;
+  }
+}
+
+bool LanFrameIngestServer::has_valid_token() const {
+  std::lock_guard<std::mutex> lock(token_mutex_);
+  return token_valid_ && active_auth_token_.size() >= kMinAuthTokenLength;
 }
 
 bool LanFrameIngestServer::start(const LanFrameIngestConfig& config,
@@ -180,6 +364,17 @@ bool LanFrameIngestServer::start(const LanFrameIngestConfig& config,
     error_out = "Invalid upload size or concurrency limit";
     return false;
   }
+  const std::string bind_host = config.bind_host.empty() ? "127.0.0.1" : config.bind_host;
+  if (!config.allow_non_private_bind && bind_host != "0.0.0.0" &&
+      !is_private_or_loopback_ipv4(bind_host)) {
+    error_out = "Refusing to bind LAN frame ingest to a non-private IP address";
+    return false;
+  }
+  if (!config.allow_non_private_bind && bind_host == "0.0.0.0") {
+    error_out = "Wildcard bind (0.0.0.0) disabled by default; specify a private LAN/loopback IPv4";
+    return false;
+  }
+
   std::string canonical_dir;
   if (!resolve_capture_dir(config.capture_dir, canonical_dir, error_out)) {
     return false;
@@ -197,9 +392,9 @@ bool LanFrameIngestServer::start(const LanFrameIngestConfig& config,
   struct sockaddr_in addr {};
   addr.sin_family = AF_INET;
   addr.sin_port = htons(config.port);
-  if (config.bind_host.empty() || config.bind_host == "0.0.0.0") {
+  if (bind_host == "0.0.0.0") {
     addr.sin_addr.s_addr = htonl(INADDR_ANY);
-  } else if (inet_pton(AF_INET, config.bind_host.c_str(), &addr.sin_addr) != 1) {
+  } else if (inet_pton(AF_INET, bind_host.c_str(), &addr.sin_addr) != 1) {
     close(fd);
     error_out = "Invalid IPv4 bind host for LAN frame ingest";
     return false;
@@ -228,8 +423,19 @@ bool LanFrameIngestServer::start(const LanFrameIngestConfig& config,
   }
 
   config_ = config;
+  config_.bind_host = bind_host;
+  config_.auth_token.clear();  // Store only in token_mutex_-guarded active_auth_token_.
   config_.validation.max_file_bytes =
       std::min(config_.validation.max_file_bytes, config_.max_upload_bytes);
+  {
+    std::lock_guard<std::mutex> lock(token_mutex_);
+    active_auth_token_ = config.auth_token;
+    token_valid_ = true;
+  }
+  {
+    std::lock_guard<std::mutex> rlock(rate_mutex_);
+    rate_by_ip_.clear();
+  }
   canonical_capture_dir_ = std::move(canonical_dir);
   on_frame_ = std::move(on_frame_accepted);
   listen_fd_ = fd;
@@ -252,35 +458,104 @@ void LanFrameIngestServer::stop() {
   if (accept_thread_.joinable()) {
     accept_thread_.join();
   }
-  std::vector<std::thread> to_join;
   {
     std::lock_guard<std::mutex> lock(threads_mutex_);
-    to_join.swap(worker_threads_);
-  }
-  for (auto& t : to_join) {
-    if (t.joinable()) t.join();
+    reap_finished_workers_locked(true);
   }
   running_.store(false);
   bound_port_.store(0);
 }
 
+void LanFrameIngestServer::reap_finished_workers_locked(bool join_all) {
+  auto it = worker_threads_.begin();
+  while (it != worker_threads_.end()) {
+    if (join_all || (*it)->done.load()) {
+      if ((*it)->thread.joinable()) {
+        (*it)->thread.join();
+      }
+      it = worker_threads_.erase(it);
+    } else {
+      ++it;
+    }
+  }
+}
+
 LanFrameIngestStats LanFrameIngestServer::stats() const {
   LanFrameIngestStats s;
   s.running = running_.load();
+  s.token_valid = has_valid_token();
   s.bound_port = bound_port_.load();
   s.active_uploads = active_uploads_.load();
   s.accepted_count = accepted_count_.load();
   s.rejected_auth_count = rejected_auth_count_.load();
+  s.rejected_rate_limit_count = rejected_rate_limit_count_.load();
   s.rejected_size_count = rejected_size_count_.load();
   s.rejected_format_count = rejected_format_count_.load();
   s.rejected_busy_count = rejected_busy_count_.load();
   s.rejected_other_count = rejected_other_count_.load();
   s.pruned_files_count = pruned_files_count_.load();
+  s.token_rotations = token_rotations_.load();
+  s.token_invalidations = token_invalidations_.load();
   return s;
+}
+
+bool LanFrameIngestServer::check_rate_limit(const std::string& peer_ip, int& retry_after_sec_out) {
+  retry_after_sec_out = 0;
+  const std::int64_t now = monotonic_ms();
+  std::lock_guard<std::mutex> lock(rate_mutex_);
+
+  if (rate_by_ip_.size() >= 64u && rate_by_ip_.find(peer_ip) == rate_by_ip_.end()) {
+    auto oldest = rate_by_ip_.begin();
+    for (auto it = rate_by_ip_.begin(); it != rate_by_ip_.end(); ++it) {
+      if (it->second.last_seen_ms < oldest->second.last_seen_ms) oldest = it;
+    }
+    rate_by_ip_.erase(oldest);
+  }
+
+  auto& st = rate_by_ip_[peer_ip];
+  st.last_seen_ms = now;
+
+  if (st.cooldown_until_ms > now) {
+    retry_after_sec_out = static_cast<int>((st.cooldown_until_ms - now + 999) / 1000);
+    return false;
+  }
+  if (st.req_window_start_ms == 0 || (now - st.req_window_start_ms) >= config_.rate_limit_window_ms) {
+    st.req_window_start_ms = now;
+    st.req_count = 0;
+  }
+  if (config_.rate_limit_max_requests > 0 && st.req_count >= config_.rate_limit_max_requests) {
+    const std::int64_t rem =
+        std::max<std::int64_t>(1000, config_.rate_limit_window_ms - (now - st.req_window_start_ms));
+    retry_after_sec_out = static_cast<int>((rem + 999) / 1000);
+    return false;
+  }
+  ++st.req_count;
+  return true;
+}
+
+void LanFrameIngestServer::record_auth_failure(const std::string& peer_ip) {
+  const std::int64_t now = monotonic_ms();
+  std::lock_guard<std::mutex> lock(rate_mutex_);
+  auto& st = rate_by_ip_[peer_ip];
+  st.last_seen_ms = now;
+  if (st.auth_fail_window_start_ms == 0 ||
+      (now - st.auth_fail_window_start_ms) >= config_.auth_fail_cooldown_ms) {
+    st.auth_fail_window_start_ms = now;
+    st.auth_fail_count = 0;
+  }
+  ++st.auth_fail_count;
+  if (config_.auth_fail_max_attempts > 0 && st.auth_fail_count >= config_.auth_fail_max_attempts) {
+    st.cooldown_until_ms = now + config_.auth_fail_cooldown_ms;
+  }
 }
 
 void LanFrameIngestServer::accept_loop() {
   while (!stop_requested_.load()) {
+    {
+      std::lock_guard<std::mutex> lock(threads_mutex_);
+      reap_finished_workers_locked(false);
+    }
+
     const int lfd = listen_fd_;
     if (lfd < 0) break;
 
@@ -302,6 +577,19 @@ void LanFrameIngestServer::accept_loop() {
       continue;
     }
 
+    char ip_buf[INET_ADDRSTRLEN]{};
+    const char* ip_str = inet_ntop(AF_INET, &peer.sin_addr, ip_buf, sizeof(ip_buf));
+    const std::string peer_ip = ip_str ? ip_str : "unknown";
+
+    int retry_after = 0;
+    if (!check_rate_limit(peer_ip, retry_after)) {
+      ++rejected_rate_limit_count_;
+      send_response(cfd, 429, "Too Many Requests",
+                    "{\"ok\":false,\"error\":\"rate limit exceeded\"}", retry_after);
+      close(cfd);
+      continue;
+    }
+
     // Enforce strict concurrency limit BEFORE allocating request buffers or spawning threads.
     std::uint32_t cur = active_uploads_.load();
     bool slot_taken = false;
@@ -319,22 +607,19 @@ void LanFrameIngestServer::accept_loop() {
       continue;
     }
 
-    std::lock_guard<std::mutex> lock(threads_mutex_);
-    // Reap completed thread slots opportunistically would require flags; cap vector via join on stop().
-    if (worker_threads_.size() > 64) {
-      for (auto& t : worker_threads_) {
-        if (t.joinable()) t.join();
-      }
-      worker_threads_.clear();
-    }
-    worker_threads_.emplace_back([this, cfd]() {
-      handle_client(cfd);
+    auto entry = std::make_unique<WorkerEntry>();
+    WorkerEntry* raw_entry = entry.get();
+    entry->thread = std::thread([this, cfd, peer_ip, raw_entry]() {
+      handle_client(cfd, peer_ip);
       active_uploads_.fetch_sub(1u);
+      raw_entry->done.store(true);
     });
+    std::lock_guard<std::mutex> lock(threads_mutex_);
+    worker_threads_.push_back(std::move(entry));
   }
 }
 
-void LanFrameIngestServer::handle_client(int client_fd) {
+void LanFrameIngestServer::handle_client(int client_fd, const std::string& peer_ip) {
   struct FdGuard {
     int fd;
     ~FdGuard() {
@@ -342,22 +627,26 @@ void LanFrameIngestServer::handle_client(int client_fd) {
     }
   } guard{client_fd};
 
-  const int timeout_ms = std::max(500, config_.read_timeout_ms);
-  const std::int64_t deadline = monotonic_ms() + timeout_ms;
+  const std::int64_t started_ms = monotonic_ms();
+  const std::int64_t hdr_deadline = started_ms + std::max(500, config_.header_timeout_ms);
+  const std::int64_t total_deadline = started_ms + std::max(1000, config_.upload_deadline_ms);
 
-  auto recv_some = [&](char* buf, std::size_t cap) -> ssize_t {
-    const int rem = static_cast<int>(deadline - monotonic_ms());
-    if (rem <= 0) return -2;  // timeout
+  auto recv_some = [&](char* buf, std::size_t cap, std::int64_t phase_deadline) -> ssize_t {
+    const std::int64_t now = monotonic_ms();
+    const std::int64_t effective = std::min(phase_deadline, total_deadline);
+    const int rem = static_cast<int>(effective - now);
+    if (rem <= 0) return -2;
+    const int wait_ms = std::min(rem, std::max(250, config_.read_timeout_ms));
     struct pollfd pfd {};
     pfd.fd = client_fd;
     pfd.events = POLLIN;
-    const int pr = poll(&pfd, 1, rem);
+    const int pr = poll(&pfd, 1, wait_ms);
     if (pr == 0) return -2;
     if (pr < 0) return (errno == EINTR) ? -3 : -1;
     return recv(client_fd, buf, cap, 0);
   };
 
-  // 1) Read HTTP headers with strict cap.
+  // 1) Read HTTP headers with strict cap and dedicated header timeout.
   std::string raw;
   raw.reserve(1024);
   std::size_t hdr_end = std::string::npos;
@@ -365,7 +654,7 @@ void LanFrameIngestServer::handle_client(int client_fd) {
   char tmp[4096];
 
   while (hdr_end == std::string::npos) {
-    const ssize_t n = recv_some(tmp, sizeof(tmp));
+    const ssize_t n = recv_some(tmp, sizeof(tmp), hdr_deadline);
     if (n == -3) continue;
     if (n == -2) {
       ++rejected_other_count_;
@@ -414,7 +703,6 @@ void LanFrameIngestServer::handle_client(int client_fd) {
     return;
   }
 
-  // Strip query string strictly for route matching; query params are never used as paths.
   const std::size_t qpos = target.find('?');
   const std::string route = (qpos == std::string::npos) ? target : target.substr(0, qpos);
 
@@ -445,11 +733,32 @@ void LanFrameIngestServer::handle_client(int client_fd) {
     }
   }
 
-  // 2) Authenticate EVERY route using constant-time Bearer token comparison.
-  std::string presented_token;
-  if (!extract_bearer_token(auth_header, presented_token) ||
-      !constant_time_equals(presented_token, config_.auth_token)) {
+  // 2) Authenticate EVERY route using constant-time comparison against active runtime token.
+  std::string expected_token;
+  bool token_active = false;
+  {
+    std::lock_guard<std::mutex> lock(token_mutex_);
+    token_active = token_valid_ && active_auth_token_.size() >= kMinAuthTokenLength;
+    if (token_active) expected_token = active_auth_token_;
+  }
+  if (!token_active) {
     ++rejected_auth_count_;
+    send_response(client_fd, 503, "Service Unavailable",
+                  "{\"ok\":false,\"error\":\"ingest token unavailable or invalidated\"}");
+    return;
+  }
+
+  std::string presented_token;
+  const bool auth_ok =
+      extract_bearer_token(auth_header, presented_token) &&
+      constant_time_equals(presented_token, expected_token);
+  std::fill(expected_token.begin(), expected_token.end(), '\0');
+  std::fill(presented_token.begin(), presented_token.end(), '\0');
+  std::fill(auth_header.begin(), auth_header.end(), '\0');
+
+  if (!auth_ok) {
+    ++rejected_auth_count_;
+    record_auth_failure(peer_ip);
     send_response(client_fd, 401, "Unauthorized",
                   "{\"ok\":false,\"error\":\"valid Bearer token required\"}");
     return;
@@ -463,7 +772,8 @@ void LanFrameIngestServer::handle_client(int client_fd) {
         << ",\"active_uploads\":" << st.active_uploads
         << ",\"max_upload_bytes\":" << config_.max_upload_bytes
         << ",\"max_concurrent_uploads\":" << config_.max_concurrent_uploads
-        << ",\"inference_host\":\"ps5_only\"}";
+        << ",\"inference_host\":\"ps5_only\""
+        << ",\"transport\":\"http_trusted_lan_only\"}";
     send_response(client_fd, 200, "OK", oss.str());
     return;
   }
@@ -527,7 +837,7 @@ void LanFrameIngestServer::handle_client(int client_fd) {
     return;
   }
 
-  // 5) Read exact payload into a single buffer (no unnecessary copies).
+  // 5) Read exact payload into a single buffer under hard upload deadline.
   std::vector<std::uint8_t> payload;
   payload.reserve(expected_bytes);
   payload.insert(payload.end(),
@@ -536,12 +846,12 @@ void LanFrameIngestServer::handle_client(int client_fd) {
 
   while (payload.size() < expected_bytes) {
     const std::size_t need = std::min(sizeof(tmp), expected_bytes - payload.size());
-    const ssize_t n = recv_some(tmp, need);
+    const ssize_t n = recv_some(tmp, need, total_deadline);
     if (n == -3) continue;
     if (n == -2) {
       ++rejected_other_count_;
       send_response(client_fd, 408, "Request Timeout",
-                    "{\"ok\":false,\"error\":\"upload timed out\"}");
+                    "{\"ok\":false,\"error\":\"upload deadline exceeded\"}");
       return;
     }
     if (n <= 0) {
@@ -555,7 +865,7 @@ void LanFrameIngestServer::handle_client(int client_fd) {
                    reinterpret_cast<const std::uint8_t*>(tmp) + static_cast<std::size_t>(n));
   }
 
-  // 6) Validate real magic bytes, header structure, dimensions, and EOF marker.
+  // 6) Validate complete binary structure / CRC-32 / DEFLATE stream / dimensions / bomb caps.
   const auto validation = validate_image_bytes(payload.data(), payload.size(), config_.validation);
   if (!validation.ok) {
     ++rejected_format_count_;
@@ -593,6 +903,7 @@ void LanFrameIngestServer::handle_client(int client_fd) {
 
   {
     std::lock_guard<std::mutex> lock(storage_mutex_);
+    TempFileGuard tg{tmp_path, true};
     {
       std::ofstream out(tmp_path, std::ios::binary | std::ios::trunc);
       if (!out) {
@@ -605,7 +916,6 @@ void LanFrameIngestServer::handle_client(int client_fd) {
                 static_cast<std::streamsize>(payload.size()));
       out.flush();
       if (!out) {
-        std::remove(tmp_path.c_str());
         ++rejected_other_count_;
         send_response(client_fd, 500, "Internal Server Error",
                       "{\"ok\":false,\"error\":\"failed writing frame to storage\"}");
@@ -613,12 +923,12 @@ void LanFrameIngestServer::handle_client(int client_fd) {
       }
     }
     if (std::rename(tmp_path.c_str(), final_path.c_str()) != 0) {
-      std::remove(tmp_path.c_str());
       ++rejected_other_count_;
       send_response(client_fd, 500, "Internal Server Error",
                     "{\"ok\":false,\"error\":\"failed finalizing uploaded frame\"}");
       return;
     }
+    tg.dismiss();
     prune_storage_locked(canonical_capture_dir_, config_.max_stored_files, config_.max_stored_bytes);
   }
 
@@ -631,7 +941,6 @@ void LanFrameIngestServer::handle_client(int client_fd) {
     frame.timestamp_ms = now_ms;
     frame.metadata = validation.metadata;
     frame.label = final_name;
-    // Move single buffer into shared_ptr with zero extra copy.
     frame.encoded_bytes = std::make_shared<std::vector<std::uint8_t>>(std::move(payload));
     on_frame_(std::move(frame));
   }
@@ -641,7 +950,8 @@ void LanFrameIngestServer::handle_client(int client_fd) {
        << ",\"format\":\"" << to_string(validation.metadata.format) << "\""
        << ",\"width\":" << validation.metadata.width
        << ",\"height\":" << validation.metadata.height
-       << ",\"bytes\":" << validation.metadata.size_bytes << "}";
+       << ",\"bytes\":" << validation.metadata.size_bytes
+       << ",\"validator\":\"" << json_escape_simple(validation.validator_name) << "\"}";
   send_response(client_fd, 201, "Created", resp.str());
 }
 
