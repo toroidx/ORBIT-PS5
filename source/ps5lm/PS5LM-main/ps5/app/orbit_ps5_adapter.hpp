@@ -36,6 +36,10 @@ struct Ps5StoragePaths {
   // Staging inbox directory for offline knowledge pack imports (<root>/knowledge/inbox).
   std::string knowledge_inbox_dir() const;
 
+  // Persistent memory v2 directory (<root>/memory).
+  // Kept strictly separate from replaceable /app0 and from KnowledgeStore packs.
+  std::string memory_root() const;
+
   static Ps5StoragePaths from_root(const std::string& data_root);
 };
 

@@ -68,10 +68,20 @@ class OfflineFallbackProvider : public IInferenceProvider {
             << ref.excerpt << "\n";
       }
       oss << "\nGeneral Offline Fallback: No language model generated this reply.";
-      if (wants_memory && !request.memories.empty()) {
-        oss << "\nSaved local memories (" << request.memories.size() << "):\n";
-        for (const auto& m : request.memories) {
-          oss << "- [" << m.category << "] " << m.text << "\n";
+      if (wants_memory && (!request.memory_references.empty() || !request.memories.empty())) {
+        if (!request.memory_references.empty()) {
+          oss << "\nSaved personal memories (" << request.memory_references.size() << "):\n";
+          for (const auto& m : request.memory_references) {
+            oss << "- (" << m.scope;
+            if (!m.game_id.empty()) oss << ": " << m.game_id;
+            if (m.pinned) oss << ", pinned";
+            oss << ") " << m.text << "\n";
+          }
+        } else {
+          oss << "\nSaved local memories (" << request.memories.size() << "):\n";
+          for (const auto& m : request.memories) {
+            oss << "- [" << m.category << "] " << m.text << "\n";
+          }
         }
       } else if (wants_game_notes) {
         const auto& g = *request.active_game;
@@ -80,7 +90,15 @@ class OfflineFallbackProvider : public IInferenceProvider {
         if (!g.loadout.empty()) oss << "Loadout: " << g.loadout << "\n";
       }
     } else if (wants_memory) {
-      if (request.memories.empty()) {
+      if (!request.memory_references.empty()) {
+        oss << "Saved personal memories (" << request.memory_references.size() << "):\n";
+        for (const auto& m : request.memory_references) {
+          oss << "- (" << m.scope;
+          if (!m.game_id.empty()) oss << ": " << m.game_id;
+          if (m.pinned) oss << ", pinned";
+          oss << ") " << m.text << "\n";
+        }
+      } else if (request.memories.empty()) {
         oss << "No persistent memories saved yet. Use '/remember <fact>' to store one locally.";
       } else {
         oss << "Stored local memories (" << request.memories.size() << "):\n";

@@ -266,8 +266,9 @@ std::string MultimodalInferenceAdapter::build_user_prompt_with_context(
 std::string MultimodalInferenceAdapter::build_user_prompt_with_contexts(
     const std::string& user_text,
     const VisualContextSummary& ctx,
-    const std::string& knowledge_context_block) {
-  if (knowledge_context_block.empty()) {
+    const std::string& knowledge_context_block,
+    const std::string& memory_context_block) {
+  if (knowledge_context_block.empty() && memory_context_block.empty()) {
     return build_user_prompt_with_context(user_text, ctx);
   }
   std::string out;
@@ -275,7 +276,15 @@ std::string MultimodalInferenceAdapter::build_user_prompt_with_contexts(
     out += ctx.context_block;
     out += "\n\n";
   }
-  out += knowledge_context_block;
+  if (!memory_context_block.empty()) {
+    out += memory_context_block;
+    if (!knowledge_context_block.empty()) {
+      out += "\n\n";
+    }
+  }
+  if (!knowledge_context_block.empty()) {
+    out += knowledge_context_block;
+  }
   if (!user_text.empty()) {
     out += "\n\nUser question:\n";
     out += user_text;
@@ -338,7 +347,8 @@ MultimodalInferenceResult MultimodalInferenceAdapter::infer_interactive(
     std::function<void(const std::string&)> on_delta,
     const std::vector<VisualFrame>* explicit_frames,
     const std::shared_ptr<std::atomic<bool>>& external_cancel,
-    const std::string& knowledge_context_block) {
+    const std::string& knowledge_context_block,
+    const std::string& memory_context_block) {
   MultimodalInferenceResult result;
   result.response.provider_id = provider_.id();
   result.diagnostics.is_background = false;
@@ -488,8 +498,9 @@ MultimodalInferenceResult MultimodalInferenceAdapter::infer_interactive(
   ChatMessage user_msg;
   user_msg.role = MessageRole::User;
   user_msg.content = build_user_prompt_with_contexts(
-      user_text, result.visual_context, knowledge_context_block);
+      user_text, result.visual_context, knowledge_context_block, memory_context_block);
   req.messages.push_back(std::move(user_msg));
+  req.memory_context_block = memory_context_block;
   req.knowledge_context_block = knowledge_context_block;
   if (send_images) {
     req.images = std::move(prepared.attachments);

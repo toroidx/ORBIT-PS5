@@ -202,11 +202,14 @@ void test_memory_persistence_and_games() {
     assert(mgr.load(err));
     assert(mgr.add_memory("Prefer concise boss advice", "preference", true, err));
 
+    // Phase 2.6C: build_system_prompt() is strictly static (memories and active
+    // game notes are injected only via fenced trailing user-turn context blocks).
     const std::string prompt =
         orbit::build_system_prompt(mgr.personality(), mgr.memories(), games.active_game());
-    assert(prompt.find("Prefer concise boss advice") != std::string::npos);
-    assert(prompt.find("Elden Ring") != std::string::npos);
-    assert(prompt.find("Level Vigor to 40") != std::string::npos);
+    assert(prompt.find("ORBIT") != std::string::npos);
+    assert(prompt.find("Prefer concise boss advice") == std::string::npos);
+    assert(prompt.find("Elden Ring") == std::string::npos);
+    assert(prompt.find("Level Vigor to 40") == std::string::npos);
   }
 
   // Reopen from disk to prove persistence works.

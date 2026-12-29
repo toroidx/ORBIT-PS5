@@ -229,6 +229,21 @@ void test_cleanup_callback_reentrancy() {
   assert(rm.update_memory_snapshot(mem) == orbit::PressureLevel::Critical);
   assert(reentered);
   pass("cleanup callback reentrancy (no deadlock)");
+
+  int old_calls = 0;
+  int new_calls = 0;
+  rm.register_cleanup_callback("replaceable_hook", [&](orbit::PressureLevel, const std::string&) {
+    ++old_calls;
+    return std::uint64_t{0};
+  });
+  rm.register_cleanup_callback("replaceable_hook", [&](orbit::PressureLevel, const std::string&) {
+    ++new_calls;
+    return std::uint64_t{0};
+  });
+  (void)rm.run_cleanup("verify_replace");
+  assert(old_calls == 0);
+  assert(new_calls == 1);
+  pass("cleanup callback replacement by name");
 }
 
 }  // namespace

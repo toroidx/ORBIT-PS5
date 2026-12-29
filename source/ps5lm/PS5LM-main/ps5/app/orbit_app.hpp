@@ -1,6 +1,6 @@
 // ORBIT application-level owner for the unified PS5 native homebrew binary.
 //
-// Integrates ORBIT's portable C++17 core (RuntimeConfig, FileMemoryStore,
+// Integrates ORBIT's portable C++17 core (RuntimeConfig, PersistentMemoryV2,
 // GameNotesManager, ConversationManager, PosixHttpTransport, OpenAiHttpProvider,
 // OfflineFallbackProvider) with the forked PS5LM llama-server-impl runtime over
 // internal loopback HTTP (127.0.0.1:<port>/v1) without duplicating the inference
@@ -26,7 +26,9 @@
 #include "core/knowledge_retriever.hpp"
 #include "core/knowledge_store.hpp"
 #include "core/lan_frame_ingest.hpp"
-#include "core/memory_store.hpp"
+#include "core/memory_context.hpp"
+#include "core/memory_retriever.hpp"
+#include "core/memory_store_v2.hpp"
 #include "core/observation_controller.hpp"
 #include "core/resource_manager.hpp"
 #include "core/visual_input.hpp"
@@ -208,6 +210,14 @@ struct OrbitUiSnapshot {
   std::string knowledge_inbox_dir;
   std::string knowledge_last_action_message;
   bool knowledge_last_action_error = false;
+  // Phase 2.6D.1 authoritative V2 persistent-memory status & migration state.
+  bool memory_v2_authoritative = false;
+  bool memory_only_mode = false;
+  bool memory_migration_verified = false;
+  bool memory_migrated_from_v1 = false;
+  bool legacy_writes_retired = false;
+  std::string memory_migration_error;
+  std::string last_memory_error;
 };
 
 // Single application shell owning ORBIT state, config, memory, game notes,
@@ -245,13 +255,14 @@ class OrbitApp {
   // Returns false (with optional reason) if uninitialized, shutting down, or busy.
   bool submit_ask_async(const std::string& user_text, std::string* rejected_reason = nullptr);
 
-  // Persists a local memory entry via ConversationManager + FileMemoryStore.
+  // Persists a local memory entry authoritatively via ConversationManager + MemoryStoreV2.
+  // Never falls back silently to legacy orbit_memory.json.
   bool remember(const std::string& text,
                 const std::string& category,
                 bool pinned,
                 std::string& error_out);
 
-  // Deletes a persisted memory entry by ID via ConversationManager + FileMemoryStore.
+  // Deletes a persisted memory entry by ID authoritatively via ConversationManager + MemoryStoreV2.
   bool forget_memory(const std::string& id, std::string& error_out);
 
   // Switches active game profile by ID or exact title/display_name.
@@ -414,6 +425,14 @@ class OrbitApp {
   orbit::KnowledgeImporter* knowledge_importer() { return knowledge_importer_.get(); }
   const orbit::KnowledgeImporter* knowledge_importer() const { return knowledge_importer_.get(); }
 
+  // Phase 2.6C persistent memory retrieval configuration & subsystem access.
+  void set_memory_context_config(const orbit::MemoryContextConfig& cfg);
+  orbit::MemoryContextConfig memory_context_config() const;
+  orbit::IPersistentMemoryStore* memory_store_v2() { return memory_store_v2_.get(); }
+  const orbit::IPersistentMemoryStore* memory_store_v2() const { return memory_store_v2_.get(); }
+  orbit::IMemoryRetriever* memory_retriever() { return memory_retriever_.get(); }
+  const orbit::IMemoryRetriever* memory_retriever() const { return memory_retriever_.get(); }
+
   Ps5PlatformBridge& platform() { return platform_; }
   const Ps5PlatformBridge& platform() const { return platform_; }
 
@@ -473,6 +492,7 @@ class OrbitApp {
   bool last_retrieval_skipped_ = false;
   std::string last_retrieval_reason_;
   orbit::KnowledgeContextConfig knowledge_config_;
+  orbit::MemoryContextConfig memory_config_;
   std::vector<GameLibraryEntryView> cached_library_games_;
   std::vector<InboxPackItem> cached_inbox_packs_;
   InboxValidationView cached_inbox_validation_;
@@ -480,8 +500,15 @@ class OrbitApp {
   std::shared_ptr<std::atomic<bool>> import_cancel_flag_;
   std::string knowledge_last_action_message_;
   bool knowledge_last_action_error_ = false;
+  bool legacy_writes_retired_ = false;
+  bool memory_migration_verified_ = false;
+  bool memory_migrated_from_v1_ = false;
+  std::string memory_migration_error_;
+  std::string last_memory_error_;
 
-  std::unique_ptr<orbit::FileMemoryStore> memory_store_;
+  std::unique_ptr<orbit::FilesystemPersistentMemoryStore> memory_store_v2_;
+  std::unique_ptr<orbit::MemoryRetriever> memory_retriever_;
+  std::unique_ptr<orbit::MemoryContextBuilder> memory_ctx_builder_;
   std::unique_ptr<orbit::GameNotesManager> game_notes_;
   std::unique_ptr<orbit::ConversationManager> conversation_;
   std::unique_ptr<orbit::FilesystemKnowledgeStore> knowledge_store_;

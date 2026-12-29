@@ -62,6 +62,9 @@ struct ModelBudget {
   // Explicitly budgeted (NOT measured telemetry) offline knowledge allocations.
   std::uint64_t knowledge_cache_bytes = 0;
   std::uint64_t knowledge_search_buffer_bytes = 0;
+  // Explicitly budgeted (NOT measured telemetry) persistent memory allocations.
+  std::uint64_t memory_cache_bytes = 0;
+  std::uint64_t memory_search_buffer_bytes = 0;
   std::uint32_t ctx_tokens = 0;
   std::uint32_t ubatch = 0;
   std::string kv_type;
@@ -71,7 +74,8 @@ struct ModelBudget {
     return weights_bytes + mmproj_bytes + kv_bytes + state_bytes + reserve_bytes +
            ui_overhead_bytes + image_buffer_bytes + temp_inference_bytes +
            background_observation_bytes + knowledge_cache_bytes +
-           knowledge_search_buffer_bytes;
+           knowledge_search_buffer_bytes + memory_cache_bytes +
+           memory_search_buffer_bytes;
   }
 };
 
@@ -217,6 +221,7 @@ class ResourceManager {
   PressureLevel pressure_level() const;
 
   // Registers a named cleanup hook (e.g., heap trim, prompt cache flush).
+  // Re-registering the same non-empty name replaces the previous callback.
   void register_cleanup_callback(const std::string& name,
                                  std::function<std::uint64_t(PressureLevel, const std::string&)> cb);
 

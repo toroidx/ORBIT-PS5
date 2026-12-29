@@ -36,10 +36,10 @@ const char* verbosity_instruction(Verbosity v) {
 }  // namespace
 
 std::string build_system_prompt(const PersonalityConfig& personality,
-                                const std::vector<MemoryEntry>& memories,
-                                const GameProfile* active_game,
-                                bool include_memories,
-                                bool include_active_game) {
+                                const std::vector<MemoryEntry>& /*memories*/,
+                                const GameProfile* /*active_game*/,
+                                bool /*include_memories*/,
+                                bool /*include_active_game*/) {
   const std::string name =
       personality.assistant_name.empty() ? "ORBIT" : personality.assistant_name;
 
@@ -52,43 +52,10 @@ std::string build_system_prompt(const PersonalityConfig& personality,
     oss << "\nAdditional user instructions:\n" << personality.custom_instructions << "\n";
   }
 
-  if (include_memories && !memories.empty()) {
-    std::vector<MemoryEntry> sorted = memories;
-    std::stable_sort(sorted.begin(), sorted.end(), [](const MemoryEntry& a, const MemoryEntry& b) {
-      return a.pinned && !b.pinned;
-    });
-    const std::size_t limit = std::min<std::size_t>(sorted.size(), 18);
-    oss << "\nSaved persistent memories:\n";
-    for (std::size_t i = 0; i < limit; ++i) {
-      oss << "- [" << sorted[i].category << "] " << sorted[i].text << "\n";
-    }
-  }
-
-  if (include_active_game && active_game != nullptr) {
-    oss << "\nActive game context:\n";
-    oss << "Title: " << active_game->title << " (" << active_game->platform
-        << ", " << active_game->status << ")\n";
-    if (!active_game->current_goal.empty()) {
-      oss << "Current goal: " << active_game->current_goal << "\n";
-    }
-    if (!active_game->loadout.empty()) {
-      oss << "Loadout: " << active_game->loadout << "\n";
-    }
-    if (!active_game->notes.empty()) {
-      oss << "Notes: " << active_game->notes << "\n";
-    }
-    int open_count = 0;
-    for (const auto& item : active_game->checklist) {
-      if (!item.done) {
-        if (open_count == 0) oss << "Open checklist items:\n";
-        if (open_count < 10) {
-          oss << "- [ ] " << item.label << " (" << item.group << ")\n";
-        }
-        ++open_count;
-      }
-    }
-  }
-
+  // Phase 2.6C: Personal memories and active-game context are intentionally
+  // excluded from the system prompt to preserve KV prefix caching and prevent
+  // untrusted-data prompt injection. They are injected strictly in fenced blocks
+  // on the outbound trailing user turn copy (and never in background observation).
   return oss.str();
 }
 

@@ -400,14 +400,6 @@ bool OrbitApp::init(const std::string& data_root,
     }
   }
 
-  // Open JSON-only memory store (SQLite3 is not linked on PS5).
-  memory_store_ = std::make_unique<orbit::FileMemoryStore>(paths.memory_file);
-  if (!memory_store_->open(error_out)) {
-    last_error_ = error_out;
-    platform_.log("memory store init failed: " + error_out);
-    return false;
-  }
-
   // Open atomic JSON game notes store.
   game_notes_ = std::make_unique<orbit::GameNotesManager>();
   if (!game_notes_->open(paths.game_notes_file, error_out)) {
@@ -416,13 +408,57 @@ bool OrbitApp::init(const std::string& data_root,
     return false;
   }
 
-  // Initialize conversation manager with ORBIT personality.
-  conversation_ = std::make_unique<orbit::ConversationManager>(*memory_store_, *game_notes_, config_.conversation_id);
+  // Resolve canonical active_game_id_ before constructing V2 ConversationManager.
+  active_game_id_ = game_notes_->active_game() != nullptr ? game_notes_->active_game()->id : std::string();
+
+  // Phase 2.6D.1: Initialize authoritative V2 persistent memory store under
+  // <root>/memory and run restart-safe, idempotent, read-only migration from
+  // legacy orbit_memory.json. Never overwrites or deletes the legacy file, and
+  // never falls back silently to legacy writes on V2 or migration failure.
+  memory_store_v2_ = std::make_unique<orbit::FilesystemPersistentMemoryStore>();
+  memory_migration_verified_ = false;
+  memory_migrated_from_v1_ = false;
+  legacy_writes_retired_ = false;
+  memory_migration_error_.clear();
+  last_memory_error_.clear();
+
+  const auto m2init = memory_store_v2_->init(paths.memory_root());
+  if (!m2init.ok) {
+    last_memory_error_ = m2init.error;
+    platform_.log("memory v2 init warning (" + paths.memory_root() + "): " + m2init.error);
+  }
+  const auto m2mig = memory_store_v2_->migrate_from_legacy_json(paths.memory_file);
+  if (!m2mig.ok) {
+    memory_migration_error_ = m2mig.error;
+    last_memory_error_ = m2mig.error;
+    platform_.log("memory v2 legacy migration warning: " + m2mig.error);
+  }
+  const auto m2schema = memory_store_v2_->schema_metadata();
+  memory_migration_verified_ = m2schema.migration_verified;
+  memory_migrated_from_v1_ = m2schema.migrated_from_v1;
+  // Legacy writes are retired strictly when V2 schema verification succeeded
+  // (fresh install or verified legacy migration). Even when false, OrbitApp
+  // never mutates or deletes the original legacy file.
+  legacy_writes_retired_ = m2schema.migration_verified;
+
+  memory_retriever_ = std::make_unique<orbit::MemoryRetriever>(
+      *memory_store_v2_, orbit::kDefaultMemoryCacheBudgetBytes);
+  memory_ctx_builder_ = std::make_unique<orbit::MemoryContextBuilder>(
+      memory_retriever_.get(), &resources_);
+  orbit::register_memory_retriever_cleanup(resources_, *memory_retriever_);
+  memory_config_ = orbit::MemoryContextConfig{};
+
+  // Initialize ConversationManager with authoritative V2 store + context builder.
+  conversation_ = std::make_unique<orbit::ConversationManager>(
+      *memory_store_v2_, *game_notes_, config_.conversation_id, memory_ctx_builder_.get());
   conversation_->set_personality(config_.personality);
-  if (!conversation_->load(error_out)) {
-    last_error_ = error_out;
-    platform_.log("conversation load failed: " + error_out);
-    return false;
+  conversation_->set_memory_context_config(memory_config_);
+  conversation_->set_active_game_id(active_game_id_);
+  std::string conv_load_err;
+  if (!conversation_->load(conv_load_err)) {
+    // Non-fatal: corrupt/unreadable persistent memory must never crash app startup.
+    last_memory_error_ = conv_load_err;
+    platform_.log("conversation load warning (v2): " + conv_load_err);
   }
 
   // Create HTTP transport + OpenAI-compatible provider targeting loopback llama-server-impl.
@@ -452,7 +488,7 @@ bool OrbitApp::init(const std::string& data_root,
     config_.knowledge_max_spoiler = "none";
   }
   knowledge_config_.max_spoiler_level = saved_spoiler;
-  active_game_id_ = game_notes_->active_game() != nullptr ? game_notes_->active_game()->id : std::string();
+
   last_retrieved_refs_ = 0;
   last_retrieval_skipped_ = false;
   last_retrieval_reason_.clear();
@@ -517,9 +553,9 @@ bool OrbitApp::init(const std::string& data_root,
             return false;
           }
           mm = multimodal_.get();
+          // Phase 2.6C: background observation NEVER receives personal memories or game notes.
           sys_prompt = orbit::build_system_prompt(
-              conversation_->personality(), conversation_->memories(),
-              game_notes_->active_game(), true, true);
+              conversation_->personality(), {}, nullptr, false, false);
         }
         orbit::MultimodalPromptConfig mm_cfg;
         mm_cfg.max_frames = 1;
@@ -547,7 +583,10 @@ bool OrbitApp::init(const std::string& data_root,
 
   refresh_snapshot_locked();
   initialized_.store(true);
-  platform_.log("core initialized: backend=" + std::string(memory_store_->backend_name()) +
+  platform_.log("core initialized: backend=" +
+                std::string(conversation_ ? conversation_->memory_backend_name() : "none") +
+                " migration_verified=" + (memory_migration_verified_ ? "yes" : "no") +
+                " legacy_writes_retired=" + (legacy_writes_retired_ ? "yes" : "no") +
                 " endpoint=127.0.0.1:" + std::to_string(server_port_) +
                 "/v1 memories=" + std::to_string(cached_memories_count_) +
                 " messages=" + std::to_string(cached_messages_count_) +
@@ -654,7 +693,11 @@ orbit::SendTurnResult OrbitApp::ask_sync(const std::string& user_text,
   orbit::IInferenceProvider* fallback = nullptr;
   orbit::KnowledgeContextBuilder* kb_builder = nullptr;
   orbit::KnowledgeContextConfig kb_cfg;
+  orbit::MemoryContextBuilder* mem_builder = nullptr;
+  orbit::MemoryContextConfig mem_cfg;
+  std::string auth_game_id;
   std::string active_game_id;
+  std::string conv_id;
   bool auto_fallback = true;
   bool need_probe = false;
   {
@@ -680,13 +723,24 @@ orbit::SendTurnResult OrbitApp::ask_sync(const std::string& user_text,
     fallback = offline_provider_.get();
     kb_builder = knowledge_ctx_builder_.get();
     kb_cfg = knowledge_config_;
+    mem_builder = memory_ctx_builder_.get();
+    mem_cfg = memory_config_;
+    // Phase 2.6C: OrbitApp::active_game_id_ is authoritative for strict game isolation.
+    auth_game_id = active_game_id_;
     active_game_id = !active_game_id_.empty()
                          ? active_game_id_
                          : (game_notes_ && game_notes_->active_game() != nullptr
                                 ? game_notes_->active_game()->id
                                 : std::string());
+    conv_id = config_.conversation_id;
     auto_fallback = config_.provider.auto_fallback_offline;
     need_probe = server_serving_.load() && discovered_model_.empty();
+  }
+
+  // Retrieve bounded personal memory using OrbitApp::active_game_id_ strictly.
+  orbit::MemoryContextResult mem_ctx;
+  if (mem_builder != nullptr) {
+    mem_ctx = mem_builder->build_for_query(auth_game_id, conv_id, user_text, mem_cfg);
   }
 
   // Retrieve bounded offline game knowledge for the active game only (unlocked; non-fatal).
@@ -770,7 +824,8 @@ orbit::SendTurnResult OrbitApp::ask_sync(const std::string& user_text,
   };
 
   result = conv->send_user_message(user_text, *primary, fallback, auto_fallback, wrapped_delta,
-                                   kb_builder != nullptr ? &kb_ctx : nullptr);
+                                   kb_builder != nullptr ? &kb_ctx : nullptr,
+                                   mem_builder != nullptr ? &mem_ctx : nullptr);
   if (ticket_guard.sched != nullptr && ticket_guard.ticket.resource_ticket_id != 0) {
     ticket_guard.sched->release(ticket_guard.ticket);
   }
@@ -812,6 +867,10 @@ orbit::SendTurnResult OrbitApp::ask_sync(const std::string& user_text,
       last_error_ = result.error;
       last_endpoint_status_ = result.provider_status;
       set_status_banner_locked("Inference error: " + truncate_for_log(result.error, 64));
+    }
+    if (result.storage_warning) {
+      last_memory_error_ = result.storage_error;
+      platform_.log("memory v2 storage warning during turn: " + result.storage_error);
     }
     refresh_snapshot_locked();
     std::string status_err;
@@ -898,35 +957,62 @@ bool OrbitApp::remember(const std::string& text,
                         std::string& error_out) {
   std::lock_guard<std::mutex> turn_lock(turn_mutex_);
   std::lock_guard<std::mutex> lock(mutex_);
-  if (!initialized_.load() || !conversation_) {
+  error_out.clear();
+  if (!initialized_.load() || !conversation_ || !memory_store_v2_) {
     error_out = "ORBIT core is not initialized";
     return false;
   }
-  const bool ok = conversation_->add_memory(text, category, pinned, error_out);
-  if (ok) {
-    refresh_snapshot_locked();
-    platform_.log("memory saved (" + category + "): \"" + truncate_for_log(text, 96) + "\"");
-    std::string status_err;
-    atomic_write_text(platform_.paths().status_file, write_status_report_locked(), status_err);
+  const bool wants_game = (category == "game");
+  if (wants_game && (active_game_id_.empty() || !orbit::is_valid_game_id(active_game_id_))) {
+    error_out = "Cannot save game-scoped memory: no active game selected";
+    last_memory_error_ = error_out;
+    platform_.log("memory v2 save rejected (invalid_game_id): " + error_out);
+    return false;
   }
-  return ok;
+  const orbit::MemoryScope scope =
+      wants_game ? orbit::MemoryScope::Game : orbit::MemoryScope::General;
+  const std::string target_game = wants_game ? active_game_id_ : std::string();
+
+  const orbit::MemoryResult mres = conversation_->add_memory_v2(
+      text, category, pinned, scope, target_game, orbit::MemorySource::UserExplicit, nullptr);
+  if (!mres.ok) {
+    last_memory_error_ = mres.error;
+    error_out = mres.error;
+    platform_.log("memory v2 save failed (" +
+                  std::string(orbit::to_string(mres.status)) + "): " + mres.error);
+    return false;
+  }
+  last_memory_error_.clear();
+  refresh_snapshot_locked();
+  platform_.log("memory saved v2 (" + std::string(orbit::to_string(scope)) +
+                "/" + category + "): \"" + truncate_for_log(text, 96) + "\"");
+  std::string status_err;
+  atomic_write_text(platform_.paths().status_file, write_status_report_locked(), status_err);
+  return true;
 }
 
 bool OrbitApp::forget_memory(const std::string& id, std::string& error_out) {
   std::lock_guard<std::mutex> turn_lock(turn_mutex_);
   std::lock_guard<std::mutex> lock(mutex_);
-  if (!initialized_.load() || !conversation_) {
+  error_out.clear();
+  if (!initialized_.load() || !conversation_ || !memory_store_v2_) {
     error_out = "ORBIT core is not initialized";
     return false;
   }
-  const bool ok = conversation_->delete_memory(id, error_out);
-  if (ok) {
-    refresh_snapshot_locked();
-    platform_.log("memory deleted: id=" + id);
-    std::string status_err;
-    atomic_write_text(platform_.paths().status_file, write_status_report_locked(), status_err);
+  const orbit::MemoryResult mres = conversation_->delete_memory_v2(id, active_game_id_);
+  if (!mres.ok) {
+    last_memory_error_ = mres.error;
+    error_out = mres.error;
+    platform_.log("memory v2 delete failed (" +
+                  std::string(orbit::to_string(mres.status)) + "): " + mres.error);
+    return false;
   }
-  return ok;
+  last_memory_error_.clear();
+  refresh_snapshot_locked();
+  platform_.log("memory deleted v2: id=" + id);
+  std::string status_err;
+  atomic_write_text(platform_.paths().status_file, write_status_report_locked(), status_err);
+  return true;
 }
 
 bool OrbitApp::set_active_game(const std::string& id_or_title, std::string& error_out) {
@@ -985,6 +1071,9 @@ bool OrbitApp::set_active_game(const std::string& id_or_title, std::string& erro
   }
   cached_active_game_title_ = target_title;
 
+  if (conversation_) {
+    conversation_->set_active_game_id(active_game_id_);
+  }
   if (changed && knowledge_retriever_) {
     // Unload prior game's index so stale cross-game results can never surface.
     // The new game's index loads lazily on demand without violating memory pressure limits.
@@ -1010,6 +1099,9 @@ bool OrbitApp::clear_active_game(std::string& error_out) {
   active_game_id_.clear();
   game_notes_->clear_active_game();
   cached_active_game_title_.clear();
+  if (conversation_) {
+    conversation_->set_active_game_id({});
+  }
   if (knowledge_retriever_) {
     knowledge_retriever_->clear_active_game();
   }
@@ -1074,7 +1166,7 @@ OrbitUiSnapshot OrbitApp::ui_snapshot() const {
   snap.endpoint_label = "127.0.0.1:" + std::to_string(server_port_) + "/v1";
   snap.active_model = !discovered_model_.empty() ? discovered_model_ : loaded_model_hint_;
   snap.tone = orbit::tone_to_string(config_.personality.tone);
-  snap.backend_name = memory_store_ ? memory_store_->backend_name() : "none";
+  snap.backend_name = conversation_ ? conversation_->memory_backend_name() : "none";
   snap.status_banner = status_banner_;
   snap.last_error = last_error_;
   snap.active_prompt = active_prompt_;
@@ -1132,6 +1224,13 @@ OrbitUiSnapshot OrbitApp::ui_snapshot() const {
   snap.knowledge_inbox_dir = platform_.paths().knowledge_inbox_dir();
   snap.knowledge_last_action_message = knowledge_last_action_message_;
   snap.knowledge_last_action_error = knowledge_last_action_error_;
+  snap.memory_v2_authoritative = (conversation_ && conversation_->is_v2_authoritative());
+  snap.memory_only_mode = (memory_store_v2_ && memory_store_v2_->is_memory_only_mode());
+  snap.memory_migration_verified = memory_migration_verified_;
+  snap.memory_migrated_from_v1 = memory_migrated_from_v1_;
+  snap.legacy_writes_retired = legacy_writes_retired_;
+  snap.memory_migration_error = memory_migration_error_;
+  snap.last_memory_error = last_memory_error_;
   return snap;
 }
 
@@ -1148,7 +1247,9 @@ std::string OrbitApp::status_summary() const {
       << " memories=" << cached_memories_count_
       << " messages=" << cached_messages_count_
       << " games=" << cached_games_count_
-      << " backend=" << (memory_store_ ? memory_store_->backend_name() : "none")
+      << " backend=" << (conversation_ ? conversation_->memory_backend_name() : "none")
+      << " mem_migrated=" << (memory_migration_verified_ ? "yes" : "no")
+      << " legacy_retired=" << (legacy_writes_retired_ ? "yes" : "no")
       << " visual=" << orbit::to_string(visual_buffer_.mode())
       << " obs=" << orbit::to_string(observation_.state())
       << " vframes=" << visual_buffer_.stats().frame_count
@@ -1446,7 +1547,11 @@ orbit::MultimodalInferenceResult OrbitApp::ask_with_visual_context_full(
   orbit::MultimodalInferenceAdapter* mm = nullptr;
   orbit::KnowledgeContextBuilder* kb_builder = nullptr;
   orbit::KnowledgeContextConfig kb_cfg;
+  orbit::MemoryContextBuilder* mem_builder = nullptr;
+  orbit::MemoryContextConfig mem_cfg;
+  std::string auth_game_id;
   std::string active_game_id;
+  std::string conv_id;
   std::string sys_prompt;
   std::vector<orbit::ChatMessage> history;
   {
@@ -1461,19 +1566,30 @@ orbit::MultimodalInferenceResult OrbitApp::ask_with_visual_context_full(
     mm = multimodal_.get();
     kb_builder = knowledge_ctx_builder_.get();
     kb_cfg = knowledge_config_;
+    mem_builder = memory_ctx_builder_.get();
+    mem_cfg = memory_config_;
+    // Phase 2.6C: OrbitApp::active_game_id_ is authoritative for strict game isolation.
+    auth_game_id = active_game_id_;
     active_game_id = !active_game_id_.empty()
                          ? active_game_id_
                          : (game_notes_ && game_notes_->active_game() != nullptr
                                 ? game_notes_->active_game()->id
                                 : std::string());
-    // Static text-only system prompt + text-only history preserves patch 0104 prefix KV cache.
+    conv_id = config_.conversation_id;
+    // Strictly static text-only system prompt + text-only history preserves patch 0104 prefix KV cache.
     sys_prompt = orbit::build_system_prompt(
-        conversation_->personality(), conversation_->memories(),
-        game_notes_->active_game(), true, true);
+        conversation_->personality(), {}, nullptr, false, false);
     history = conversation_->build_context_window();
   }
 
-  // Retrieve bounded offline game knowledge for the active game so visual + knowledge
+  // Retrieve bounded personal memory using OrbitApp::active_game_id_ strictly.
+  orbit::MemoryContextResult mem_ctx;
+  if (mem_builder != nullptr) {
+    mem_ctx = mem_builder->build_for_query(auth_game_id, conv_id, user_text, mem_cfg,
+                                           now_ms, external_cancel);
+  }
+
+  // Retrieve bounded offline game knowledge for the active game so visual + memory + knowledge
   // contexts coexist strictly in the trailing user turn (never in system prompt or history).
   orbit::KnowledgeContextResult kb_ctx;
   if (kb_builder != nullptr) {
@@ -1490,7 +1606,8 @@ orbit::MultimodalInferenceResult OrbitApp::ask_with_visual_context_full(
   const std::int64_t effective_now = now_ms > 0 ? now_ms : steady_now_ms();
   return mm->infer_interactive(sys_prompt, history, user_text, cfg, effective_now,
                                std::move(on_delta), explicit_frames, external_cancel,
-                               kb_ctx.has_context() ? kb_ctx.formatted_block : std::string());
+                               kb_ctx.has_context() ? kb_ctx.formatted_block : std::string(),
+                               mem_ctx.has_context() ? mem_ctx.formatted_block : std::string());
 }
 
 orbit::InferenceResponse OrbitApp::ask_with_visual_context_sync(
@@ -1572,9 +1689,9 @@ orbit::InferenceResponse OrbitApp::run_background_visual_check_sync(
       return resp;
     }
     mm = multimodal_.get();
+    // Phase 2.6C: background visual checks NEVER receive personal memories or game notes.
     sys_prompt = orbit::build_system_prompt(
-        conversation_->personality(), conversation_->memories(),
-        game_notes_->active_game(), true, true);
+        conversation_->personality(), {}, nullptr, false, false);
   }
 
   orbit::MultimodalPromptConfig cfg;
@@ -1587,7 +1704,14 @@ orbit::InferenceResponse OrbitApp::run_background_visual_check_sync(
 }
 
 void OrbitApp::set_model_budget(const orbit::ModelBudget& budget) {
-  resources_.set_model_budget(budget);
+  orbit::ModelBudget effective = budget;
+  if (effective.memory_cache_bytes == 0) {
+    effective.memory_cache_bytes = orbit::kDefaultMemoryCacheBudgetBytes;
+  }
+  if (effective.memory_search_buffer_bytes == 0) {
+    effective.memory_search_buffer_bytes = orbit::kDefaultMemorySearchBufferBudgetBytes;
+  }
+  resources_.set_model_budget(effective);
 }
 
 void OrbitApp::clear_model_budget() {
@@ -1632,6 +1756,9 @@ void OrbitApp::shutdown() {
     save_config_without_secret_locked(err);
     if (game_notes_) {
       game_notes_->save(err);
+    }
+    if (memory_retriever_) {
+      memory_retriever_->release_cache(orbit::PressureLevel::Critical, "shutdown");
     }
     if (knowledge_retriever_) {
       knowledge_retriever_->release_cache(orbit::PressureLevel::Critical, "shutdown");
@@ -1707,9 +1834,6 @@ void OrbitApp::refresh_snapshot_locked() {
         }
         cached_active_game_title_ = found_title;
       }
-    } else if (game_notes_->active_game() != nullptr) {
-      active_game_id_ = game_notes_->active_game()->id;
-      cached_active_game_title_ = game_notes_->active_game()->title;
     } else {
       cached_active_game_title_.clear();
     }
@@ -1728,6 +1852,19 @@ void OrbitApp::set_knowledge_context_config(const orbit::KnowledgeContextConfig&
 orbit::KnowledgeContextConfig OrbitApp::knowledge_context_config() const {
   std::lock_guard<std::mutex> lock(mutex_);
   return knowledge_config_;
+}
+
+void OrbitApp::set_memory_context_config(const orbit::MemoryContextConfig& cfg) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  memory_config_ = cfg;
+  if (conversation_) {
+    conversation_->set_memory_context_config(cfg);
+  }
+}
+
+orbit::MemoryContextConfig OrbitApp::memory_context_config() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return memory_config_;
 }
 
 void OrbitApp::refresh_active_game_knowledge_status() {
@@ -2464,7 +2601,14 @@ std::string OrbitApp::write_status_report_locked() const {
   std::ostringstream oss;
   oss << "ORBIT Native Core Status\n"
       << "storage_root: " << platform_.paths().root << "\n"
-      << "backend: " << (memory_store_ ? memory_store_->backend_name() : "none") << "\n"
+      << "backend: " << (conversation_ ? conversation_->memory_backend_name() : "none") << "\n"
+      << "memory_v2_authoritative: " << ((conversation_ && conversation_->is_v2_authoritative()) ? "true" : "false") << "\n"
+      << "memory_only_mode: " << ((memory_store_v2_ && memory_store_v2_->is_memory_only_mode()) ? "true" : "false") << "\n"
+      << "memory_migration_verified: " << (memory_migration_verified_ ? "true" : "false") << "\n"
+      << "memory_migrated_from_v1: " << (memory_migrated_from_v1_ ? "true" : "false") << "\n"
+      << "legacy_writes_retired: " << (legacy_writes_retired_ ? "true" : "false") << "\n"
+      << (memory_migration_error_.empty() ? std::string() : ("memory_migration_error: " + memory_migration_error_ + "\n"))
+      << (last_memory_error_.empty() ? std::string() : ("last_memory_error: " + last_memory_error_ + "\n"))
       << "endpoint: 127.0.0.1:" << server_port_ << "/v1\n"
       << "server_serving: " << (server_serving_.load() ? "true" : "false") << "\n"
       << "endpoint_state: " << orbit::to_string(last_endpoint_status_.state) << "\n"

@@ -223,6 +223,10 @@ int main() {
   assert(app.is_initialized());
   assert(!app.platform().audio_output().is_supported());
   assert(!app.platform().audio_input().is_supported());
+  assert(app.ui_snapshot().memory_v2_authoritative);
+  assert(app.ui_snapshot().backend_name == "persistent-v2");
+  assert(app.ui_snapshot().memory_migration_verified);
+  assert(app.ui_snapshot().legacy_writes_retired);
   pass("OrbitApp init & honest PS5 audio adapters");
 
   // Input snapshot mapping test.
@@ -316,7 +320,9 @@ int main() {
   assert(mm_status_file.find("ORBIT Multimodal Inference Diagnostics") != std::string::npos);
   assert(mm_status_file.find("data:image/") == std::string::npos);
   assert(mm_status_file.find(secret_key) == std::string::npos);
-  assert(read_file(root + "/orbit_memory.json").find("data:image/") == std::string::npos);
+  assert(read_file(root + "/orbit_memory.json").empty());
+  assert(read_file(root + "/memory/general.jsonl").find("data:image/") == std::string::npos);
+  assert(read_file(root + "/memory/episodic/active_ps5-main.jsonl").find("data:image/") == std::string::npos);
   pass("OrbitApp multimodal capability, diagnostics & zero image/secret leak check");
 
   // Phase 2.5B: verify Ps5StoragePaths::knowledge_root() resolution without changing legacy paths.
@@ -377,16 +383,20 @@ int main() {
     assert(after_snap.last_retrieved_refs == 1);
     assert(!after_snap.last_retrieval_skipped);
     assert(server.last_chat_body().find("test_guide.md") != std::string::npos);
-    assert(read_file(root + "/orbit_memory.json").find("test_guide.md") == std::string::npos);
+    assert(read_file(root + "/orbit_memory.json").empty());
+    assert(read_file(root + "/memory/general.jsonl").find("test_guide.md") == std::string::npos);
+    assert(read_file(root + "/memory/episodic/active_ps5-main.jsonl").find("test_guide.md") == std::string::npos);
     pass("OrbitApp active-game offline knowledge retrieval & clean history/snapshot");
   }
 
-  // Clean shutdown + config secrecy re-check.
+  // Clean shutdown + config secrecy + authoritative V2 persistence re-check.
   app.shutdown();
   assert(!app.is_initialized());
   assert(read_file(root + "/orbit_config.json").find(secret_key) == std::string::npos);
-  assert(read_file(root + "/orbit_memory.json").find("ORBIT online.") != std::string::npos);
-  pass("Clean shutdown & persisted memory verification");
+  assert(read_file(root + "/orbit_memory.json").empty());
+  assert(read_file(root + "/memory/episodic/active_ps5-main.jsonl").find("ORBIT online.") != std::string::npos);
+  assert(read_file(root + "/memory/general.jsonl").find("Returnal") != std::string::npos);
+  pass("Clean shutdown & authoritative V2 persisted memory verification");
 
   remove_temp_dir(root);
   std::cout << "All " << g_passed << " OrbitApp PS5 host integration tests passed!\n";

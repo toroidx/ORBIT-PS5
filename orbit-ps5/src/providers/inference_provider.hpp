@@ -26,6 +26,16 @@ struct KnowledgeReferenceExcerpt {
   std::string excerpt;
 };
 
+struct MemoryReferenceExcerpt {
+  std::string id;
+  std::string scope;  // "general" | "game" | "episodic"
+  std::string game_id;
+  std::string conversation_id;
+  std::string category;
+  bool pinned = false;
+  std::string text;
+};
+
 struct InferenceRequest {
   std::string system_prompt;
   std::vector<ChatMessage> messages;
@@ -33,6 +43,11 @@ struct InferenceRequest {
   const GameProfile* active_game = nullptr;
   // Attached strictly to the trailing user turn to preserve system/history KV prefix caching.
   std::vector<ImageAttachment> images;
+  // Optional bounded persistent memory context for the current turn only.
+  // Never persisted inside ConversationManager history or injected into system_prompt.
+  std::string memory_context_block;
+  std::vector<MemoryReferenceExcerpt> memory_references;
+  std::string memory_status_note;
   // Optional read-only bounded game knowledge reference context for the current turn only.
   // Never persisted inside ConversationManager history or injected into system_prompt.
   std::string knowledge_context_block;

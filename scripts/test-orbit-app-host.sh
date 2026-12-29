@@ -19,6 +19,9 @@ CXX="${CXX:-g++}"
   "$ORBIT_CORE/src/core/personality.cpp" \
   "$ORBIT_CORE/src/core/config_store.cpp" \
   "$ORBIT_CORE/src/core/memory_store.cpp" \
+  "$ORBIT_CORE/src/core/memory_store_v2.cpp" \
+  "$ORBIT_CORE/src/core/memory_retriever.cpp" \
+  "$ORBIT_CORE/src/core/memory_context.cpp" \
   "$ORBIT_CORE/src/core/game_notes.cpp" \
   "$ORBIT_CORE/src/core/knowledge_store.cpp" \
   "$ORBIT_CORE/src/core/knowledge_retriever.cpp" \
@@ -47,6 +50,9 @@ UI_BIN="$OUT_DIR/orbit_ui_host_test"
   "$ORBIT_CORE/src/core/personality.cpp" \
   "$ORBIT_CORE/src/core/config_store.cpp" \
   "$ORBIT_CORE/src/core/memory_store.cpp" \
+  "$ORBIT_CORE/src/core/memory_store_v2.cpp" \
+  "$ORBIT_CORE/src/core/memory_retriever.cpp" \
+  "$ORBIT_CORE/src/core/memory_context.cpp" \
   "$ORBIT_CORE/src/core/game_notes.cpp" \
   "$ORBIT_CORE/src/core/knowledge_store.cpp" \
   "$ORBIT_CORE/src/core/knowledge_retriever.cpp" \
@@ -83,6 +89,9 @@ VI_BIN="$OUT_DIR/visual_input_tests"
   "$ORBIT_CORE/src/core/personality.cpp" \
   "$ORBIT_CORE/src/core/config_store.cpp" \
   "$ORBIT_CORE/src/core/memory_store.cpp" \
+  "$ORBIT_CORE/src/core/memory_store_v2.cpp" \
+  "$ORBIT_CORE/src/core/memory_retriever.cpp" \
+  "$ORBIT_CORE/src/core/memory_context.cpp" \
   "$ORBIT_CORE/src/core/game_notes.cpp" \
   "$ORBIT_CORE/src/core/knowledge_store.cpp" \
   "$ORBIT_CORE/src/core/knowledge_retriever.cpp" \
@@ -110,6 +119,9 @@ OBS_BIN="$OUT_DIR/observation_controller_tests"
   "$ORBIT_CORE/src/core/personality.cpp" \
   "$ORBIT_CORE/src/core/config_store.cpp" \
   "$ORBIT_CORE/src/core/memory_store.cpp" \
+  "$ORBIT_CORE/src/core/memory_store_v2.cpp" \
+  "$ORBIT_CORE/src/core/memory_retriever.cpp" \
+  "$ORBIT_CORE/src/core/memory_context.cpp" \
   "$ORBIT_CORE/src/core/game_notes.cpp" \
   "$ORBIT_CORE/src/core/knowledge_store.cpp" \
   "$ORBIT_CORE/src/core/knowledge_retriever.cpp" \
@@ -136,6 +148,9 @@ MM_BIN="$OUT_DIR/multimodal_adapter_tests"
   "$ORBIT_CORE/src/core/personality.cpp" \
   "$ORBIT_CORE/src/core/config_store.cpp" \
   "$ORBIT_CORE/src/core/memory_store.cpp" \
+  "$ORBIT_CORE/src/core/memory_store_v2.cpp" \
+  "$ORBIT_CORE/src/core/memory_retriever.cpp" \
+  "$ORBIT_CORE/src/core/memory_context.cpp" \
   "$ORBIT_CORE/src/core/game_notes.cpp" \
   "$ORBIT_CORE/src/core/knowledge_store.cpp" \
   "$ORBIT_CORE/src/core/knowledge_retriever.cpp" \
@@ -194,6 +209,9 @@ KE_BIN="$OUT_DIR/knowledge_inference_integration_tests"
   "$ORBIT_CORE/src/core/personality.cpp" \
   "$ORBIT_CORE/src/core/config_store.cpp" \
   "$ORBIT_CORE/src/core/memory_store.cpp" \
+  "$ORBIT_CORE/src/core/memory_store_v2.cpp" \
+  "$ORBIT_CORE/src/core/memory_retriever.cpp" \
+  "$ORBIT_CORE/src/core/memory_context.cpp" \
   "$ORBIT_CORE/src/core/game_notes.cpp" \
   "$ORBIT_CORE/src/core/knowledge_store.cpp" \
   "$ORBIT_CORE/src/core/knowledge_retriever.cpp" \
@@ -220,6 +238,9 @@ GL_BIN="$OUT_DIR/game_library_tests"
   "$ORBIT_CORE/src/core/personality.cpp" \
   "$ORBIT_CORE/src/core/config_store.cpp" \
   "$ORBIT_CORE/src/core/memory_store.cpp" \
+  "$ORBIT_CORE/src/core/memory_store_v2.cpp" \
+  "$ORBIT_CORE/src/core/memory_retriever.cpp" \
+  "$ORBIT_CORE/src/core/memory_context.cpp" \
   "$ORBIT_CORE/src/core/game_notes.cpp" \
   "$ORBIT_CORE/src/core/knowledge_store.cpp" \
   "$ORBIT_CORE/src/core/knowledge_retriever.cpp" \
@@ -245,6 +266,104 @@ printf '#include "orbit_ui_state.hpp"\n' | "$CXX" -std=c++20 -fsyntax-only -Wall
   -I"$PS5_APP" \
   -x c++ -
 
+MV2_BIN="$OUT_DIR/memory_store_v2_tests"
+
+"$CXX" -std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror -pthread \
+  -I"$ORBIT_CORE/src" \
+  "$ORBIT_CORE/src/core/json_min.cpp" \
+  "$ORBIT_CORE/src/core/resource_manager.cpp" \
+  "$ORBIT_CORE/src/core/knowledge_store.cpp" \
+  "$ORBIT_CORE/src/core/memory_store_v2.cpp" \
+  "$ORBIT_CORE/tests/memory_store_v2_tests.cpp" \
+  -o "$MV2_BIN"
+
+MR_BIN="$OUT_DIR/memory_retrieval_tests"
+
+"$CXX" -std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror -pthread \
+  -I"$ORBIT_CORE/src" \
+  "$ORBIT_CORE/src/core/json_min.cpp" \
+  "$ORBIT_CORE/src/core/personality.cpp" \
+  "$ORBIT_CORE/src/core/config_store.cpp" \
+  "$ORBIT_CORE/src/core/memory_store.cpp" \
+  "$ORBIT_CORE/src/core/memory_store_v2.cpp" \
+  "$ORBIT_CORE/src/core/memory_retriever.cpp" \
+  "$ORBIT_CORE/src/core/memory_context.cpp" \
+  "$ORBIT_CORE/src/core/game_notes.cpp" \
+  "$ORBIT_CORE/src/core/knowledge_store.cpp" \
+  "$ORBIT_CORE/src/core/knowledge_retriever.cpp" \
+  "$ORBIT_CORE/src/core/knowledge_importer.cpp" \
+  "$ORBIT_CORE/src/core/knowledge_context.cpp" \
+  "$ORBIT_CORE/src/core/conversation_manager.cpp" \
+  "$ORBIT_CORE/src/core/resource_manager.cpp" \
+  "$ORBIT_CORE/src/core/visual_input.cpp" \
+  "$ORBIT_CORE/src/core/lan_frame_ingest.cpp" \
+  "$ORBIT_CORE/src/core/inference_scheduler.cpp" \
+  "$ORBIT_CORE/src/core/observation_controller.cpp" \
+  "$ORBIT_CORE/src/providers/posix_http_transport.cpp" \
+  "$ORBIT_CORE/src/providers/openai_http_provider.cpp" \
+  "$ORBIT_CORE/src/providers/multimodal_adapter.cpp" \
+  "$ORBIT_CORE/tests/memory_retrieval_tests.cpp" \
+  -o "$MR_BIN"
+
+MC_BIN="$OUT_DIR/memory_cutover_tests"
+
+"$CXX" -std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror -pthread \
+  -I"$ORBIT_CORE/src" \
+  -I"$PS5_APP" \
+  "$ORBIT_CORE/src/core/json_min.cpp" \
+  "$ORBIT_CORE/src/core/personality.cpp" \
+  "$ORBIT_CORE/src/core/config_store.cpp" \
+  "$ORBIT_CORE/src/core/memory_store.cpp" \
+  "$ORBIT_CORE/src/core/memory_store_v2.cpp" \
+  "$ORBIT_CORE/src/core/memory_retriever.cpp" \
+  "$ORBIT_CORE/src/core/memory_context.cpp" \
+  "$ORBIT_CORE/src/core/game_notes.cpp" \
+  "$ORBIT_CORE/src/core/knowledge_store.cpp" \
+  "$ORBIT_CORE/src/core/knowledge_retriever.cpp" \
+  "$ORBIT_CORE/src/core/knowledge_importer.cpp" \
+  "$ORBIT_CORE/src/core/knowledge_context.cpp" \
+  "$ORBIT_CORE/src/core/conversation_manager.cpp" \
+  "$ORBIT_CORE/src/core/resource_manager.cpp" \
+  "$ORBIT_CORE/src/core/visual_input.cpp" \
+  "$ORBIT_CORE/src/core/lan_frame_ingest.cpp" \
+  "$ORBIT_CORE/src/core/inference_scheduler.cpp" \
+  "$ORBIT_CORE/src/core/observation_controller.cpp" \
+  "$ORBIT_CORE/src/providers/posix_http_transport.cpp" \
+  "$ORBIT_CORE/src/providers/openai_http_provider.cpp" \
+  "$ORBIT_CORE/src/providers/multimodal_adapter.cpp" \
+  "$PS5_APP/orbit_ps5_adapter.cpp" \
+  "$PS5_APP/orbit_app.cpp" \
+  "$ORBIT_CORE/tests/memory_cutover_tests.cpp" \
+  -o "$MC_BIN"
+
+EP_BIN="$OUT_DIR/episodic_lifecycle_tests"
+
+"$CXX" -std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror -pthread \
+  -I"$ORBIT_CORE/src" \
+  "$ORBIT_CORE/src/core/json_min.cpp" \
+  "$ORBIT_CORE/src/core/personality.cpp" \
+  "$ORBIT_CORE/src/core/config_store.cpp" \
+  "$ORBIT_CORE/src/core/memory_store.cpp" \
+  "$ORBIT_CORE/src/core/memory_store_v2.cpp" \
+  "$ORBIT_CORE/src/core/memory_retriever.cpp" \
+  "$ORBIT_CORE/src/core/memory_context.cpp" \
+  "$ORBIT_CORE/src/core/game_notes.cpp" \
+  "$ORBIT_CORE/src/core/knowledge_store.cpp" \
+  "$ORBIT_CORE/src/core/knowledge_retriever.cpp" \
+  "$ORBIT_CORE/src/core/knowledge_importer.cpp" \
+  "$ORBIT_CORE/src/core/knowledge_context.cpp" \
+  "$ORBIT_CORE/src/core/conversation_manager.cpp" \
+  "$ORBIT_CORE/src/core/resource_manager.cpp" \
+  "$ORBIT_CORE/src/core/visual_input.cpp" \
+  "$ORBIT_CORE/src/core/lan_frame_ingest.cpp" \
+  "$ORBIT_CORE/src/core/inference_scheduler.cpp" \
+  "$ORBIT_CORE/src/core/observation_controller.cpp" \
+  "$ORBIT_CORE/src/providers/posix_http_transport.cpp" \
+  "$ORBIT_CORE/src/providers/openai_http_provider.cpp" \
+  "$ORBIT_CORE/src/providers/multimodal_adapter.cpp" \
+  "$ORBIT_CORE/tests/episodic_lifecycle_tests.cpp" \
+  -o "$EP_BIN"
+
 "$BIN"
 "$UI_BIN"
 "$RM_BIN"
@@ -256,4 +375,8 @@ printf '#include "orbit_ui_state.hpp"\n' | "$CXX" -std=c++20 -fsyntax-only -Wall
 "$KI_BIN"
 "$KE_BIN"
 "$GL_BIN"
+"$MV2_BIN"
+"$MR_BIN"
+"$MC_BIN"
+"$EP_BIN"
 bash "$REPO_ROOT/scripts/test-version-consistency.sh"

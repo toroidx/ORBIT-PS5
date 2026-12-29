@@ -26,6 +26,9 @@ CORE_SRCS := \
 	src/core/personality.cpp \
 	src/core/config_store.cpp \
 	src/core/memory_store.cpp \
+	src/core/memory_store_v2.cpp \
+	src/core/memory_retriever.cpp \
+	src/core/memory_context.cpp \
 	src/core/game_notes.cpp \
 	src/core/knowledge_store.cpp \
 	src/core/knowledge_retriever.cpp \
@@ -55,7 +58,7 @@ cli: $(CORE_OBJS) src/app/main_cli.cpp
 	@mkdir -p $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) $(CORE_OBJS) src/app/main_cli.cpp -o $(BUILD_DIR)/orbit_cli $(LDFLAGS)
 
-test: $(CORE_OBJS) tests/orbit_core_tests.cpp tests/resource_manager_tests.cpp tests/visual_input_tests.cpp tests/observation_controller_tests.cpp tests/multimodal_adapter_tests.cpp tests/knowledge_store_tests.cpp tests/knowledge_retriever_tests.cpp tests/knowledge_importer_tests.cpp tests/knowledge_inference_integration_tests.cpp
+test: $(CORE_OBJS) tests/orbit_core_tests.cpp tests/resource_manager_tests.cpp tests/visual_input_tests.cpp tests/observation_controller_tests.cpp tests/multimodal_adapter_tests.cpp tests/knowledge_store_tests.cpp tests/knowledge_retriever_tests.cpp tests/knowledge_importer_tests.cpp tests/knowledge_inference_integration_tests.cpp tests/memory_store_v2_tests.cpp tests/memory_retrieval_tests.cpp tests/episodic_lifecycle_tests.cpp
 	@mkdir -p $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) $(CORE_OBJS) tests/orbit_core_tests.cpp -o $(BUILD_DIR)/orbit_tests -pthread $(LDFLAGS)
 	$(CXX) $(CXXFLAGS) $(BUILD_DIR)/src/core/resource_manager.o tests/resource_manager_tests.cpp -o $(BUILD_DIR)/resource_manager_tests -pthread $(LDFLAGS)
@@ -66,6 +69,9 @@ test: $(CORE_OBJS) tests/orbit_core_tests.cpp tests/resource_manager_tests.cpp t
 	$(CXX) $(CXXFLAGS) $(BUILD_DIR)/src/core/json_min.o $(BUILD_DIR)/src/core/resource_manager.o $(BUILD_DIR)/src/core/knowledge_store.o $(BUILD_DIR)/src/core/knowledge_retriever.o tests/knowledge_retriever_tests.cpp -o $(BUILD_DIR)/knowledge_retriever_tests -pthread $(LDFLAGS)
 	$(CXX) $(CXXFLAGS) $(BUILD_DIR)/src/core/json_min.o $(BUILD_DIR)/src/core/resource_manager.o $(BUILD_DIR)/src/core/knowledge_store.o $(BUILD_DIR)/src/core/knowledge_retriever.o $(BUILD_DIR)/src/core/knowledge_importer.o tests/knowledge_importer_tests.cpp -o $(BUILD_DIR)/knowledge_importer_tests -pthread $(LDFLAGS)
 	$(CXX) $(CXXFLAGS) $(CORE_OBJS) tests/knowledge_inference_integration_tests.cpp -o $(BUILD_DIR)/knowledge_inference_integration_tests -pthread $(LDFLAGS)
+	$(CXX) $(CXXFLAGS) $(BUILD_DIR)/src/core/json_min.o $(BUILD_DIR)/src/core/resource_manager.o $(BUILD_DIR)/src/core/knowledge_store.o $(BUILD_DIR)/src/core/memory_store_v2.o tests/memory_store_v2_tests.cpp -o $(BUILD_DIR)/memory_store_v2_tests -pthread $(LDFLAGS)
+	$(CXX) $(CXXFLAGS) $(CORE_OBJS) tests/memory_retrieval_tests.cpp -o $(BUILD_DIR)/memory_retrieval_tests -pthread $(LDFLAGS)
+	$(CXX) $(CXXFLAGS) -Werror $(CORE_OBJS) tests/episodic_lifecycle_tests.cpp -o $(BUILD_DIR)/episodic_lifecycle_tests -pthread $(LDFLAGS)
 	./$(BUILD_DIR)/orbit_tests
 	./$(BUILD_DIR)/resource_manager_tests
 	./$(BUILD_DIR)/visual_input_tests
@@ -75,6 +81,9 @@ test: $(CORE_OBJS) tests/orbit_core_tests.cpp tests/resource_manager_tests.cpp t
 	./$(BUILD_DIR)/knowledge_retriever_tests
 	./$(BUILD_DIR)/knowledge_importer_tests
 	./$(BUILD_DIR)/knowledge_inference_integration_tests
+	./$(BUILD_DIR)/memory_store_v2_tests
+	./$(BUILD_DIR)/memory_retrieval_tests
+	./$(BUILD_DIR)/episodic_lifecycle_tests
 
 # Cross-compile entry stub using ps5-payload-sdk toolchain when present.
 # Verify exact compiler wrapper & linker flags against your SDK release.

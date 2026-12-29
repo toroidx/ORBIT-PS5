@@ -226,6 +226,14 @@ void ResourceManager::register_cleanup_callback(
     return;
   }
   std::lock_guard<std::mutex> lock(mutex_);
+  if (!name.empty()) {
+    for (auto& existing : cleanups_) {
+      if (existing.name == name) {
+        existing.callback = std::move(cb);
+        return;
+      }
+    }
+  }
   cleanups_.push_back(CleanupRegistration{name, std::move(cb)});
 }
 
@@ -528,6 +536,8 @@ std::string ResourceManager::diagnostics_report() const {
         << "model_budget_background_obs: " << format_budget_bytes(s.budget.background_observation_bytes) << "\n"
         << "model_budget_knowledge_cache: " << format_budget_bytes(s.budget.knowledge_cache_bytes) << "\n"
         << "model_budget_knowledge_search_buffer: " << format_budget_bytes(s.budget.knowledge_search_buffer_bytes) << "\n"
+        << "model_budget_memory_cache: " << format_budget_bytes(s.budget.memory_cache_bytes) << "\n"
+        << "model_budget_memory_search_buffer: " << format_budget_bytes(s.budget.memory_search_buffer_bytes) << "\n"
         << "model_budget_total: " << format_budget_bytes(s.budget.total_planned_bytes()) << "\n"
         << "model_budget_ctx: " << s.budget.ctx_tokens << " (" << s.budget.kv_type
         << ", ub=" << s.budget.ubatch << ", mtp=" << (s.budget.mtp_enabled ? "on" : "off") << ")\n";

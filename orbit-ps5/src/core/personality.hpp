@@ -28,11 +28,15 @@ struct PersonalityConfig {
       "Never claim to read live PS5 gameplay frames or DualSense hardware unless a verified platform module provides them.";
 };
 
-// Builds a provider-independent system prompt combining personality, memories, and active game notes.
+// Builds a strictly static provider-independent system prompt.
+// Phase 2.6C: dynamic personal memories and active-game notes are never injected
+// into the system prompt so KV prefix caching (0104-sys-cache-mtmd) stays intact
+// and untrusted data cannot spoof instructions. Trailing parameters are retained
+// only for source compatibility and are intentionally ignored.
 std::string build_system_prompt(const PersonalityConfig& personality,
-                                const std::vector<MemoryEntry>& memories,
-                                const GameProfile* active_game,
-                                bool include_memories = true,
-                                bool include_active_game = true);
+                                const std::vector<MemoryEntry>& memories = {},
+                                const GameProfile* active_game = nullptr,
+                                bool include_memories = false,
+                                bool include_active_game = false);
 
 }  // namespace orbit

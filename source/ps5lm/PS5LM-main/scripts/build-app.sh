@@ -172,6 +172,9 @@ for rel in \
     src/core/personality.cpp \
     src/core/config_store.cpp \
     src/core/memory_store.cpp \
+    src/core/memory_store_v2.cpp \
+    src/core/memory_retriever.cpp \
+    src/core/memory_context.cpp \
     src/core/game_notes.cpp \
     src/core/knowledge_store.cpp \
     src/core/knowledge_retriever.cpp \

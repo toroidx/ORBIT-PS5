@@ -177,11 +177,13 @@ class MultimodalInferenceAdapter {
   static std::string build_user_prompt_with_context(const std::string& user_text,
                                                     const VisualContextSummary& ctx);
 
-  // Composes visual context metadata and an optional bounded game knowledge block
-  // onto the trailing user turn text while keeping system_prompt and history clean.
+  // Composes visual context metadata, an optional bounded game knowledge block,
+  // and an optional bounded personal memory block onto the trailing user turn text
+  // while keeping system_prompt and history clean.
   static std::string build_user_prompt_with_contexts(const std::string& user_text,
                                                      const VisualContextSummary& ctx,
-                                                     const std::string& knowledge_context_block);
+                                                     const std::string& knowledge_context_block,
+                                                     const std::string& memory_context_block = {});
 
   // Runs an interactive multimodal turn with user-request priority on the single -np 1 slot.
   // If explicit_frames is null, reads up to cfg.max_frames latest frames from VisualContextBuffer.
@@ -195,7 +197,8 @@ class MultimodalInferenceAdapter {
       std::function<void(const std::string&)> on_delta = nullptr,
       const std::vector<VisualFrame>* explicit_frames = nullptr,
       const std::shared_ptr<std::atomic<bool>>& external_cancel = nullptr,
-      const std::string& knowledge_context_block = {});
+      const std::string& knowledge_context_block = {},
+      const std::string& memory_context_block = {});
 
   // Runs a single cancellable background observation inference on the -np 1 slot.
   // Never uses text-only fallback, defers when busy or under Elevated/Critical pressure,

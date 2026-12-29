@@ -15,6 +15,9 @@ set(ORBIT_CORE_SOURCES
     src/core/personality.cpp
     src/core/config_store.cpp
     src/core/memory_store.cpp
+    src/core/memory_store_v2.cpp
+    src/core/memory_retriever.cpp
+    src/core/memory_context.cpp
     src/core/game_notes.cpp
     src/core/knowledge_store.cpp
     src/core/knowledge_retriever.cpp
@@ -76,6 +79,12 @@ if(ORBIT_BUILD_TESTS)
     add_executable(knowledge_inference_integration_tests tests/knowledge_inference_integration_tests.cpp)
     target_link_libraries(knowledge_inference_integration_tests PRIVATE orbit_core Threads::Threads)
     add_test(NAME knowledge_inference_integration_tests COMMAND knowledge_inference_integration_tests)
+    add_executable(memory_store_v2_tests tests/memory_store_v2_tests.cpp)
+    target_link_libraries(memory_store_v2_tests PRIVATE orbit_core Threads::Threads)
+    add_test(NAME memory_store_v2_tests COMMAND memory_store_v2_tests)
+    add_executable(memory_retrieval_tests tests/memory_retrieval_tests.cpp)
+    target_link_libraries(memory_retrieval_tests PRIVATE orbit_core Threads::Threads)
+    add_test(NAME memory_retrieval_tests COMMAND memory_retrieval_tests)
 endif()
 
 if(ORBIT_BUILD_PS5_STUB)
