@@ -13,6 +13,7 @@
 
 #include "market.hpp"
 #include "orbit_app.hpp"
+#include "orbit_ui_state.hpp"
 #include "settings.hpp"
 #include "stats.hpp"
 #include "usb_input.hpp"
