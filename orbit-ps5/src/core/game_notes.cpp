@@ -286,6 +286,12 @@ bool GameNotesManager::set_active_game(const std::string& id) {
   return true;
 }
 
+void GameNotesManager::clear_active_game() {
+  if (active_game_id_.empty()) return;
+  active_game_id_.clear();
+  auto_save_if_bound();
+}
+
 const GameProfile* GameNotesManager::active_game() const {
   if (active_game_id_.empty()) return nullptr;
   return find_game(active_game_id_);

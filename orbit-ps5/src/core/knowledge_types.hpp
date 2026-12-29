@@ -150,6 +150,7 @@ struct GameKnowledgeManifest {
   std::uint64_t entry_count = 0;
   std::uint64_t storage_bytes = 0;
   std::string entries_sha256;
+  std::string input_sha256;  // Optional SHA-256 of the source pack file (for duplicate vs update checks).
   ManifestStatus status = ManifestStatus::Empty;
 };
 

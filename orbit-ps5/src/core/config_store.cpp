@@ -195,6 +195,10 @@ bool load_runtime_config(const std::string& path, RuntimeConfig& cfg, std::strin
   if (const std::string key_env = root.get_string("api_key_env"); !key_env.empty()) {
     cfg.api_key_env = key_env;
   }
+  if (const std::string spoiler = lower_copy(root.get_string("knowledge_max_spoiler"));
+      spoiler == "none" || spoiler == "mid" || spoiler == "late") {
+    cfg.knowledge_max_spoiler = spoiler;
+  }
 
   if (const auto* prov = root.get("provider"); prov && prov->is_object()) {
     if (const std::string h = prov->get_string("host"); !h.empty()) cfg.provider.host = h;
@@ -279,6 +283,7 @@ bool save_runtime_config(const std::string& path, const RuntimeConfig& cfg, std:
       {"games_path", json::Value::make_string(cfg.games_path)},
       {"conversation_id", json::Value::make_string(cfg.conversation_id)},
       {"api_key_env", json::Value::make_string(cfg.api_key_env)},
+      {"knowledge_max_spoiler", json::Value::make_string(cfg.knowledge_max_spoiler)},
       {"provider", std::move(prov)},
       {"personality", std::move(pers)},
   });

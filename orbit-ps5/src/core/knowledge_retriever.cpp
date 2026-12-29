@@ -1571,6 +1571,21 @@ void Bm25KnowledgeRetriever::mark_index_stale(const std::string& game_id) {
   }
 }
 
+void Bm25KnowledgeRetriever::clear_active_game() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  release_index_locked();
+  shrink_search_buffers_locked();
+  has_active_game_ = false;
+  active_game_id_.clear();
+  index_loaded_from_disk_ = false;
+  index_rebuilt_ = false;
+  index_stale_ = false;
+  index_disk_bytes_ = 0;
+  low_memory_mode_ = false;
+  cache_suspended_ = false;
+  last_error_.clear();
+}
+
 KnowledgeRetrieverStatus Bm25KnowledgeRetriever::status() const {
   std::lock_guard<std::mutex> lock(mutex_);
   KnowledgeRetrieverStatus s;

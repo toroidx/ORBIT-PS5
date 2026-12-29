@@ -1838,6 +1838,97 @@ int main(int, char **) {
                 }
                 break;
             }
+            case Dashboard::Request::orbit_spoiler: {
+                std::string err;
+                const auto level = static_cast<orbit::SpoilerLevel>(std::clamp(req.repo, 0, 2));
+                if (!orbit_app.set_spoiler_level(level, err)) {
+                    ps5lm::log_line("orbit-ui spoiler filter failed: %s\n", err.c_str());
+                    notify(("ORBIT: spoiler filter failed (" + err + ")").c_str());
+                } else {
+                    const char* label = level == orbit::SpoilerLevel::Late ? "Late-game spoilers"
+                                        : level == orbit::SpoilerLevel::Mid ? "Mid-game spoilers"
+                                                                            : "No spoilers";
+                    notify((std::string("ORBIT: spoiler filter -> ") + label).c_str());
+                }
+                break;
+            }
+            case Dashboard::Request::orbit_lib_refresh:
+                orbit_app.refresh_game_library();
+                break;
+            case Dashboard::Request::orbit_lib_activate: {
+                std::string err;
+                if (!orbit_app.set_active_game(req.path, err)) {
+                    ps5lm::log_line("orbit-lib activate failed (%s): %s\n", req.path.c_str(), err.c_str());
+                    notify(("ORBIT: activate failed (" + err + ")").c_str());
+                } else {
+                    dash.set_game_detail(orbit_app.inspect_game_details(req.path));
+                    notify(("ORBIT: active game set to " + req.path).c_str());
+                }
+                break;
+            }
+            case Dashboard::Request::orbit_lib_clear_active: {
+                std::string err;
+                if (!orbit_app.clear_active_game(err)) {
+                    ps5lm::log_line("orbit-lib clear active failed: %s\n", err.c_str());
+                    notify(("ORBIT: clear active failed (" + err + ")").c_str());
+                } else {
+                    dash.set_game_detail({});
+                    notify("ORBIT: active game cleared");
+                }
+                break;
+            }
+            case Dashboard::Request::orbit_lib_inspect:
+                dash.set_game_detail(orbit_app.inspect_game_details(req.path));
+                break;
+            case Dashboard::Request::orbit_lib_validate: {
+                const auto v = orbit_app.validate_inbox_pack(req.path);
+                if (v.status == orbit::ps5::InboxPackStatus::Valid ||
+                    v.status == orbit::ps5::InboxPackStatus::UpdateAvailable ||
+                    v.status == orbit::ps5::InboxPackStatus::DuplicatePack) {
+                    notify(("ORBIT: " + (v.summary.empty() ? ("pack ready (" + req.path + ")") : v.summary)).c_str());
+                } else {
+                    notify(("ORBIT: " + (v.summary.empty() ? "validation failed" : v.summary)).c_str());
+                }
+                break;
+            }
+            case Dashboard::Request::orbit_lib_import: {
+                std::string err;
+                const bool allow_update = (req.repo != 0);
+                if (!orbit_app.start_inbox_pack_import(req.path, allow_update, err)) {
+                    ps5lm::log_line("orbit-lib import rejected (%s): %s\n", req.path.c_str(), err.c_str());
+                    notify(("ORBIT: import rejected (" + err + ")").c_str());
+                } else {
+                    notify((std::string("ORBIT: ") + (allow_update ? "updating " : "importing ") + req.path).c_str());
+                }
+                break;
+            }
+            case Dashboard::Request::orbit_lib_cancel_import:
+                orbit_app.cancel_knowledge_import();
+                notify("ORBIT: cancelling import");
+                break;
+            case Dashboard::Request::orbit_lib_rebuild_index: {
+                std::string err;
+                if (!orbit_app.rebuild_game_index(req.path, err)) {
+                    ps5lm::log_line("orbit-lib rebuild index failed (%s): %s\n", req.path.c_str(), err.c_str());
+                    notify(("ORBIT: rebuild failed (" + err + ")").c_str());
+                } else {
+                    dash.set_game_detail(orbit_app.inspect_game_details(req.path));
+                    notify(("ORBIT: index rebuilt (" + req.path + ")").c_str());
+                }
+                break;
+            }
+            case Dashboard::Request::orbit_lib_remove: {
+                std::string err;
+                const bool confirmed = (req.repo != 0);
+                if (!orbit_app.remove_game_knowledge(req.path, confirmed, err)) {
+                    ps5lm::log_line("orbit-lib remove rejected (%s): %s\n", req.path.c_str(), err.c_str());
+                    notify(("ORBIT: delete failed (" + err + ")").c_str());
+                } else {
+                    dash.set_game_detail({});
+                    notify(("ORBIT: removed game " + req.path).c_str());
+                }
+                break;
+            }
             case Dashboard::Request::orbit_obs_start: {
                 std::string reason;
                 if (orbit_app.start_observation(&reason)) {

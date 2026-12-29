@@ -1239,7 +1239,7 @@ KnowledgeImportResult KnowledgeImporter::run_import(const KnowledgeImportRequest
   manifest.schema_version = kKnowledgeSchemaVersion;
   manifest.game_id = request.game_id;
   manifest.display_name = request.display_name;
-  manifest.platform = request.platform.empty() ? "PS5" : request.platform;
+  manifest.platform = request.platform;
   manifest.content_version = request.content_version.empty() ? "0.1.0" : request.content_version;
   manifest.source = request.source;
   manifest.license = request.license;
@@ -1340,7 +1340,7 @@ KnowledgeImportResult KnowledgeImporter::run_import(const KnowledgeImportRequest
     }
     manifest.game_id = pack_gid;
     manifest.display_name = root.get_string("display_name", request.display_name);
-    manifest.platform = root.get_string("platform", manifest.platform);
+    manifest.platform = root.get_string("platform", request.platform);
     manifest.content_version = root.get_string("content_version", manifest.content_version);
     manifest.source = root.get_string("source", request.source);
     manifest.license = root.get_string("license", request.license);
@@ -1845,6 +1845,7 @@ KnowledgeImportResult KnowledgeImporter::run_import(const KnowledgeImportRequest
                 res.entries_imported, res.entries_imported, false);
 
   bool replaced = false;
+  manifest.input_sha256 = res.input_sha256;
   auto cr = store_.commit_staged_pack(manifest, staged_entries_path, entries_sha256,
                                       writer.entry_count, writer.offsets, request.allow_update,
                                       &replaced);

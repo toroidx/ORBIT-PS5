@@ -716,6 +716,7 @@ std::string serialize_manifest(const GameKnowledgeManifest& m) {
       {"entry_count", json::Value::make_number(static_cast<double>(m.entry_count))},
       {"storage_bytes", json::Value::make_number(static_cast<double>(m.storage_bytes))},
       {"entries_sha256", json::Value::make_string(m.entries_sha256)},
+      {"input_sha256", json::Value::make_string(m.input_sha256)},
       {"status", json::Value::make_string(to_string(m.status))},
   });
   return json::stringify(obj) + "\n";
@@ -750,6 +751,7 @@ KnowledgeResult deserialize_manifest(const std::string& raw, GameKnowledgeManife
   m.source = v.get_string("source");
   m.license = v.get_string("license");
   m.entries_sha256 = v.get_string("entries_sha256");
+  m.input_sha256 = v.get_string("input_sha256");
   (void)read_int64_field(v, "updated_at_ms", m.updated_at_ms);
   (void)read_uint64_field(v, "entry_count", m.entry_count);
   (void)read_uint64_field(v, "storage_bytes", m.storage_bytes);
@@ -1993,19 +1995,23 @@ KnowledgeResult FilesystemKnowledgeStore::remove_game(const std::string& game_id
 
   const std::string gdir = game_dir_locked(game_id);
   auto dv = verify_real_dir(gdir);
-  if (dv.ok) {
-    auto rm = remove_game_dir_contents(gdir);
-    if (!rm.ok) return rm;
-  } else if (dv.status == KnowledgeStoreStatus::PathUnsafe) {
+  if (!dv.ok && dv.status == KnowledgeStoreStatus::PathUnsafe) {
     return dv;
   }
 
+  // Persist registry removal first so a write failure never leaves a live registry
+  // entry pointing at partially deleted files.
   reg.games.erase(it);
   reg.updated_at_ms = now_epoch_ms();
   auto sr = save_registry_locked(reg);
   if (!sr.ok) return sr;
 
   erase_cache_locked(game_id);
+
+  if (dv.ok) {
+    auto rm = remove_game_dir_contents(gdir);
+    if (!rm.ok) return rm;
+  }
   return KnowledgeResult::success();
 }
 

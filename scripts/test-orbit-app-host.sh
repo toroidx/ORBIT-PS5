@@ -211,6 +211,34 @@ KE_BIN="$OUT_DIR/knowledge_inference_integration_tests"
   "$ORBIT_CORE/tests/knowledge_inference_integration_tests.cpp" \
   -o "$KE_BIN"
 
+GL_BIN="$OUT_DIR/game_library_tests"
+
+"$CXX" -std=c++17 -O2 -Wall -Wextra -Wpedantic -pthread \
+  -I"$ORBIT_CORE/src" \
+  -I"$PS5_APP" \
+  "$ORBIT_CORE/src/core/json_min.cpp" \
+  "$ORBIT_CORE/src/core/personality.cpp" \
+  "$ORBIT_CORE/src/core/config_store.cpp" \
+  "$ORBIT_CORE/src/core/memory_store.cpp" \
+  "$ORBIT_CORE/src/core/game_notes.cpp" \
+  "$ORBIT_CORE/src/core/knowledge_store.cpp" \
+  "$ORBIT_CORE/src/core/knowledge_retriever.cpp" \
+  "$ORBIT_CORE/src/core/knowledge_importer.cpp" \
+  "$ORBIT_CORE/src/core/knowledge_context.cpp" \
+  "$ORBIT_CORE/src/core/conversation_manager.cpp" \
+  "$ORBIT_CORE/src/core/resource_manager.cpp" \
+  "$ORBIT_CORE/src/core/visual_input.cpp" \
+  "$ORBIT_CORE/src/core/lan_frame_ingest.cpp" \
+  "$ORBIT_CORE/src/core/inference_scheduler.cpp" \
+  "$ORBIT_CORE/src/core/observation_controller.cpp" \
+  "$ORBIT_CORE/src/providers/posix_http_transport.cpp" \
+  "$ORBIT_CORE/src/providers/openai_http_provider.cpp" \
+  "$ORBIT_CORE/src/providers/multimodal_adapter.cpp" \
+  "$PS5_APP/orbit_ps5_adapter.cpp" \
+  "$PS5_APP/orbit_app.cpp" \
+  "$ORBIT_CORE/tests/game_library_tests.cpp" \
+  -o "$GL_BIN"
+
 # Match dashboard.cpp's C++20 compilation mode for headers it includes.
 printf '#include "orbit_ui_state.hpp"\n' | "$CXX" -std=c++20 -fsyntax-only -Wall -Wextra -Wpedantic \
   -I"$ORBIT_CORE/src" \
@@ -227,4 +255,5 @@ printf '#include "orbit_ui_state.hpp"\n' | "$CXX" -std=c++20 -fsyntax-only -Wall
 "$KR_BIN"
 "$KI_BIN"
 "$KE_BIN"
+"$GL_BIN"
 bash "$REPO_ROOT/scripts/test-version-consistency.sh"

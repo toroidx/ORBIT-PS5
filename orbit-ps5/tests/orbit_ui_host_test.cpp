@@ -333,6 +333,77 @@ int main() {
     pass("derive_knowledge_status() reports active-game knowledge status honestly");
   }
 
-  std::cout << "All " << g_passed << " ORBIT Phase 2.2A/2.4C/2.5E UI host tests passed!\n";
+  // 6. Phase 2.5F Case P: LibraryCursorState navigation, focus, modals, chat_line & formatters.
+  {
+    assert(std::string(ui::spoiler_display_label(orbit::SpoilerLevel::None)) == "No spoilers");
+    assert(std::string(ui::spoiler_display_label(orbit::SpoilerLevel::Mid)) == "Mid-game spoilers");
+    assert(std::string(ui::spoiler_display_label(orbit::SpoilerLevel::Late)) == "Late-game spoilers");
+    assert(ui::next_spoiler_level(orbit::SpoilerLevel::None) == orbit::SpoilerLevel::Mid);
+    assert(ui::next_spoiler_level(orbit::SpoilerLevel::Mid) == orbit::SpoilerLevel::Late);
+    assert(ui::next_spoiler_level(orbit::SpoilerLevel::Late) == orbit::SpoilerLevel::None);
+    assert(std::string(ui::spoiler_description(orbit::SpoilerLevel::None)).find("metadata") != std::string::npos);
+
+    assert(ui::format_storage_bytes(512) == "512 B");
+    assert(ui::format_storage_bytes(2048) == "2.0 KB");
+    assert(ui::format_storage_bytes(5ull * 1024ull * 1024ull) == "5.0 MB");
+
+    assert(std::string(ui::index_status_label("ready")) == "Indexed");
+    assert(std::string(ui::index_status_label("stale")) == "Stale");
+    assert(std::string(ui::index_status_label("unavailable")) == "Unavailable");
+    assert(std::string(ui::index_status_label("none")) == "Not indexed");
+
+    assert(std::string(ui::inbox_status_label(orbit::ps5::InboxPackStatus::DuplicatePack)) == "Duplicate pack");
+    assert(std::string(ui::inbox_status_label(orbit::ps5::InboxPackStatus::UpdateAvailable)) == "Update available");
+    assert(std::string(ui::import_phase_label(orbit::ps5::KnowledgeImportUiPhase::Importing)) == "Import in progress");
+    assert(std::string(ui::import_phase_label(orbit::ps5::KnowledgeImportUiPhase::Cancelled)) == "Cancelled");
+
+    orbit::ps5::OrbitUiSnapshot ksnap;
+    assert(ui::derive_knowledge_status(ksnap).chat_line.empty());
+    ksnap.active_game_knowledge_status = "ready";
+    ksnap.knowledge_entry_count = 10;
+    assert(ui::derive_knowledge_status(ksnap).chat_line == "Game knowledge available");
+    ksnap.last_retrieved_refs = 1;
+    assert(ui::derive_knowledge_status(ksnap).chat_line == "1 reference retrieved");
+    ksnap.last_retrieved_refs = 3;
+    assert(ui::derive_knowledge_status(ksnap).chat_line == "3 references retrieved");
+    ksnap.last_retrieved_refs = 0;
+    ksnap.last_retrieval_reason = "No relevant references found";
+    assert(ui::derive_knowledge_status(ksnap).chat_line == "No relevant references found");
+    ksnap.last_retrieval_skipped = true;
+    ksnap.last_retrieval_reason = "memory_pressure";
+    assert(ui::derive_knowledge_status(ksnap).chat_line.find("skipped") != std::string::npos);
+
+    ui::LibraryCursorState cur;
+    assert(cur.section == 0 && !cur.in_list);
+    cur.move_down(3, 2);
+    assert(cur.section == 1 && !cur.in_list);
+    cur.move_up(3, 2);
+    assert(cur.section == 0);
+    cur.in_list = true;
+    cur.move_down(3, 2);
+    cur.move_down(3, 2);
+    cur.move_down(3, 2);  // clamped at 2
+    assert(cur.game_cursor == 2);
+    assert(ui::LibraryCursorState::first_visible(5, 10, 4) == 3);
+    assert(ui::LibraryCursorState::first_visible(0, 3, 5) == 0);
+
+    // Modal blocks navigation and Circle unwinds innermost layer first.
+    cur.detail_open = true;
+    cur.confirm_delete = true;
+    cur.move_up(3, 2);
+    assert(cur.game_cursor == 2);
+    assert(cur.go_back() && !cur.confirm_delete && cur.detail_open);
+    assert(cur.go_back() && !cur.detail_open && cur.in_list);
+    assert(cur.go_back() && !cur.in_list);
+    assert(!cur.go_back());
+
+    cur.confirm_delete = true;
+    cur.detail_open = true;
+    cur.clamp(0, 0);
+    assert(!cur.confirm_delete && !cur.detail_open && cur.game_cursor == 0);
+    pass("P: LibraryCursorState navigation, modal unwind, spoiler helpers, formatters, and chat_line");
+  }
+
+  std::cout << "All " << g_passed << " ORBIT Phase 2.2A/2.4C/2.5E/2.5F UI host tests passed!\n";
   return 0;
 }

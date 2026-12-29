@@ -142,6 +142,10 @@ class IKnowledgeRetriever {
   // The next build_or_load_index() / init_game() will rebuild cleanly from entries.jsonl.
   virtual void mark_index_stale(const std::string& game_id) { (void)game_id; }
 
+  // Clears the active game and unloads its resident index/buffers without setting
+  // cache_suspended_ or deleting persisted index files.
+  virtual void clear_active_game() {}
+
   // Reports indexing, memory budget, and search status.
   virtual KnowledgeRetrieverStatus status() const = 0;
 };
@@ -166,6 +170,7 @@ class Bm25KnowledgeRetriever : public IKnowledgeRetriever {
   std::uint64_t release_cache(PressureLevel level = PressureLevel::Critical,
                               const std::string& reason = "manual") override;
   void mark_index_stale(const std::string& game_id) override;
+  void clear_active_game() override;
   KnowledgeRetrieverStatus status() const override;
 
   void set_config(const Bm25Config& config);

@@ -16,6 +16,7 @@ struct RuntimeConfig {
   std::string games_path = "orbit_game_notes.json";
   std::string conversation_id = "cli-session";
   std::string api_key_env = "ORBIT_API_KEY";
+  std::string knowledge_max_spoiler = "none";  // none | mid | late (default: none / no spoilers)
   ProviderConfig provider;
   PersonalityConfig personality;
 

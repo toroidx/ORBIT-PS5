@@ -23,6 +23,7 @@ class GameNotesManager {
   void upsert_game(const GameProfile& profile);
   bool remove_game(const std::string& id);
   bool set_active_game(const std::string& id);
+  void clear_active_game();
 
   const GameProfile* active_game() const;
   const GameProfile* find_game(const std::string& id) const;

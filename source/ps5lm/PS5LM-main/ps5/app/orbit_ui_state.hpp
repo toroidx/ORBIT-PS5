@@ -261,6 +261,7 @@ inline VisualStatusView derive_visual_status(const OrbitUiSnapshot& snap) {
 
 struct KnowledgeStatusView {
   std::string badge;
+  std::string chat_line;  // Unobtrusive indicator for the Chat page (Phase 2.5F).
   bool has_pack = false;
   bool is_warning = false;
   std::size_t retrieved_refs = 0;
@@ -274,31 +275,189 @@ inline KnowledgeStatusView derive_knowledge_status(const OrbitUiSnapshot& snap) 
     v.has_pack = true;
     if (snap.last_retrieval_skipped) {
       v.badge = "KB: Skipped";
+      v.chat_line = !snap.last_retrieval_reason.empty()
+                        ? "Knowledge skipped (" + snap.last_retrieval_reason + ")"
+                        : "Knowledge retrieval skipped";
       v.is_warning = true;
     } else if (snap.last_retrieved_refs > 0) {
       v.badge = "KB: " + std::to_string(snap.last_retrieved_refs) +
                 (snap.last_retrieved_refs == 1 ? " ref" : " refs");
+      v.chat_line = std::to_string(snap.last_retrieved_refs) +
+                    (snap.last_retrieved_refs == 1 ? " reference retrieved" : " references retrieved");
+    } else if (!snap.last_retrieval_reason.empty() &&
+               (snap.last_retrieval_reason.find("No relevant") != std::string::npos ||
+                snap.last_retrieval_reason.find("no matching") != std::string::npos ||
+                snap.last_retrieval_reason.find("No matching") != std::string::npos ||
+                snap.last_retrieval_reason == "no_results")) {
+      v.badge = "KB: Ready (" + std::to_string(snap.knowledge_entry_count) + ")";
+      v.chat_line = "No relevant references found";
     } else {
       v.badge = "KB: Ready (" + std::to_string(snap.knowledge_entry_count) + ")";
+      v.chat_line = "Game knowledge available";
     }
     return v;
   }
   if (snap.active_game_knowledge_status == "skipped") {
     v.badge = "KB: Skipped";
+    v.chat_line = "Knowledge retrieval skipped";
     v.is_warning = true;
     return v;
   }
   if (snap.active_game_knowledge_status == "unavailable") {
     v.badge = "KB: Unavailable";
+    v.chat_line = "Knowledge retrieval unavailable";
     v.is_warning = true;
     return v;
   }
   if (snap.active_game_knowledge_status == "empty") {
     v.badge = "KB: Empty";
+    v.chat_line = "Game knowledge pack empty";
     return v;
   }
   v.badge = "KB: None";
+  v.chat_line = "";
   return v;
 }
+
+// Phase 2.5F spoiler filter display helpers (honest about metadata dependence).
+inline const char* spoiler_display_label(orbit::SpoilerLevel level) {
+  switch (level) {
+    case orbit::SpoilerLevel::None: return "No spoilers";
+    case orbit::SpoilerLevel::Mid:  return "Mid-game spoilers";
+    case orbit::SpoilerLevel::Late: return "Late-game spoilers";
+  }
+  return "No spoilers";
+}
+
+inline const char* spoiler_description(orbit::SpoilerLevel level) {
+  switch (level) {
+    case orbit::SpoilerLevel::None:
+      return "Early-game only. Depends on pack spoiler metadata; not guaranteed complete";
+    case orbit::SpoilerLevel::Mid:
+      return "Includes mid-game zones and bosses. Depends on pack spoiler metadata";
+    case orbit::SpoilerLevel::Late:
+      return "Allows late-game and ending entries supplied by installed packs";
+  }
+  return "Early-game only. Depends on pack spoiler metadata; not guaranteed complete";
+}
+
+inline orbit::SpoilerLevel next_spoiler_level(orbit::SpoilerLevel current) {
+  switch (current) {
+    case orbit::SpoilerLevel::None: return orbit::SpoilerLevel::Mid;
+    case orbit::SpoilerLevel::Mid:  return orbit::SpoilerLevel::Late;
+    case orbit::SpoilerLevel::Late: return orbit::SpoilerLevel::None;
+  }
+  return orbit::SpoilerLevel::None;
+}
+
+inline std::string format_storage_bytes(std::uint64_t bytes) {
+  char buf[48];
+  if (bytes < 1024ull) {
+    std::snprintf(buf, sizeof(buf), "%llu B", static_cast<unsigned long long>(bytes));
+  } else if (bytes < 1024ull * 1024ull) {
+    std::snprintf(buf, sizeof(buf), "%.1f KB", static_cast<double>(bytes) / 1024.0);
+  } else if (bytes < 1024ull * 1024ull * 1024ull) {
+    std::snprintf(buf, sizeof(buf), "%.1f MB", static_cast<double>(bytes) / (1024.0 * 1024.0));
+  } else {
+    std::snprintf(buf, sizeof(buf), "%.2f GB",
+                  static_cast<double>(bytes) / (1024.0 * 1024.0 * 1024.0));
+  }
+  return std::string(buf);
+}
+
+inline const char* index_status_label(const std::string& status) {
+  if (status == "ready") return "Indexed";
+  if (status == "stale") return "Stale";
+  if (status == "unavailable") return "Unavailable";
+  return "Not indexed";
+}
+
+inline const char* inbox_status_label(InboxPackStatus status) {
+  switch (status) {
+    case InboxPackStatus::Available:         return "Available";
+    case InboxPackStatus::UnsupportedFormat: return "Unsupported format";
+    case InboxPackStatus::Valid:             return "Valid pack";
+    case InboxPackStatus::Invalid:           return "Invalid pack";
+    case InboxPackStatus::DuplicatePack:     return "Duplicate pack";
+    case InboxPackStatus::UpdateAvailable:   return "Update available";
+  }
+  return "Available";
+}
+
+inline const char* import_phase_label(KnowledgeImportUiPhase phase) {
+  switch (phase) {
+    case KnowledgeImportUiPhase::Idle:       return "Idle";
+    case KnowledgeImportUiPhase::Validating: return "Validating";
+    case KnowledgeImportUiPhase::Importing:  return "Import in progress";
+    case KnowledgeImportUiPhase::Cancelling: return "Cancelling";
+    case KnowledgeImportUiPhase::Completed:  return "Imported";
+    case KnowledgeImportUiPhase::Cancelled:  return "Cancelled";
+    case KnowledgeImportUiPhase::Failed:     return "Failed";
+  }
+  return "Idle";
+}
+
+// Pure scrollable cursor/focus state helper shared by Dashboard Game Library and host tests.
+struct LibraryCursorState {
+  int section = 0;       // 0 = Games, 1 = Inbox
+  bool in_list = false;  // false = section rail, true = right list
+  int game_cursor = 0;
+  int inbox_cursor = 0;
+  bool detail_open = false;
+  bool confirm_delete = false;
+  bool confirm_import = false;
+  bool confirm_update = false;
+
+  void clamp(int game_count, int inbox_count) {
+    game_cursor = game_count <= 0 ? 0 : (game_cursor < 0 ? 0 : (game_cursor >= game_count ? game_count - 1 : game_cursor));
+    inbox_cursor = inbox_count <= 0 ? 0 : (inbox_cursor < 0 ? 0 : (inbox_cursor >= inbox_count ? inbox_count - 1 : inbox_cursor));
+    if (game_count <= 0) {
+      detail_open = false;
+      confirm_delete = false;
+    }
+    if (inbox_count <= 0) {
+      confirm_import = false;
+      confirm_update = false;
+    }
+  }
+
+  static int first_visible(int cursor, int total, int visible_rows) {
+    if (visible_rows <= 0 || total <= visible_rows) return 0;
+    const int ideal = cursor - visible_rows / 2;
+    if (ideal < 0) return 0;
+    const int max_first = total - visible_rows;
+    return ideal > max_first ? max_first : ideal;
+  }
+
+  void move_up(int game_count, int inbox_count) {
+    if (confirm_delete || confirm_import || confirm_update || detail_open) return;
+    if (!in_list) {
+      if (section > 0) --section;
+      return;
+    }
+    if (section == 0 && game_count > 0 && game_cursor > 0) --game_cursor;
+    else if (section == 1 && inbox_count > 0 && inbox_cursor > 0) --inbox_cursor;
+  }
+
+  void move_down(int game_count, int inbox_count) {
+    if (confirm_delete || confirm_import || confirm_update || detail_open) return;
+    if (!in_list) {
+      if (section < 1) ++section;
+      return;
+    }
+    if (section == 0 && game_cursor + 1 < game_count) ++game_cursor;
+    else if (section == 1 && inbox_cursor + 1 < inbox_count) ++inbox_cursor;
+  }
+
+  // Returns true if Circle closed an inner modal/view/list, false if already at section rail.
+  bool go_back() {
+    if (confirm_delete) { confirm_delete = false; return true; }
+    if (confirm_import) { confirm_import = false; return true; }
+    if (confirm_update) { confirm_update = false; return true; }
+    if (detail_open) { detail_open = false; return true; }
+    if (in_list) { in_list = false; return true; }
+    return false;
+  }
+};
 
 }  // namespace orbit::ps5::ui_state

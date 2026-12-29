@@ -1,9 +1,10 @@
-// ORBIT's native screen on the TV, seven pages along a dock, switched with L1/R1:
+// ORBIT's native screen on the TV, eight pages along a dock, switched with L1/R1:
 //   - Home: central ORBIT core emblem, honest runtime/model status, quick nav.
 //   - Chat: conversation backed directly by OrbitApp with live streaming deltas.
+//   - Library: offline Game Library, active game, inbox import & knowledge management.
 //   - Models: local models, suggested models, Hugging Face search, downloads.
 //   - Memory: persistent JSON memories backed by OrbitApp.
-//   - Settings: ORBIT tone & runtime info, model/chat/storage settings, logs.
+//   - Settings: ORBIT tone, spoiler filter & runtime info, model/chat/storage settings, logs.
 //   - Console: temperature, power and load over the last minutes or hour.
 //   - API: the endpoints the loaded model answers, and how to call them.
 //
@@ -41,9 +42,9 @@ struct DashboardFrame {
 
 class Dashboard {
   public:
-    static constexpr int kPages = 7;
-    static constexpr int kHomePage = 0, kChatPage = 1, kModelsPage = 2, kMemoryPage = 3,
-                         kSettingsPage = 4, kConsolePage = 5, kApiPage = 6;
+    static constexpr int kPages = 8;
+    static constexpr int kHomePage = 0, kChatPage = 1, kLibraryPage = 2, kModelsPage = 3,
+                         kMemoryPage = 4, kSettingsPage = 5, kConsolePage = 6, kApiPage = 7;
     // The Models page's sections.
     static constexpr int kSections = 4;
     static constexpr int kLocal = 0, kSuggested = 1, kSearch = 2, kDownloads = 3;
@@ -52,6 +53,7 @@ class Dashboard {
 
     void set_live(const Live & live) { live_ = live; }
     void set_orbit_snapshot(const orbit::ps5::OrbitUiSnapshot & snap) { orbit_ = snap; }
+    void set_game_detail(const orbit::ps5::GameKnowledgeDetailView & detail) { game_detail_ = detail; }
     // Slow work in progress: a spinner and these lines over everything, and
     // no input until it is cleared (empty title).
     void set_busy(std::string title, std::string text = {}) {
@@ -95,11 +97,14 @@ class Dashboard {
     struct Request {
         enum Kind { none, load, unload, settings, clear_scratch, market_search, market_open, market_plan, market_download,
                     market_download_unload, download_pause, download_resume, download_remove, suggested_download, ask,
-                    orbit_ask, orbit_remember, orbit_forget, orbit_tone,
+                    orbit_ask, orbit_remember, orbit_forget, orbit_tone, orbit_spoiler,
                     orbit_obs_start, orbit_obs_pause, orbit_obs_resume, orbit_obs_stop, orbit_obs_interval,
+                    orbit_lib_refresh, orbit_lib_activate, orbit_lib_clear_active, orbit_lib_inspect,
+                    orbit_lib_validate, orbit_lib_import, orbit_lib_cancel_import, orbit_lib_rebuild_index,
+                    orbit_lib_remove,
                     debug_report, storage_app, restart } kind = none;
-        std::string path;   // a model, query, prompt text, memory text/ID, tone preset, or download dir
-        int repo = -1, file = -1;  // a market file, a download's index (repo), or a suggestion's (repo), or interval ms
+        std::string path;   // a model, query, prompt text, memory text/ID, game ID, filename, tone preset, or download dir
+        int repo = -1, file = -1;  // market file, download/suggestion index, interval ms, spoiler level, or allow_update flag
     };
     Request take_request() {
         Request r = request_;
@@ -115,6 +120,7 @@ class Dashboard {
     void submit_prompt_text(const std::string & text);
     void update_home(const hui::InputFrame & input, hui::ui::Feedback & feedback);
     void update_chat(const hui::InputFrame & input, hui::ui::Feedback & feedback);
+    void update_library(const hui::InputFrame & input, hui::ui::Feedback & feedback);
     void update_memory(const hui::InputFrame & input, hui::ui::Feedback & feedback);
     void update_models(const hui::InputFrame & input, hui::ui::Feedback & feedback);
     void update_local(const hui::InputFrame & input, hui::ui::Feedback & feedback);
@@ -135,6 +141,11 @@ class Dashboard {
     void draw_cursor(hui::gfx::DrawList & list) const;
     void draw_home(hui::gfx::DrawList & list) const;
     void draw_chat(hui::gfx::DrawList & list) const;
+    void draw_library(hui::gfx::DrawList & list) const;
+    void draw_library_games(hui::gfx::DrawList & list, const hui::gfx::Rect & area) const;
+    void draw_library_inbox(hui::gfx::DrawList & list, const hui::gfx::Rect & area) const;
+    void draw_library_detail(hui::gfx::DrawList & list, const hui::gfx::Rect & area) const;
+    void draw_library_dialog(hui::gfx::DrawList & list) const;
     void draw_memory(hui::gfx::DrawList & list) const;
     void draw_models(hui::gfx::DrawList & list) const;
     void draw_local(hui::gfx::DrawList & list, const hui::gfx::Rect & area) const;
@@ -189,6 +200,11 @@ class Dashboard {
 
     // Chat.
     int   chat_scroll_ = 0;         // lines scrolled up from bottom
+
+    // Game Library (Phase 2.5F).
+    orbit::ps5::ui_state::LibraryCursorState lib_;
+    int   lib_detail_action_ = 0;   // 0=Activate/Clear, 1=Rebuild index, 2=Refresh, 3=Remove
+    orbit::ps5::GameKnowledgeDetailView game_detail_;
 
     // Memory.
     int   memory_cursor_ = 0;

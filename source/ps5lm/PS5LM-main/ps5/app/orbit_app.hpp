@@ -39,6 +39,108 @@
 
 namespace orbit::ps5 {
 
+// Phase 2.5F copyable Game Library & Knowledge Management view models.
+// Intentionally free of EGL/ps5-homebrew-ui types so UI logic stays host-testable.
+struct GameLibraryEntryView {
+  std::string game_id;
+  std::string display_name;
+  std::string platform;         // Only shown when supplied by manifest; never fabricated.
+  std::string content_version;
+  std::uint64_t entry_count = 0;
+  std::uint64_t storage_bytes = 0;
+  std::uint64_t index_disk_bytes = 0;
+  orbit::ManifestStatus manifest_status = orbit::ManifestStatus::Empty;
+  std::string index_status = "none";  // none | ready | stale | unavailable
+  std::int64_t updated_at_ms = 0;
+  bool is_active = false;
+};
+
+struct SpoilerDistributionView {
+  std::uint64_t none_count = 0;
+  std::uint64_t mid_count = 0;
+  std::uint64_t late_count = 0;
+};
+
+struct GameKnowledgeDetailView {
+  bool found = false;
+  GameLibraryEntryView summary;
+  std::string source;
+  std::string license;
+  std::string entries_sha256;
+  std::vector<std::string> categories;
+  std::vector<std::string> tags;
+  SpoilerDistributionView spoilers;
+  std::uint64_t entries_bytes = 0;
+  std::uint64_t manifest_bytes = 0;
+  std::uint64_t total_bytes = 0;
+  bool index_loaded_in_ram = false;
+  bool metadata_healthy = true;
+  std::uint32_t corrupt_records = 0;
+  std::int64_t last_verified_ms = 0;
+  std::string last_error;
+};
+
+enum class InboxPackStatus : std::uint8_t {
+  Available = 0,
+  UnsupportedFormat,
+  Valid,
+  Invalid,
+  DuplicatePack,
+  UpdateAvailable,
+};
+
+struct InboxPackItem {
+  std::string filename;  // Safe basename only (no traversal / slashes).
+  std::string full_path;
+  std::uint64_t size_bytes = 0;
+  orbit::KnowledgeImportFormat format = orbit::KnowledgeImportFormat::Auto;
+  bool supported_format = false;
+  std::string format_label;
+};
+
+struct InboxValidationView {
+  bool has_result = false;
+  std::string filename;
+  InboxPackStatus status = InboxPackStatus::Available;
+  std::string game_id;
+  std::string display_name;
+  std::string content_version;
+  std::string description;
+  std::uint64_t entry_count = 0;
+  std::uint64_t chunks_created = 0;
+  std::uint64_t staged_bytes = 0;
+  std::uint64_t duplicate_count = 0;
+  bool existing_game = false;
+  std::string existing_version;
+  std::string input_sha256;
+  std::string summary;
+  std::vector<std::string> errors;
+};
+
+enum class KnowledgeImportUiPhase : std::uint8_t {
+  Idle = 0,
+  Validating,
+  Importing,
+  Cancelling,
+  Completed,
+  Cancelled,
+  Failed,
+};
+
+struct KnowledgeImportUiState {
+  KnowledgeImportUiPhase phase = KnowledgeImportUiPhase::Idle;
+  std::string filename;
+  std::string game_id;
+  orbit::KnowledgeImportStage stage = orbit::KnowledgeImportStage::Idle;
+  std::uint64_t bytes_processed = 0;
+  std::uint64_t total_bytes = 0;
+  std::uint64_t entries_processed = 0;
+  bool updated_existing = false;
+  bool index_invalidated = false;
+  std::string message;
+  std::vector<std::string> errors;
+};
+
 // Lightweight copyable snapshot consumed by the 60 Hz native ORBIT Dashboard.
 // Intentionally free of ps5-homebrew-ui types so it can be host-tested directly.
 struct OrbitUiSnapshot {
@@ -55,6 +157,7 @@ struct OrbitUiSnapshot {
   std::string last_error;
   std::string active_prompt;
   std::string streaming_text;
+  std::string active_game_id;
   std::string active_game_title;
   std::size_t games_count = 0;
   std::size_t messages_count = 0;
@@ -96,6 +199,15 @@ struct OrbitUiSnapshot {
   std::size_t last_retrieved_refs = 0;
   bool last_retrieval_skipped = false;
   std::string last_retrieval_reason;
+  // Phase 2.5F Game Library & Knowledge Management state (lightweight metadata only).
+  std::vector<GameLibraryEntryView> library_games;
+  std::vector<InboxPackItem> inbox_packs;
+  InboxValidationView inbox_validation;
+  KnowledgeImportUiState knowledge_import;
+  orbit::SpoilerLevel knowledge_spoiler_level = orbit::SpoilerLevel::None;
+  std::string knowledge_inbox_dir;
+  std::string knowledge_last_action_message;
+  bool knowledge_last_action_error = false;
 };
 
 // Single application shell owning ORBIT state, config, memory, game notes,
@@ -142,8 +254,14 @@ class OrbitApp {
   // Deletes a persisted memory entry by ID via ConversationManager + FileMemoryStore.
   bool forget_memory(const std::string& id, std::string& error_out);
 
-  // Switches active game profile by ID or exact title (case-sensitive).
+  // Switches active game profile by ID or exact title/display_name.
+  // Matches either GameNotesManager profiles or registered KnowledgeStore packs.
+  // Clears the prior game's retrieval cache without modifying conversation history.
   bool set_active_game(const std::string& id_or_title, std::string& error_out);
+
+  // Clears the active game selection and unloads its resident retrieval index
+  // without modifying persistent conversation history or deleting saved data.
+  bool clear_active_game(std::string& error_out);
 
   // Updates ORBIT personality tone preset and persists orbit_config.json.
   bool set_tone(const std::string& tone_name, std::string& error_out);
@@ -262,6 +380,31 @@ class OrbitApp {
   void set_knowledge_context_config(const orbit::KnowledgeContextConfig& cfg);
   orbit::KnowledgeContextConfig knowledge_context_config() const;
   void refresh_active_game_knowledge_status();
+
+  // Phase 2.5F Game Library & Knowledge Management (strictly reuses 2.5B-2.5E).
+  void refresh_game_library();
+  std::vector<InboxPackItem> scan_knowledge_inbox();
+  InboxValidationView validate_inbox_pack(const std::string& filename,
+                                          const std::string& fallback_game_id = {},
+                                          const std::string& fallback_display_name = {});
+  orbit::KnowledgeImportResult import_inbox_pack_sync(
+      const std::string& filename,
+      bool allow_update,
+      const std::string& fallback_game_id = {},
+      const std::string& fallback_display_name = {});
+  bool start_inbox_pack_import(const std::string& filename,
+                               bool allow_update,
+                               std::string& error_out,
+                               const std::string& fallback_game_id = {},
+                               const std::string& fallback_display_name = {});
+  void cancel_knowledge_import();
+  bool is_knowledge_import_active() const;
+  GameKnowledgeDetailView inspect_game_details(const std::string& game_id) const;
+  bool rebuild_game_index(const std::string& game_id, std::string& error_out);
+  bool remove_game_knowledge(const std::string& game_id, bool confirmed, std::string& error_out);
+  orbit::SpoilerLevel spoiler_level() const;
+  bool set_spoiler_level(orbit::SpoilerLevel level, std::string& error_out);
+
   orbit::IKnowledgeStore* knowledge_store() { return knowledge_store_.get(); }
   const orbit::IKnowledgeStore* knowledge_store() const { return knowledge_store_.get(); }
   orbit::IKnowledgeRetriever* knowledge_retriever() { return knowledge_retriever_.get(); }
@@ -276,9 +419,13 @@ class OrbitApp {
 
  private:
   void join_worker_if_needed();
+  void join_import_worker_if_needed();
   void set_status_banner_locked(const std::string& banner);
   void refresh_snapshot_locked();
   void refresh_knowledge_status_locked();
+  void refresh_game_library_locked();
+  void scan_knowledge_inbox_locked();
+  void set_knowledge_action_message_locked(const std::string& msg, bool is_error);
   void emit_core_state(orbit::CoreState state);
   bool save_config_without_secret_locked(std::string& error_out) const;
   std::string write_status_report_locked() const;
@@ -290,10 +437,12 @@ class OrbitApp {
   std::atomic<bool> shutting_down_{false};
   std::atomic<bool> server_serving_{false};
   std::atomic<bool> worker_active_{false};
+  std::atomic<bool> import_worker_active_{false};
 
-  // Opaque worker handle so we can request a larger stack on __PROSPERO__.
+  // Opaque worker handles so we can request a larger stack on __PROSPERO__.
   struct WorkerState;
   std::unique_ptr<WorkerState> worker_;
+  std::unique_ptr<WorkerState> import_worker_;
 
   Ps5PlatformBridge platform_;
   orbit::RuntimeConfig config_;
@@ -311,6 +460,7 @@ class OrbitApp {
   // Cached snapshot fields updated after mutations so build_frame_model()/ui_snapshot()/status_summary()
   // never read conversation_ or game_notes_ while an HTTP turn is executing.
   orbit::CoreState cached_core_state_ = orbit::CoreState::Idle;
+  std::string active_game_id_;
   std::string cached_active_game_title_;
   std::size_t cached_memories_count_ = 0;
   std::size_t cached_messages_count_ = 0;
@@ -323,6 +473,13 @@ class OrbitApp {
   bool last_retrieval_skipped_ = false;
   std::string last_retrieval_reason_;
   orbit::KnowledgeContextConfig knowledge_config_;
+  std::vector<GameLibraryEntryView> cached_library_games_;
+  std::vector<InboxPackItem> cached_inbox_packs_;
+  InboxValidationView cached_inbox_validation_;
+  KnowledgeImportUiState cached_import_state_;
+  std::shared_ptr<std::atomic<bool>> import_cancel_flag_;
+  std::string knowledge_last_action_message_;
+  bool knowledge_last_action_error_ = false;
 
   std::unique_ptr<orbit::FileMemoryStore> memory_store_;
   std::unique_ptr<orbit::GameNotesManager> game_notes_;

@@ -1,13 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "orbit_app.hpp"
 
+#include <dirent.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cstdio>
 #include <fstream>
+#include <set>
 #include <sstream>
 #include <utility>
 #include <vector>
+
+#include "core/json_min.hpp"
 
 #if defined(__PROSPERO__)
 #include <pthread.h>
@@ -64,6 +73,207 @@ std::string truncate_for_log(const std::string& text, std::size_t max_len) {
 std::int64_t steady_now_ms() {
   using namespace std::chrono;
   return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
+}
+
+std::string lower_copy(std::string s) {
+  std::transform(s.begin(), s.end(), s.begin(),
+                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  return s;
+}
+
+std::string join_path_simple(const std::string& base, const std::string& leaf) {
+  if (base.empty()) return leaf;
+  if (base.back() == '/') return base + leaf;
+  return base + "/" + leaf;
+}
+
+// Strict basename check for inbox files (no slashes, traversal, or control chars).
+bool is_safe_inbox_filename(const std::string& name) {
+  if (name.empty() || name.size() > 180 || name[0] == '.') return false;
+  if (name == "." || name == "..") return false;
+  for (unsigned char c : name) {
+    if (c == '/' || c == '\\' || c < 0x20u || c == 0x7Fu) return false;
+  }
+  return true;
+}
+
+// PS5-safe regular-file inspection using O_NOFOLLOW | O_NONBLOCK + fstat() (never lstat()).
+bool safe_stat_regular_file(const std::string& path, std::uint64_t* size_out) {
+  int flags = O_RDONLY | O_NONBLOCK;
+#ifdef O_NOFOLLOW
+  flags |= O_NOFOLLOW;
+#endif
+  const int fd = ::open(path.c_str(), flags);
+  if (fd < 0) return false;
+  struct stat st {};
+  const bool ok = (::fstat(fd, &st) == 0) && S_ISREG(st.st_mode);
+  if (ok && size_out) {
+    *size_out = st.st_size > 0 ? static_cast<std::uint64_t>(st.st_size) : 0;
+  }
+  ::close(fd);
+  return ok;
+}
+
+// Reads a bounded regular file safely (O_NOFOLLOW + fstat; no lstat).
+bool safe_read_small_file(const std::string& path, std::size_t max_bytes, std::string& out) {
+  out.clear();
+  int flags = O_RDONLY | O_NONBLOCK;
+#ifdef O_NOFOLLOW
+  flags |= O_NOFOLLOW;
+#endif
+  const int fd = ::open(path.c_str(), flags);
+  if (fd < 0) return false;
+  struct stat st {};
+  if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0 ||
+      static_cast<std::size_t>(st.st_size) > max_bytes) {
+    ::close(fd);
+    return false;
+  }
+  out.resize(static_cast<std::size_t>(st.st_size));
+  std::size_t off = 0;
+  while (off < out.size()) {
+    const ssize_t n = ::read(fd, &out[off], out.size() - off);
+    if (n <= 0) {
+      ::close(fd);
+      out.clear();
+      return false;
+    }
+    off += static_cast<std::size_t>(n);
+  }
+  ::close(fd);
+  return true;
+}
+
+bool detect_pack_format(const std::string& filename,
+                        orbit::KnowledgeImportFormat& format_out,
+                        std::string& label_out) {
+  const std::size_t dot = filename.find_last_of('.');
+  const std::string ext = dot == std::string::npos ? std::string() : lower_copy(filename.substr(dot));
+  if (ext == ".json") {
+    format_out = orbit::KnowledgeImportFormat::JsonPack;
+    label_out = "JSON pack";
+    return true;
+  }
+  if (ext == ".jsonl" || ext == ".ndjson") {
+    format_out = orbit::KnowledgeImportFormat::Jsonl;
+    label_out = "JSONL";
+    return true;
+  }
+  if (ext == ".md" || ext == ".markdown") {
+    format_out = orbit::KnowledgeImportFormat::Markdown;
+    label_out = "Markdown";
+    return true;
+  }
+  if (ext == ".txt" || ext == ".text") {
+    format_out = orbit::KnowledgeImportFormat::PlainText;
+    label_out = "Plain text";
+    return true;
+  }
+  format_out = orbit::KnowledgeImportFormat::Auto;
+  label_out = ext.empty() ? "Unknown" : ("Unsupported (" + ext + ")");
+  return false;
+}
+
+std::string derive_fallback_game_id(const std::string& filename) {
+  const std::size_t dot = filename.find_last_of('.');
+  std::string stem = dot == std::string::npos ? filename : filename.substr(0, dot);
+  std::string out;
+  out.reserve(stem.size());
+  bool prev_dash = true;
+  for (unsigned char c : stem) {
+    if (std::isalnum(c)) {
+      out.push_back(static_cast<char>(std::tolower(c)));
+      prev_dash = false;
+    } else if (!prev_dash && (c == '-' || c == '_' || c == ' ' || c == '.')) {
+      out.push_back('-');
+      prev_dash = true;
+    }
+    if (out.size() >= orbit::kMaxGameIdLength) break;
+  }
+  while (!out.empty() && out.back() == '-') out.pop_back();
+  return out;
+}
+
+std::string derive_fallback_display_name(const std::string& filename) {
+  const std::size_t dot = filename.find_last_of('.');
+  std::string stem = dot == std::string::npos ? filename : filename.substr(0, dot);
+  std::string out;
+  out.reserve(stem.size());
+  bool cap_next = true;
+  for (unsigned char c : stem) {
+    if (c == '_' || c == '-') {
+      if (!out.empty() && out.back() != ' ') out.push_back(' ');
+      cap_next = true;
+    } else {
+      out.push_back(cap_next ? static_cast<char>(std::toupper(c)) : static_cast<char>(c));
+      cap_next = (c == ' ');
+    }
+    if (out.size() >= orbit::kMaxDisplayNameLength) break;
+  }
+  return out;
+}
+
+// Inspects index.dat / index.meta.json on disk without loading the index into RAM.
+void inspect_disk_index_status(const std::string& knowledge_root,
+                               const std::string& game_id,
+                               const std::string& expected_entries_sha256,
+                               std::uint64_t expected_entry_count,
+                               std::uint64_t& index_disk_bytes_out,
+                               std::string& index_status_out) {
+  index_disk_bytes_out = 0;
+  index_status_out = "none";
+  if (knowledge_root.empty() || !orbit::is_valid_game_id(game_id)) return;
+  const std::string gdir = join_path_simple(join_path_simple(knowledge_root, "games"), game_id);
+  const std::string dat_path = join_path_simple(gdir, "index.dat");
+  const std::string meta_path = join_path_simple(gdir, "index.meta.json");
+  std::uint64_t dat_bytes = 0;
+  if (!safe_stat_regular_file(dat_path, &dat_bytes)) {
+    return;
+  }
+  index_disk_bytes_out = dat_bytes;
+  std::string meta_text;
+  if (!safe_read_small_file(meta_path, orbit::kMaxIndexMetaBytes, meta_text)) {
+    index_status_out = "unavailable";
+    return;
+  }
+  const auto parsed = orbit::json::parse(meta_text);
+  if (!parsed.ok || !parsed.value.is_object()) {
+    index_status_out = "unavailable";
+    return;
+  }
+  const auto& obj = parsed.value;
+  const std::string src_sha = obj.get_string("source_entries_sha256");
+  const auto* count_val = obj.get("source_entry_count");
+  const auto* bytes_val = obj.get("index_dat_bytes");
+  if (!expected_entries_sha256.empty() && !src_sha.empty() && src_sha != expected_entries_sha256) {
+    index_status_out = "stale";
+    return;
+  }
+  if (count_val && count_val->is_number() &&
+      static_cast<std::uint64_t>(count_val->num_val) != expected_entry_count) {
+    index_status_out = "stale";
+    return;
+  }
+  if (bytes_val && bytes_val->is_number() &&
+      static_cast<std::uint64_t>(bytes_val->num_val) != dat_bytes) {
+    index_status_out = "unavailable";
+    return;
+  }
+  index_status_out = "ready";
+}
+
+std::string format_import_error(const orbit::KnowledgeImportError& e) {
+  std::string s = orbit::to_string(e.code);
+  if (e.line_or_chunk > 0) {
+    s += " (line/chunk " + std::to_string(e.line_or_chunk) + ")";
+  }
+  if (!e.field.empty()) {
+    s += " [" + e.field + "]";
+  }
+  if (!e.message.empty()) {
+    s += ": " + e.message;
+  }
+  return s;
 }
 
 }  // namespace
@@ -235,10 +445,24 @@ bool OrbitApp::init(const std::string& data_root,
       knowledge_store_.get(), knowledge_retriever_.get(), &resources_);
   orbit::register_knowledge_cache_cleanup(resources_, *knowledge_store_);
   orbit::register_knowledge_retriever_cleanup(resources_, *knowledge_retriever_);
+  knowledge_config_ = orbit::KnowledgeContextConfig{};
+  orbit::SpoilerLevel saved_spoiler = orbit::SpoilerLevel::None;
+  if (!orbit::parse_spoiler_level(config_.knowledge_max_spoiler, saved_spoiler)) {
+    saved_spoiler = orbit::SpoilerLevel::None;
+    config_.knowledge_max_spoiler = "none";
+  }
+  knowledge_config_.max_spoiler_level = saved_spoiler;
+  active_game_id_ = game_notes_->active_game() != nullptr ? game_notes_->active_game()->id : std::string();
   last_retrieved_refs_ = 0;
   last_retrieval_skipped_ = false;
   last_retrieval_reason_.clear();
+  cached_inbox_validation_ = InboxValidationView{};
+  cached_import_state_ = KnowledgeImportUiState{};
+  knowledge_last_action_message_.clear();
+  knowledge_last_action_error_ = false;
   refresh_knowledge_status_locked();
+  refresh_game_library_locked();
+  scan_knowledge_inbox_locked();
 
   // Wire replaceable local capture adapter targeting /data/ORBIT/captures/ and
   // hook ResourceManager cleanup callbacks into the rolling visual buffer.
@@ -456,9 +680,11 @@ orbit::SendTurnResult OrbitApp::ask_sync(const std::string& user_text,
     fallback = offline_provider_.get();
     kb_builder = knowledge_ctx_builder_.get();
     kb_cfg = knowledge_config_;
-    if (game_notes_ && game_notes_->active_game() != nullptr) {
-      active_game_id = game_notes_->active_game()->id;
-    }
+    active_game_id = !active_game_id_.empty()
+                         ? active_game_id_
+                         : (game_notes_ && game_notes_->active_game() != nullptr
+                                ? game_notes_->active_game()->id
+                                : std::string());
     auto_fallback = config_.provider.auto_fallback_offline;
     need_probe = server_serving_.load() && discovered_model_.empty();
   }
@@ -710,26 +936,91 @@ bool OrbitApp::set_active_game(const std::string& id_or_title, std::string& erro
     error_out = "ORBIT core is not initialized";
     return false;
   }
-  if (game_notes_->set_active_game(id_or_title)) {
-    last_retrieved_refs_ = 0;
-    last_retrieval_skipped_ = false;
-    last_retrieval_reason_.clear();
-    refresh_knowledge_status_locked();
-    refresh_snapshot_locked();
-    return true;
-  }
-  for (const auto& g : game_notes_->games()) {
-    if (g.title == id_or_title && game_notes_->set_active_game(g.id)) {
-      last_retrieved_refs_ = 0;
-      last_retrieval_skipped_ = false;
-      last_retrieval_reason_.clear();
-      refresh_knowledge_status_locked();
-      refresh_snapshot_locked();
-      return true;
+
+  std::string target_id;
+  std::string target_title;
+  bool in_game_notes = false;
+
+  if (const auto* g = game_notes_->find_game(id_or_title); g != nullptr) {
+    target_id = g->id;
+    target_title = g->title;
+    in_game_notes = true;
+  } else {
+    for (const auto& gp : game_notes_->games()) {
+      if (gp.title == id_or_title) {
+        target_id = gp.id;
+        target_title = gp.title;
+        in_game_notes = true;
+        break;
+      }
     }
   }
-  error_out = "Game profile not found: " + id_or_title;
-  return false;
+
+  if (target_id.empty() && knowledge_store_) {
+    std::vector<orbit::KnowledgeRegistryEntry> games;
+    if (knowledge_store_->list_games(games).ok) {
+      for (const auto& entry : games) {
+        if (entry.game_id == id_or_title || entry.display_name == id_or_title) {
+          target_id = entry.game_id;
+          target_title = entry.display_name.empty() ? entry.game_id : entry.display_name;
+          break;
+        }
+      }
+    }
+  }
+
+  if (target_id.empty()) {
+    error_out = "Game profile not found: " + id_or_title;
+    return false;
+  }
+
+  const bool changed = (active_game_id_ != target_id);
+  active_game_id_ = target_id;
+  if (in_game_notes) {
+    game_notes_->set_active_game(target_id);
+  } else {
+    // Avoid leaving game_notes_ pointing at a different stale game when activating
+    // a knowledge-only imported pack.
+    game_notes_->clear_active_game();
+  }
+  cached_active_game_title_ = target_title;
+
+  if (changed && knowledge_retriever_) {
+    // Unload prior game's index so stale cross-game results can never surface.
+    // The new game's index loads lazily on demand without violating memory pressure limits.
+    knowledge_retriever_->clear_active_game();
+  }
+  last_retrieved_refs_ = 0;
+  last_retrieval_skipped_ = false;
+  last_retrieval_reason_.clear();
+  set_knowledge_action_message_locked("Active game: " + target_title, false);
+  refresh_knowledge_status_locked();
+  refresh_game_library_locked();
+  refresh_snapshot_locked();
+  return true;
+}
+
+bool OrbitApp::clear_active_game(std::string& error_out) {
+  std::lock_guard<std::mutex> turn_lock(turn_mutex_);
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!initialized_.load() || !game_notes_) {
+    error_out = "ORBIT core is not initialized";
+    return false;
+  }
+  active_game_id_.clear();
+  game_notes_->clear_active_game();
+  cached_active_game_title_.clear();
+  if (knowledge_retriever_) {
+    knowledge_retriever_->clear_active_game();
+  }
+  last_retrieved_refs_ = 0;
+  last_retrieval_skipped_ = false;
+  last_retrieval_reason_.clear();
+  set_knowledge_action_message_locked("Active game cleared", false);
+  refresh_knowledge_status_locked();
+  refresh_game_library_locked();
+  refresh_snapshot_locked();
+  return true;
 }
 
 bool OrbitApp::set_tone(const std::string& tone_name, std::string& error_out) {
@@ -788,6 +1079,7 @@ OrbitUiSnapshot OrbitApp::ui_snapshot() const {
   snap.last_error = last_error_;
   snap.active_prompt = active_prompt_;
   snap.streaming_text = streaming_text_;
+  snap.active_game_id = active_game_id_;
   snap.active_game_title = cached_active_game_title_;
   snap.games_count = cached_games_count_;
   snap.messages_count = cached_messages_count_;
@@ -832,6 +1124,14 @@ OrbitUiSnapshot OrbitApp::ui_snapshot() const {
   snap.last_retrieved_refs = last_retrieved_refs_;
   snap.last_retrieval_skipped = last_retrieval_skipped_;
   snap.last_retrieval_reason = last_retrieval_reason_;
+  snap.library_games = cached_library_games_;
+  snap.inbox_packs = cached_inbox_packs_;
+  snap.inbox_validation = cached_inbox_validation_;
+  snap.knowledge_import = cached_import_state_;
+  snap.knowledge_spoiler_level = knowledge_config_.max_spoiler_level;
+  snap.knowledge_inbox_dir = platform_.paths().knowledge_inbox_dir();
+  snap.knowledge_last_action_message = knowledge_last_action_message_;
+  snap.knowledge_last_action_error = knowledge_last_action_error_;
   return snap;
 }
 
@@ -1161,9 +1461,11 @@ orbit::MultimodalInferenceResult OrbitApp::ask_with_visual_context_full(
     mm = multimodal_.get();
     kb_builder = knowledge_ctx_builder_.get();
     kb_cfg = knowledge_config_;
-    if (game_notes_->active_game() != nullptr) {
-      active_game_id = game_notes_->active_game()->id;
-    }
+    active_game_id = !active_game_id_.empty()
+                         ? active_game_id_
+                         : (game_notes_ && game_notes_->active_game() != nullptr
+                                ? game_notes_->active_game()->id
+                                : std::string());
     // Static text-only system prompt + text-only history preserves patch 0104 prefix KV cache.
     sys_prompt = orbit::build_system_prompt(
         conversation_->personality(), conversation_->memories(),
@@ -1310,15 +1612,18 @@ bool OrbitApp::write_status_file(std::string& error_out) const {
 }
 
 void OrbitApp::shutdown() {
-  if (!initialized_.load() && !worker_active_.load() && !lan_ingest_.is_running()) {
+  if (!initialized_.load() && !worker_active_.load() && !import_worker_active_.load() &&
+      !lan_ingest_.is_running()) {
     return;
   }
   shutting_down_.store(true);
+  cancel_knowledge_import();
   observation_.stop();
   scheduler_.cancel_active_background("shutdown");
   lan_ingest_.stop();
   visual_buffer_.disable();
   join_worker_if_needed();
+  join_import_worker_if_needed();
 
   std::lock_guard<std::mutex> turn_lock(turn_mutex_);
   std::lock_guard<std::mutex> lock(mutex_);
@@ -1353,8 +1658,21 @@ void OrbitApp::join_worker_if_needed() {
   worker_active_.store(false);
 }
 
+void OrbitApp::join_import_worker_if_needed() {
+  if (import_worker_) {
+    import_worker_->join();
+    import_worker_.reset();
+  }
+  import_worker_active_.store(false);
+}
+
 void OrbitApp::set_status_banner_locked(const std::string& banner) {
   status_banner_ = banner;
+}
+
+void OrbitApp::set_knowledge_action_message_locked(const std::string& msg, bool is_error) {
+  knowledge_last_action_message_ = msg;
+  knowledge_last_action_error_ = is_error;
 }
 
 void OrbitApp::refresh_snapshot_locked() {
@@ -1375,11 +1693,28 @@ void OrbitApp::refresh_snapshot_locked() {
     cached_visible_messages_.clear();
   }
   if (game_notes_) {
-    cached_games_count_ = game_notes_->games().size();
-    cached_active_game_title_ =
-        game_notes_->active_game() != nullptr ? game_notes_->active_game()->title : std::string();
+    cached_games_count_ = std::max(game_notes_->games().size(), cached_library_games_.size());
+    if (!active_game_id_.empty()) {
+      if (const auto* gp = game_notes_->find_game(active_game_id_); gp != nullptr) {
+        cached_active_game_title_ = gp->title;
+      } else {
+        std::string found_title = active_game_id_;
+        for (const auto& entry : cached_library_games_) {
+          if (entry.game_id == active_game_id_ && !entry.display_name.empty()) {
+            found_title = entry.display_name;
+            break;
+          }
+        }
+        cached_active_game_title_ = found_title;
+      }
+    } else if (game_notes_->active_game() != nullptr) {
+      active_game_id_ = game_notes_->active_game()->id;
+      cached_active_game_title_ = game_notes_->active_game()->title;
+    } else {
+      cached_active_game_title_.clear();
+    }
   } else {
-    cached_games_count_ = 0;
+    cached_games_count_ = cached_library_games_.size();
     cached_active_game_title_.clear();
   }
 }
@@ -1387,6 +1722,7 @@ void OrbitApp::refresh_snapshot_locked() {
 void OrbitApp::set_knowledge_context_config(const orbit::KnowledgeContextConfig& cfg) {
   std::lock_guard<std::mutex> lock(mutex_);
   knowledge_config_ = cfg;
+  config_.knowledge_max_spoiler = orbit::to_string(cfg.max_spoiler_level);
 }
 
 orbit::KnowledgeContextConfig OrbitApp::knowledge_context_config() const {
@@ -1402,10 +1738,13 @@ void OrbitApp::refresh_active_game_knowledge_status() {
 void OrbitApp::refresh_knowledge_status_locked() {
   cached_knowledge_status_ = "none";
   cached_knowledge_entry_count_ = 0;
-  if (!knowledge_store_ || !game_notes_ || game_notes_->active_game() == nullptr) {
+  std::string gid = active_game_id_;
+  if (gid.empty() && game_notes_ && game_notes_->active_game() != nullptr) {
+    gid = game_notes_->active_game()->id;
+  }
+  if (!knowledge_store_ || gid.empty()) {
     return;
   }
-  const std::string& gid = game_notes_->active_game()->id;
   if (!orbit::is_valid_game_id(gid)) {
     cached_knowledge_status_ = "none";
     return;
@@ -1430,6 +1769,685 @@ void OrbitApp::refresh_knowledge_status_locked() {
   } else {
     cached_knowledge_status_ = "unavailable";
   }
+}
+
+void OrbitApp::refresh_game_library_locked() {
+  cached_library_games_.clear();
+  if (!knowledge_store_) return;
+  std::vector<orbit::KnowledgeRegistryEntry> entries;
+  if (!knowledge_store_->list_games(entries).ok) {
+    return;
+  }
+  const std::string kroot = knowledge_store_->knowledge_root();
+  orbit::KnowledgeRetrieverStatus rst;
+  if (knowledge_retriever_) {
+    rst = knowledge_retriever_->status();
+  }
+  cached_library_games_.reserve(entries.size());
+  for (const auto& reg_entry : entries) {
+    GameLibraryEntryView v;
+    v.game_id = reg_entry.game_id;
+    v.display_name = reg_entry.display_name.empty() ? reg_entry.game_id : reg_entry.display_name;
+    v.content_version = reg_entry.content_version;
+    v.entry_count = reg_entry.entry_count;
+    v.storage_bytes = reg_entry.storage_bytes;
+    v.updated_at_ms = reg_entry.updated_at_ms;
+    v.manifest_status = reg_entry.status;
+    v.is_active = (!active_game_id_.empty() && active_game_id_ == reg_entry.game_id);
+
+    orbit::GameKnowledgeManifest manifest;
+    std::string entries_sha;
+    if (knowledge_store_->get_manifest(reg_entry.game_id, manifest).ok) {
+      if (!manifest.display_name.empty()) v.display_name = manifest.display_name;
+      v.platform = manifest.platform;  // Left empty if pack did not supply one.
+      if (!manifest.content_version.empty()) v.content_version = manifest.content_version;
+      v.entry_count = manifest.entry_count;
+      v.storage_bytes = manifest.storage_bytes;
+      v.updated_at_ms = manifest.updated_at_ms;
+      v.manifest_status = manifest.status;
+      entries_sha = manifest.entries_sha256;
+    }
+
+    inspect_disk_index_status(kroot, reg_entry.game_id, entries_sha, v.entry_count,
+                              v.index_disk_bytes, v.index_status);
+    if (rst.initialized && rst.active_game_id == reg_entry.game_id && rst.index_stale) {
+      v.index_status = "stale";
+    }
+    cached_library_games_.push_back(std::move(v));
+  }
+  std::sort(cached_library_games_.begin(), cached_library_games_.end(),
+            [](const GameLibraryEntryView& a, const GameLibraryEntryView& b) {
+              if (a.is_active != b.is_active) return a.is_active;
+              return lower_copy(a.display_name) < lower_copy(b.display_name);
+            });
+  if (game_notes_) {
+    cached_games_count_ = std::max(game_notes_->games().size(), cached_library_games_.size());
+  } else {
+    cached_games_count_ = cached_library_games_.size();
+  }
+}
+
+void OrbitApp::scan_knowledge_inbox_locked() {
+  cached_inbox_packs_.clear();
+  const std::string inbox_dir = platform_.paths().knowledge_inbox_dir();
+  if (inbox_dir.empty()) return;
+
+  int dflags = O_RDONLY | O_NONBLOCK;
+#ifdef O_DIRECTORY
+  dflags |= O_DIRECTORY;
+#endif
+#ifdef O_NOFOLLOW
+  dflags |= O_NOFOLLOW;
+#endif
+  const int dfd = ::open(inbox_dir.c_str(), dflags);
+  if (dfd < 0) {
+    return;
+  }
+  DIR* dir = ::fdopendir(dfd);
+  if (!dir) {
+    ::close(dfd);
+    return;
+  }
+  while (struct dirent* ent = ::readdir(dir)) {
+    const std::string name = ent->d_name;
+    if (!is_safe_inbox_filename(name)) continue;
+    const std::string full = join_path_simple(inbox_dir, name);
+    std::uint64_t fsize = 0;
+    if (!safe_stat_regular_file(full, &fsize)) continue;  // Rejects symlinks, dirs, special files.
+    InboxPackItem item;
+    item.filename = name;
+    item.full_path = full;
+    item.size_bytes = fsize;
+    item.supported_format = detect_pack_format(name, item.format, item.format_label);
+    cached_inbox_packs_.push_back(std::move(item));
+  }
+  ::closedir(dir);
+  std::sort(cached_inbox_packs_.begin(), cached_inbox_packs_.end(),
+            [](const InboxPackItem& a, const InboxPackItem& b) {
+              return lower_copy(a.filename) < lower_copy(b.filename);
+            });
+}
+
+void OrbitApp::refresh_game_library() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!initialized_.load()) return;
+  refresh_knowledge_status_locked();
+  refresh_game_library_locked();
+  scan_knowledge_inbox_locked();
+  refresh_snapshot_locked();
+}
+
+std::vector<InboxPackItem> OrbitApp::scan_knowledge_inbox() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!initialized_.load()) return {};
+  scan_knowledge_inbox_locked();
+  return cached_inbox_packs_;
+}
+
+InboxValidationView OrbitApp::validate_inbox_pack(const std::string& filename,
+                                                    const std::string& fallback_game_id,
+                                                    const std::string& fallback_display_name) {
+  InboxValidationView view;
+  view.has_result = true;
+  view.filename = filename;
+
+  if (!initialized_.load() || !knowledge_importer_ || !knowledge_store_) {
+    view.status = InboxPackStatus::Invalid;
+    view.summary = "Knowledge subsystem is not initialized";
+    view.errors.push_back(view.summary);
+    return view;
+  }
+  if (is_knowledge_import_active()) {
+    view.status = InboxPackStatus::Invalid;
+    view.summary = "Another knowledge import is currently in progress";
+    view.errors.push_back(view.summary);
+    return view;
+  }
+  if (!is_safe_inbox_filename(filename)) {
+    view.status = InboxPackStatus::Invalid;
+    view.summary = "Unsafe or invalid pack filename";
+    view.errors.push_back(view.summary);
+    std::lock_guard<std::mutex> lock(mutex_);
+    cached_inbox_validation_ = view;
+    set_knowledge_action_message_locked(view.summary, true);
+    return view;
+  }
+
+  orbit::KnowledgeImportFormat fmt = orbit::KnowledgeImportFormat::Auto;
+  std::string fmt_label;
+  if (!detect_pack_format(filename, fmt, fmt_label)) {
+    view.status = InboxPackStatus::UnsupportedFormat;
+    view.summary = "Unsupported pack format: " + fmt_label;
+    view.errors.push_back("Supported formats: .json, .jsonl, .ndjson, .md, .markdown, .txt, .text");
+    std::lock_guard<std::mutex> lock(mutex_);
+    cached_inbox_validation_ = view;
+    set_knowledge_action_message_locked(view.summary, true);
+    return view;
+  }
+
+  const std::string inbox_dir = platform_.paths().knowledge_inbox_dir();
+  const std::string full_path = join_path_simple(inbox_dir, filename);
+
+  orbit::KnowledgeImportRequest req;
+  req.platform.clear();
+  req.input_path = full_path;
+  req.allowed_root_dir = inbox_dir;
+  req.format = fmt;
+  req.validate_only = true;
+  req.allow_update = true;  // Inspect metadata even if game already exists.
+  if (fmt != orbit::KnowledgeImportFormat::JsonPack) {
+    req.game_id = fallback_game_id.empty() ? derive_fallback_game_id(filename) : fallback_game_id;
+    req.display_name =
+        fallback_display_name.empty() ? derive_fallback_display_name(filename) : fallback_display_name;
+    req.content_version = "1.0.0";
+  }
+
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    cached_import_state_.phase = KnowledgeImportUiPhase::Validating;
+    cached_import_state_.filename = filename;
+    cached_import_state_.message = "Validating " + filename + "...";
+    cached_import_state_.errors.clear();
+  }
+
+  const auto res = knowledge_importer_->validate_pack(req);
+  view.game_id = res.game_id;
+  view.display_name = req.display_name;
+  view.content_version = res.content_version;
+  view.description = res.description;
+  view.entry_count = res.entries_imported;
+  view.chunks_created = res.chunks_created;
+  view.staged_bytes = res.staged_bytes;
+  view.duplicate_count = res.duplicate_count;
+  view.input_sha256 = res.input_sha256;
+
+  if (!res.ok) {
+    view.status = InboxPackStatus::Invalid;
+    view.summary = res.summary.empty() ? "Validation failed" : res.summary;
+    for (const auto& e : res.errors) {
+      view.errors.push_back(format_import_error(e));
+    }
+  } else {
+    orbit::GameKnowledgeManifest existing;
+    const auto ex = knowledge_store_->get_manifest(res.game_id, existing);
+    if (ex.ok) {
+      view.existing_game = true;
+      view.existing_version = existing.content_version;
+      if (view.display_name.empty()) view.display_name = existing.display_name;
+      const bool same_input =
+          !existing.input_sha256.empty() && !res.input_sha256.empty() &&
+          existing.input_sha256 == res.input_sha256;
+      const bool same_entries =
+          !existing.entries_sha256.empty() && existing.entries_sha256 == res.entries_sha256;
+      if (same_input || same_entries) {
+        view.status = InboxPackStatus::DuplicatePack;
+        view.summary = "Identical pack already installed for " + res.game_id;
+      } else {
+        view.status = InboxPackStatus::UpdateAvailable;
+        view.summary = "Existing game found; explicit update confirmation required";
+      }
+    } else {
+      view.status = InboxPackStatus::Valid;
+      view.summary = "Valid pack ready to import (" + std::to_string(res.entries_imported) + " entries)";
+    }
+  }
+
+  std::lock_guard<std::mutex> lock(mutex_);
+  cached_inbox_validation_ = view;
+  if (cached_import_state_.phase == KnowledgeImportUiPhase::Validating) {
+    cached_import_state_.phase = KnowledgeImportUiPhase::Idle;
+    cached_import_state_.message.clear();
+  }
+  set_knowledge_action_message_locked(view.summary, view.status == InboxPackStatus::Invalid ||
+                                                        view.status == InboxPackStatus::UnsupportedFormat);
+  return view;
+}
+
+orbit::KnowledgeImportResult OrbitApp::import_inbox_pack_sync(
+    const std::string& filename,
+    bool allow_update,
+    const std::string& fallback_game_id,
+    const std::string& fallback_display_name) {
+  orbit::KnowledgeImportResult fail;
+  fail.final_stage = orbit::KnowledgeImportStage::Failed;
+
+  if (!initialized_.load() || !knowledge_importer_ || !knowledge_store_) {
+    fail.primary_error = orbit::KnowledgeImportErrorCode::InvalidRequest;
+    fail.summary = "Knowledge subsystem is not initialized";
+    return fail;
+  }
+  if (!is_safe_inbox_filename(filename)) {
+    fail.primary_error = orbit::KnowledgeImportErrorCode::PathUnsafe;
+    fail.summary = "Unsafe or invalid pack filename";
+    std::lock_guard<std::mutex> lock(mutex_);
+    cached_import_state_.phase = KnowledgeImportUiPhase::Failed;
+    cached_import_state_.filename = filename;
+    cached_import_state_.message = fail.summary;
+    cached_import_state_.errors = {fail.summary};
+    set_knowledge_action_message_locked(fail.summary, true);
+    return fail;
+  }
+  if (resources_.pressure_level() == orbit::PressureLevel::Critical) {
+    fail.aborted_memory_pressure = true;
+    fail.primary_error = orbit::KnowledgeImportErrorCode::MemoryPressure;
+    fail.summary = "Import deferred under critical memory pressure";
+    std::lock_guard<std::mutex> lock(mutex_);
+    cached_import_state_.phase = KnowledgeImportUiPhase::Failed;
+    cached_import_state_.filename = filename;
+    cached_import_state_.message = fail.summary;
+    cached_import_state_.errors = {fail.summary};
+    set_knowledge_action_message_locked(fail.summary, true);
+    return fail;
+  }
+
+  orbit::KnowledgeImportFormat fmt = orbit::KnowledgeImportFormat::Auto;
+  std::string fmt_label;
+  if (!detect_pack_format(filename, fmt, fmt_label)) {
+    fail.primary_error = orbit::KnowledgeImportErrorCode::UnsupportedFormat;
+    fail.summary = "Unsupported pack format: " + fmt_label;
+    std::lock_guard<std::mutex> lock(mutex_);
+    cached_import_state_.phase = KnowledgeImportUiPhase::Failed;
+    cached_import_state_.filename = filename;
+    cached_import_state_.message = fail.summary;
+    cached_import_state_.errors = {fail.summary};
+    set_knowledge_action_message_locked(fail.summary, true);
+    return fail;
+  }
+
+  const std::string inbox_dir = platform_.paths().knowledge_inbox_dir();
+  const std::string full_path = join_path_simple(inbox_dir, filename);
+
+  auto cancel_flag = std::make_shared<std::atomic<bool>>(false);
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    import_cancel_flag_ = cancel_flag;
+    cached_import_state_ = KnowledgeImportUiState{};
+    cached_import_state_.phase = KnowledgeImportUiPhase::Importing;
+    cached_import_state_.filename = filename;
+    cached_import_state_.stage = orbit::KnowledgeImportStage::ValidatingFile;
+    cached_import_state_.message = "Importing " + filename + "...";
+  }
+
+  orbit::KnowledgeImportRequest req;
+  req.platform.clear();
+  req.input_path = full_path;
+  req.allowed_root_dir = inbox_dir;
+  req.format = fmt;
+  req.allow_update = allow_update;
+  req.validate_only = false;
+  req.cancel_flag = cancel_flag;
+  if (fmt != orbit::KnowledgeImportFormat::JsonPack) {
+    req.game_id = fallback_game_id.empty() ? derive_fallback_game_id(filename) : fallback_game_id;
+    req.display_name =
+        fallback_display_name.empty() ? derive_fallback_display_name(filename) : fallback_display_name;
+    req.content_version = "1.0.0";
+  }
+  req.on_progress = [this](const orbit::KnowledgeImportProgress& p) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    cached_import_state_.stage = p.stage;
+    cached_import_state_.bytes_processed = p.bytes_processed;
+    cached_import_state_.total_bytes = p.total_bytes;
+    cached_import_state_.entries_processed = p.entries_processed;
+  };
+
+  const auto res = knowledge_importer_->import_pack(req);
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    import_cancel_flag_.reset();
+    cached_import_state_.filename = filename;
+    cached_import_state_.game_id = res.game_id;
+    cached_import_state_.stage = res.final_stage;
+    cached_import_state_.bytes_processed = res.bytes_read;
+    cached_import_state_.entries_processed = res.entries_imported;
+    cached_import_state_.updated_existing = res.updated_existing;
+    cached_import_state_.index_invalidated = res.index_invalidated;
+    cached_import_state_.errors.clear();
+    for (const auto& e : res.errors) {
+      cached_import_state_.errors.push_back(format_import_error(e));
+    }
+    if (res.cancelled) {
+      cached_import_state_.phase = KnowledgeImportUiPhase::Cancelled;
+      cached_import_state_.message = "Import cancelled; existing data unchanged";
+      set_knowledge_action_message_locked(cached_import_state_.message, false);
+    } else if (res.ok) {
+      cached_import_state_.phase = KnowledgeImportUiPhase::Completed;
+      cached_import_state_.message =
+          (res.updated_existing ? "Updated " : "Imported ") + res.game_id + " (" +
+          std::to_string(res.entries_imported) + " entries)";
+      set_knowledge_action_message_locked(cached_import_state_.message, false);
+      cached_inbox_validation_ = InboxValidationView{};
+    } else {
+      cached_import_state_.phase = KnowledgeImportUiPhase::Failed;
+      cached_import_state_.message =
+          res.summary.empty() ? "Knowledge pack import failed" : res.summary;
+      set_knowledge_action_message_locked(cached_import_state_.message, true);
+    }
+    refresh_knowledge_status_locked();
+    refresh_game_library_locked();
+    scan_knowledge_inbox_locked();
+    refresh_snapshot_locked();
+  }
+  if (res.ok) {
+    platform_.log("knowledge import ok: game=" + res.game_id +
+                  " entries=" + std::to_string(res.entries_imported) +
+                  " updated=" + (res.updated_existing ? "yes" : "no"));
+  } else if (res.cancelled) {
+    platform_.log("knowledge import cancelled: file=" + filename);
+  } else {
+    platform_.log("knowledge import failed: file=" + filename + " err=" + res.summary);
+  }
+  return res;
+}
+
+bool OrbitApp::start_inbox_pack_import(const std::string& filename,
+                                       bool allow_update,
+                                       std::string& error_out,
+                                       const std::string& fallback_game_id,
+                                       const std::string& fallback_display_name) {
+  if (!initialized_.load() || shutting_down_.load()) {
+    error_out = "ORBIT core is not active";
+    return false;
+  }
+  if (!is_safe_inbox_filename(filename)) {
+    error_out = "Unsafe or invalid pack filename";
+    return false;
+  }
+  if (resources_.pressure_level() == orbit::PressureLevel::Critical) {
+    error_out = "Import deferred under critical memory pressure";
+    return false;
+  }
+  if (import_worker_active_.load() && !is_knowledge_import_active()) {
+    join_import_worker_if_needed();
+  }
+  if (is_knowledge_import_active()) {
+    error_out = "A knowledge import is already in progress";
+    return false;
+  }
+  join_import_worker_if_needed();
+  import_worker_ = std::make_unique<WorkerState>();
+  import_worker_active_.store(true);
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    cached_import_state_.phase = KnowledgeImportUiPhase::Importing;
+    cached_import_state_.filename = filename;
+    cached_import_state_.message = "Starting import for " + filename + "...";
+    cached_import_state_.errors.clear();
+  }
+  const bool started = import_worker_->start(
+      [this, filename, allow_update, fallback_game_id, fallback_display_name]() {
+        (void)import_inbox_pack_sync(filename, allow_update, fallback_game_id, fallback_display_name);
+        import_worker_active_.store(false);
+      });
+  if (!started) {
+    import_worker_.reset();
+    import_worker_active_.store(false);
+    error_out = "Failed to start knowledge import worker thread";
+    std::lock_guard<std::mutex> lock(mutex_);
+    cached_import_state_.phase = KnowledgeImportUiPhase::Failed;
+    cached_import_state_.message = error_out;
+    return false;
+  }
+  return true;
+}
+
+void OrbitApp::cancel_knowledge_import() {
+  std::shared_ptr<std::atomic<bool>> flag;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    flag = import_cancel_flag_;
+    if (cached_import_state_.phase == KnowledgeImportUiPhase::Importing ||
+        cached_import_state_.phase == KnowledgeImportUiPhase::Validating) {
+      cached_import_state_.phase = KnowledgeImportUiPhase::Cancelling;
+      cached_import_state_.message = "Cancelling import...";
+    }
+  }
+  if (flag) flag->store(true);
+  if (knowledge_importer_) {
+    knowledge_importer_->cancel_active_import();
+  }
+}
+
+bool OrbitApp::is_knowledge_import_active() const {
+  if (knowledge_importer_ && knowledge_importer_->is_import_active()) return true;
+  return import_worker_active_.load();
+}
+
+GameKnowledgeDetailView OrbitApp::inspect_game_details(const std::string& game_id) const {
+  GameKnowledgeDetailView detail;
+  if (!initialized_.load() || !knowledge_store_ || !orbit::is_valid_game_id(game_id)) {
+    return detail;
+  }
+  orbit::GameKnowledgeManifest manifest;
+  if (!knowledge_store_->get_manifest(game_id, manifest).ok) {
+    return detail;
+  }
+  detail.found = true;
+  detail.summary.game_id = manifest.game_id;
+  detail.summary.display_name =
+      manifest.display_name.empty() ? manifest.game_id : manifest.display_name;
+  detail.summary.platform = manifest.platform;
+  detail.summary.content_version = manifest.content_version;
+  detail.summary.entry_count = manifest.entry_count;
+  detail.summary.storage_bytes = manifest.storage_bytes;
+  detail.summary.updated_at_ms = manifest.updated_at_ms;
+  detail.summary.manifest_status = manifest.status;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    detail.summary.is_active = (!active_game_id_.empty() && active_game_id_ == game_id);
+  }
+  detail.source = manifest.source;
+  detail.license = manifest.license;
+  detail.entries_sha256 = manifest.entries_sha256;
+
+  std::set<std::string> cat_set;
+  std::set<std::string> tag_set;
+  for (auto c : manifest.categories) {
+    cat_set.insert(orbit::to_string(c));
+  }
+  for (const auto& t : manifest.tags) {
+    if (!t.empty() && tag_set.size() < 24) tag_set.insert(t);
+  }
+
+  // Stream entries in bounded 64-entry batches to compute spoiler/category/tag distribution
+  // without loading the entire game knowledge file into RAM.
+  if (manifest.entry_count > 0 && manifest.status == orbit::ManifestStatus::Ready) {
+    orbit::KnowledgeReadOptions opts;
+    opts.max_entries = orbit::kDefaultReadBatchEntries;
+    opts.start_offset = 0;
+    opts.verify_hashes = false;
+    std::size_t batches = 0;
+    while (batches < 256) {
+      ++batches;
+      const auto rr = knowledge_store_->read_entries(game_id, opts);
+      if (!rr.result.ok) {
+        detail.metadata_healthy = false;
+        detail.last_error = rr.result.error;
+        break;
+      }
+      for (const auto& e : rr.entries) {
+        cat_set.insert(orbit::to_string(e.category));
+        for (const auto& t : e.tags) {
+          if (!t.empty() && tag_set.size() < 24) tag_set.insert(t);
+        }
+        switch (e.spoiler_level) {
+          case orbit::SpoilerLevel::None: ++detail.spoilers.none_count; break;
+          case orbit::SpoilerLevel::Mid:  ++detail.spoilers.mid_count; break;
+          case orbit::SpoilerLevel::Late: ++detail.spoilers.late_count; break;
+        }
+      }
+      if (!rr.has_more || rr.next_offset <= opts.start_offset) break;
+      opts.start_offset = rr.next_offset;
+    }
+  }
+  detail.categories.assign(cat_set.begin(), cat_set.end());
+  detail.tags.assign(tag_set.begin(), tag_set.end());
+
+  orbit::KnowledgeStorageMetadata meta;
+  if (knowledge_store_->get_metadata(game_id, meta).ok) {
+    detail.entries_bytes = meta.entries_bytes;
+    detail.manifest_bytes = meta.manifest_bytes;
+    detail.total_bytes = meta.total_bytes;
+    detail.metadata_healthy = detail.metadata_healthy && meta.healthy;
+    detail.corrupt_records = meta.corrupt_records_detected;
+    detail.last_verified_ms = meta.last_verified_ms;
+    if (detail.last_error.empty()) detail.last_error = meta.last_error;
+  } else {
+    detail.total_bytes = manifest.storage_bytes;
+  }
+
+  inspect_disk_index_status(knowledge_store_->knowledge_root(), game_id, manifest.entries_sha256,
+                            manifest.entry_count, detail.summary.index_disk_bytes,
+                            detail.summary.index_status);
+  if (knowledge_retriever_) {
+    const auto rst = knowledge_retriever_->status();
+    if (rst.initialized && rst.active_game_id == game_id) {
+      detail.index_loaded_in_ram = rst.index_loaded;
+      if (rst.index_stale) detail.summary.index_status = "stale";
+    }
+  }
+  return detail;
+}
+
+bool OrbitApp::rebuild_game_index(const std::string& game_id, std::string& error_out) {
+  if (!initialized_.load() || !knowledge_retriever_ || !knowledge_store_) {
+    error_out = "Knowledge subsystem is not initialized";
+    return false;
+  }
+  if (!orbit::is_valid_game_id(game_id)) {
+    error_out = "Invalid game ID: " + game_id;
+    return false;
+  }
+  if (busy_.load()) {
+    error_out = "Cannot rebuild knowledge index while inference is active";
+    std::lock_guard<std::mutex> lock(mutex_);
+    set_knowledge_action_message_locked(error_out, true);
+    return false;
+  }
+  if (is_knowledge_import_active()) {
+    error_out = "Cannot rebuild knowledge index while an import is running";
+    std::lock_guard<std::mutex> lock(mutex_);
+    set_knowledge_action_message_locked(error_out, true);
+    return false;
+  }
+  const auto pressure = resources_.pressure_level();
+  if (pressure == orbit::PressureLevel::Critical) {
+    error_out = "Index rebuild deferred under critical memory pressure";
+    std::lock_guard<std::mutex> lock(mutex_);
+    set_knowledge_action_message_locked(error_out, true);
+    return false;
+  }
+
+  std::string current_active;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    current_active = active_game_id_;
+  }
+
+  const auto res = knowledge_retriever_->build_or_load_index(game_id, /*force_rebuild=*/true);
+  if (!res.ok) {
+    error_out = res.error.empty() ? "Index rebuild failed" : res.error;
+    std::lock_guard<std::mutex> lock(mutex_);
+    set_knowledge_action_message_locked(error_out, true);
+    refresh_game_library_locked();
+    return false;
+  }
+
+  // Keep only the active game's index resident in RAM.
+  if (game_id != current_active) {
+    knowledge_retriever_->clear_active_game();
+  }
+
+  std::lock_guard<std::mutex> lock(mutex_);
+  set_knowledge_action_message_locked("Index rebuilt for " + game_id, false);
+  refresh_knowledge_status_locked();
+  refresh_game_library_locked();
+  refresh_snapshot_locked();
+  platform_.log("knowledge index rebuilt: game=" + game_id);
+  return true;
+}
+
+bool OrbitApp::remove_game_knowledge(const std::string& game_id,
+                                     bool confirmed,
+                                     std::string& error_out) {
+  if (!confirmed) {
+    error_out = "Explicit confirmation required before removing a game and its knowledge";
+    return false;
+  }
+  if (!initialized_.load() || !knowledge_store_) {
+    error_out = "Knowledge subsystem is not initialized";
+    return false;
+  }
+  if (!orbit::is_valid_game_id(game_id)) {
+    error_out = "Invalid game ID: " + game_id;
+    return false;
+  }
+  if (is_knowledge_import_active()) {
+    error_out = "Cannot remove a game while an import is running";
+    std::lock_guard<std::mutex> lock(mutex_);
+    set_knowledge_action_message_locked(error_out, true);
+    return false;
+  }
+
+  std::lock_guard<std::mutex> turn_lock(turn_mutex_);
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (knowledge_retriever_) {
+      const auto rst = knowledge_retriever_->status();
+      if (rst.initialized && rst.active_game_id == game_id) {
+        knowledge_retriever_->clear_active_game();
+      }
+    }
+    if (active_game_id_ == game_id) {
+      active_game_id_.clear();
+      cached_active_game_title_.clear();
+      last_retrieved_refs_ = 0;
+      last_retrieval_skipped_ = false;
+      last_retrieval_reason_.clear();
+      if (game_notes_ && game_notes_->active_game() != nullptr &&
+          game_notes_->active_game()->id == game_id) {
+        game_notes_->clear_active_game();
+      }
+    }
+  }
+
+  const auto rm = knowledge_store_->remove_game(game_id);
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!rm.ok) {
+    error_out = rm.error.empty() ? "Failed to remove game knowledge" : rm.error;
+    set_knowledge_action_message_locked(error_out, true);
+    refresh_knowledge_status_locked();
+    refresh_game_library_locked();
+    refresh_snapshot_locked();
+    return false;
+  }
+  set_knowledge_action_message_locked("Removed game knowledge: " + game_id, false);
+  refresh_knowledge_status_locked();
+  refresh_game_library_locked();
+  refresh_snapshot_locked();
+  platform_.log("knowledge removed: game=" + game_id);
+  return true;
+}
+
+orbit::SpoilerLevel OrbitApp::spoiler_level() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return knowledge_config_.max_spoiler_level;
+}
+
+bool OrbitApp::set_spoiler_level(orbit::SpoilerLevel level, std::string& error_out) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!initialized_.load()) {
+    error_out = "ORBIT core is not initialized";
+    return false;
+  }
+  knowledge_config_.max_spoiler_level = level;
+  config_.knowledge_max_spoiler = orbit::to_string(level);
+  const bool ok = save_config_without_secret_locked(error_out);
+  set_knowledge_action_message_locked(
+      ok ? ("Spoiler filter updated: " + std::string(orbit::to_string(level))) : error_out, !ok);
+  if (ok) {
+    platform_.log("knowledge spoiler filter updated: " + std::string(orbit::to_string(level)));
+  }
+  return ok;
 }
 
 void OrbitApp::emit_core_state(orbit::CoreState state) {

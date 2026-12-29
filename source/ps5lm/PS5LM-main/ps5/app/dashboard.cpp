@@ -2,9 +2,10 @@
 //
 // ORBIT's native PS5 screen. Dark obsidian canvas with restrained cyan/blue
 // accents, a geometric ORBIT core emblem reacting strictly to live runtime
-// state, and seven dock pages: Home, Chat, Models, Memory, Settings, Console,
-// and API. All conversation, streaming, memory, and tone state flows directly
-// from OrbitApp; no second runtime or conversation manager is created here.
+// state, and eight dock pages: Home, Chat, Library, Models, Memory, Settings,
+// Console, and API. All conversation, streaming, memory, game library, and
+// tone state flows directly from OrbitApp; no second runtime or knowledge
+// manager is created here.
 #include "dashboard.hpp"
 #include "orbit_ui_state.hpp"
 #include "suggested.hpp"
@@ -52,7 +53,7 @@ const Color kBlack   = Color::rgb(0x000000);
 constexpr float kLeft = 96.0f, kRight = 1824.0f;
 constexpr float kTitleY = 182.0f;                 // page titles' baseline
 constexpr float kDockY = 966.0f;                  // the dock's top edge
-constexpr float kDockPitch = 132.0f;              // fits 7 tabs well clear of bottom-right hints
+constexpr float kDockPitch = 114.0f;              // fits 8 tabs clear of bottom-right hints
 constexpr float kRailW = 330.0f, kRailPitch = 76.0f, kRailH = 64.0f;
 constexpr float kListX = 486.0f, kListY = 236.0f, kRowPitch = 92.0f, kRowH = 80.0f;
 constexpr int   kVisibleRows = 7;
@@ -60,7 +61,7 @@ constexpr float kTau = 6.2831853f;
 constexpr const char * kDash = "\xE2\x80\x93";  // an en dash: nothing to show
 
 constexpr const char * kPageNames[Dashboard::kPages] = {
-    "Home", "Chat", "Models", "Memory", "Settings", "Console", "API"
+    "Home", "Chat", "Library", "Models", "Memory", "Settings", "Console", "API"
 };
 constexpr const char * kSectionNames[Dashboard::kSections] = { "On this PS5", "Suggested", "Search", "Downloads" };
 
@@ -71,7 +72,7 @@ constexpr int          kMarketChipCount = 7;
 
 // ---- Settings -------------------------------------------------------------------
 
-enum class Setting : int { orbit_tone, orbit_endpoint, orbit_storage,
+enum class Setting : int { orbit_tone, orbit_spoiler, orbit_endpoint, orbit_storage,
                            obs_status, obs_frames, obs_timestamps, obs_interval, obs_start, obs_pause_resume, obs_stop,
                            auto_load, default_model, ctx_cap, kv_type, disk_cache, disk_cache_mib,
                            sounds, tools, introspect, scratch_limit, clear_scratch, download_dir, api_key,
@@ -92,9 +93,10 @@ struct SettingCategory {
 constexpr SettingCategory kCategories[] = {
     { "ORBIT",
       { { Setting::orbit_tone, "Personality tone", "Applies to ORBIT replies and saves to orbit_config.json" },
+        { Setting::orbit_spoiler, "Spoiler filter", "Depends on pack spoiler metadata; applies to subsequent queries" },
         { Setting::orbit_endpoint, "Loopback runtime", "Internal llama-server endpoint owned by this application" },
         { Setting::orbit_storage, "Memory backend", "Persistent local JSON storage for chat and memories" } },
-      3 },
+      4 },
     { "Observation",
       { { Setting::obs_status, "Status", "Signal-only observation controller (no retail framebuffer capture)" },
         { Setting::obs_frames, "Frames", "Deduplication and coarse scene-change signal counters" },
@@ -334,6 +336,11 @@ void icon(gfx::DrawList & l, int page, float cx, float cy, Color c) {
             l.bordered_rect({ cx - 15, cy - 12, 30, 20 }, 6, Color::rgb(0).with_alpha(0), w, c);
             l.line(cx - 8, cy + 8, cx - 12, cy + 14, w, c);
             l.line(cx - 12, cy + 14, cx - 1, cy + 8, w, c);
+            break;
+        case Dashboard::kLibraryPage:
+            l.bordered_rect({ cx - 14, cy - 13, 12, 26 }, 2.5f, Color::rgb(0).with_alpha(0), 2.2f, c);
+            l.bordered_rect({ cx + 2, cy - 13, 12, 26 }, 2.5f, Color::rgb(0).with_alpha(0), 2.2f, c);
+            l.line(cx - 2, cy - 9, cx + 2, cy - 9, 2.0f, c);
             break;
         case Dashboard::kModelsPage: {
             const float r = 15, h = 13;
@@ -643,6 +650,7 @@ struct Choice {
     std::string label, note;
     Settings    value;
     std::string orbit_tone;
+    int         spoiler_level = -1;
     uint32_t    obs_interval_ms = 0;
     bool        current = false;
 };
@@ -651,25 +659,36 @@ std::vector<Choice> choices_of(const Settings & s, Setting id, const std::vector
                                const std::vector<Drive> & drives, const orbit::ps5::OrbitUiSnapshot & orbit) {
     std::vector<Choice> out;
     const auto add = [&](std::string label, std::string note, bool current, auto set) {
-        Choice c{ std::move(label), std::move(note), s, "", 0, current };
+        Choice c{ std::move(label), std::move(note), s, "", -1, 0, current };
         set(c.value);
         out.push_back(std::move(c));
     };
     switch (id) {
         case Setting::orbit_tone:
             for (const char * key : orbit_ui::kOrbitToneKeys) {
-                Choice c{ orbit_ui::tone_display_label(key), orbit_ui::tone_description(key), s, key, 0,
+                Choice c{ orbit_ui::tone_display_label(key), orbit_ui::tone_description(key), s, key, -1, 0,
                           orbit.tone == key };
                 out.push_back(std::move(c));
             }
             break;
+        case Setting::orbit_spoiler: {
+            const orbit::SpoilerLevel levels[] = {
+                orbit::SpoilerLevel::None, orbit::SpoilerLevel::Mid, orbit::SpoilerLevel::Late
+            };
+            for (auto lvl : levels) {
+                Choice c{ orbit_ui::spoiler_display_label(lvl), orbit_ui::spoiler_description(lvl), s, "",
+                          static_cast<int>(lvl), 0, orbit.knowledge_spoiler_level == lvl };
+                out.push_back(std::move(c));
+            }
+            break;
+        }
         case Setting::obs_interval:
             for (uint32_t ms : kObsIntervalSteps) {
                 const char * note = ms == 500 ? "Experimental 2 FPS target"
                                   : ms == 1000 ? "Experimental 1 FPS default"
                                   : ms == 2000 ? "Lower CPU / memory load (0.5 FPS)"
                                                : "Minimal polling (0.2 FPS)";
-                Choice c{ format("%u ms", ms), note, s, "", ms,
+                Choice c{ format("%u ms", ms), note, s, "", -1, ms,
                           orbit.observation_configured_interval_ms == ms };
                 out.push_back(std::move(c));
             }
@@ -824,6 +843,12 @@ void Dashboard::go_to(int page, ui::Feedback * feedback) {
     page_ = page;
     page_age_ = 0;
     memory_confirm_ = -1;
+    lib_.confirm_delete = false;
+    lib_.confirm_import = false;
+    lib_.confirm_update = false;
+    if (page == kLibraryPage) {
+        request_ = { Request::orbit_lib_refresh, "" };
+    }
     if (feedback) {
         feedback->play(Cue::tab);
     }
@@ -886,7 +911,8 @@ void Dashboard::update(const hui::InputFrame & raw, float dt, ui::Feedback & fee
     prompt_.keyboard.style.binding_glyphs = (input_mode_ == InputMode::controller);
 
     const hui::InputFrame none{};
-    const bool dialog = market_confirm_ || market_space_ || picker_ || report_dialog_ || storage_dialog_;
+    const bool dialog = market_confirm_ || market_space_ || picker_ || report_dialog_ || storage_dialog_ ||
+                        lib_.confirm_delete || lib_.confirm_import || lib_.confirm_update;
     hui::InputFrame input = busy() ? none : raw;  // busy: the screen says so, buttons wait
     age_ += dt;
     clock_ += dt;
@@ -945,6 +971,8 @@ void Dashboard::update(const hui::InputFrame & raw, float dt, ui::Feedback & fee
         update_home(input, feedback);
     } else if (page_ == kChatPage) {
         update_chat(input, feedback);
+    } else if (page_ == kLibraryPage) {
+        update_library(input, feedback);
     } else if (page_ == kModelsPage) {
         update_models(input, feedback);
     } else if (page_ == kMemoryPage) {
@@ -985,6 +1013,17 @@ void Dashboard::update(const hui::InputFrame & raw, float dt, ui::Feedback & fee
             target = kListY + (section_ == kSearch ? 72.0f : 0.0f) + (float) row * kRowPitch;
         } else {
             target = kListY + (float) row * kRailPitch;
+        }
+    } else if (page_ == kLibraryPage) {
+        if (lib_.in_list && !lib_.detail_open) {
+            const int count = lib_.section == 0 ? (int) orbit_.library_games.size() : (int) orbit_.inbox_packs.size();
+            const int cursor = lib_.section == 0 ? lib_.game_cursor : lib_.inbox_cursor;
+            const int first = orbit_ui::LibraryCursorState::first_visible(cursor, count, kVisibleRows);
+            target = kListY + (lib_.section == 1 ? 64.0f : 0.0f) + (float) std::max(0, cursor - first) * kRowPitch;
+        } else if (lib_.detail_open) {
+            target = kListY + 356.0f + (float) lib_detail_action_ * 64.0f;
+        } else {
+            target = kListY + (float) lib_.section * kRailPitch;
         }
     } else if (page_ == kMemoryPage) {
         const int count = (int) orbit_.memories.size();
@@ -1061,6 +1100,180 @@ void Dashboard::update_chat(const hui::InputFrame & input, ui::Feedback & feedba
         } else {
             request_ = { Request::orbit_ask, kOrbitQuickPrompts[demo_++ % kOrbitQuickCount] };
             chat_scroll_ = 0;
+            feedback.play(Cue::select);
+        }
+    }
+}
+
+void Dashboard::update_library(const hui::InputFrame & input, ui::Feedback & feedback) {
+    const int game_count = (int) orbit_.library_games.size();
+    const int inbox_count = (int) orbit_.inbox_packs.size();
+    lib_.clamp(game_count, inbox_count);
+
+    const bool import_active = orbit_.knowledge_import.phase == orbit::ps5::KnowledgeImportUiPhase::Importing ||
+                               orbit_.knowledge_import.phase == orbit::ps5::KnowledgeImportUiPhase::Validating ||
+                               orbit_.knowledge_import.phase == orbit::ps5::KnowledgeImportUiPhase::Cancelling;
+
+    // Explicit delete confirmation modal.
+    if (lib_.confirm_delete) {
+        if (input.is_pressed(Action::confirm) && game_count > 0) {
+            const auto & g = orbit_.library_games[(size_t) lib_.game_cursor];
+            request_ = { Request::orbit_lib_remove, g.game_id, 1, -1 };
+            lib_.confirm_delete = false;
+            lib_.detail_open = false;
+            feedback.play(Cue::select);
+        } else if (input.is_pressed(Action::back)) {
+            lib_.confirm_delete = false;
+            feedback.play(Cue::modal_close);
+        }
+        return;
+    }
+
+    // Explicit import / update confirmation modal.
+    if (lib_.confirm_import || lib_.confirm_update) {
+        if (input.is_pressed(Action::confirm) && inbox_count > 0) {
+            const auto & p = orbit_.inbox_packs[(size_t) lib_.inbox_cursor];
+            const int allow_update = lib_.confirm_update ? 1 : 0;
+            request_ = { Request::orbit_lib_import, p.filename, allow_update, -1 };
+            lib_.confirm_import = false;
+            lib_.confirm_update = false;
+            feedback.play(Cue::select);
+        } else if (input.is_pressed(Action::back)) {
+            lib_.confirm_import = false;
+            lib_.confirm_update = false;
+            feedback.play(Cue::modal_close);
+        }
+        return;
+    }
+
+    // Cancel active import with Triangle when in Inbox.
+    if (import_active && lib_.section == 1 && input.is_pressed(Action::north)) {
+        request_ = { Request::orbit_lib_cancel_import, "" };
+        feedback.play(Cue::select);
+        return;
+    }
+
+    // Per-game details view.
+    if (lib_.detail_open) {
+        if (input.is_pressed(Action::back)) {
+            lib_.detail_open = false;
+            feedback.play(Cue::back);
+            return;
+        }
+        if (input.nav == Direction::up || input.nav == Direction::down) {
+            const int next = std::clamp(lib_detail_action_ + (input.nav == Direction::down ? 1 : -1), 0, 3);
+            if (next != lib_detail_action_) {
+                lib_detail_action_ = next;
+                feedback.play(Cue::focus);
+            } else if (!input.nav_repeat) {
+                feedback.play(Cue::error);
+            }
+        }
+        if (input.is_pressed(Action::confirm) && game_count > 0) {
+            const auto & g = orbit_.library_games[(size_t) lib_.game_cursor];
+            if (lib_detail_action_ == 0) {
+                if (g.is_active) {
+                    request_ = { Request::orbit_lib_clear_active, "" };
+                } else {
+                    request_ = { Request::orbit_lib_activate, g.game_id };
+                }
+                feedback.play(Cue::select);
+            } else if (lib_detail_action_ == 1) {
+                request_ = { Request::orbit_lib_rebuild_index, g.game_id };
+                feedback.play(Cue::select);
+            } else if (lib_detail_action_ == 2) {
+                request_ = { Request::orbit_lib_inspect, g.game_id };
+                feedback.play(Cue::select);
+            } else {
+                lib_.confirm_delete = true;
+                feedback.play(Cue::modal_open);
+            }
+        }
+        return;
+    }
+
+    // Refresh library / inbox with Square.
+    if (input.is_pressed(Action::west)) {
+        request_ = { Request::orbit_lib_refresh, "" };
+        feedback.play(Cue::select);
+        return;
+    }
+
+    // Section rail focus (0 = Games, 1 = Inbox).
+    if (!lib_.in_list) {
+        if (input.nav == Direction::up || input.nav == Direction::down) {
+            const int prev = lib_.section;
+            if (input.nav == Direction::up) lib_.move_up(game_count, inbox_count);
+            else lib_.move_down(game_count, inbox_count);
+            feedback.play(lib_.section != prev ? Cue::focus : Cue::error);
+        } else if (input.nav == Direction::right || input.is_pressed(Action::confirm)) {
+            lib_.in_list = true;
+            feedback.play(Cue::select);
+        }
+        return;
+    }
+
+    if (input.is_pressed(Action::back) || input.nav == Direction::left) {
+        lib_.go_back();
+        feedback.play(Cue::back);
+        return;
+    }
+
+    if (input.nav == Direction::up || input.nav == Direction::down) {
+        const int prev = lib_.section == 0 ? lib_.game_cursor : lib_.inbox_cursor;
+        if (input.nav == Direction::up) lib_.move_up(game_count, inbox_count);
+        else lib_.move_down(game_count, inbox_count);
+        const int cur = lib_.section == 0 ? lib_.game_cursor : lib_.inbox_cursor;
+        if (cur != prev) {
+            feedback.play(Cue::focus);
+        } else if (!input.nav_repeat) {
+            feedback.play(Cue::error);
+        }
+        return;
+    }
+
+    if (lib_.section == 0) {
+        if (game_count <= 0) return;
+        const auto & g = orbit_.library_games[(size_t) lib_.game_cursor];
+        if (input.is_pressed(Action::confirm)) {
+            lib_.detail_open = true;
+            lib_detail_action_ = 0;
+            request_ = { Request::orbit_lib_inspect, g.game_id };
+            feedback.play(Cue::select);
+        } else if (input.is_pressed(Action::north)) {
+            if (g.is_active) {
+                request_ = { Request::orbit_lib_clear_active, "" };
+            } else {
+                request_ = { Request::orbit_lib_activate, g.game_id };
+            }
+            feedback.play(Cue::select);
+        }
+    } else {
+        if (inbox_count <= 0) return;
+        const auto & p = orbit_.inbox_packs[(size_t) lib_.inbox_cursor];
+        if (input.is_pressed(Action::confirm)) {
+            if (import_active) {
+                feedback.play(Cue::error);
+                return;
+            }
+            const auto & v = orbit_.inbox_validation;
+            if (v.has_result && v.filename == p.filename) {
+                if (v.status == orbit::ps5::InboxPackStatus::Valid) {
+                    lib_.confirm_import = true;
+                    feedback.play(Cue::modal_open);
+                    return;
+                }
+                if (v.status == orbit::ps5::InboxPackStatus::UpdateAvailable) {
+                    lib_.confirm_update = true;
+                    feedback.play(Cue::modal_open);
+                    return;
+                }
+                if (v.status == orbit::ps5::InboxPackStatus::DuplicatePack) {
+                    feedback.play(Cue::error);
+                    return;
+                }
+            }
+            request_ = { Request::orbit_lib_validate, p.filename };
             feedback.play(Cue::select);
         }
     }
@@ -1457,6 +1670,8 @@ void Dashboard::update_picker(const hui::InputFrame & input, ui::Feedback & feed
     if (input.is_pressed(Action::confirm) && !all.empty()) {
         if (id == Setting::orbit_tone) {
             request_ = { Request::orbit_tone, all[(size_t) picker_cursor_].orbit_tone };
+        } else if (id == Setting::orbit_spoiler) {
+            request_ = { Request::orbit_spoiler, "", all[(size_t) picker_cursor_].spoiler_level };
         } else if (id == Setting::obs_interval) {
             request_ = { Request::orbit_obs_interval, "", (int) all[(size_t) picker_cursor_].obs_interval_ms };
         } else {
@@ -1515,6 +1730,7 @@ void Dashboard::draw(DashboardFrame & frame) const {
     switch (page_) {
         case kHomePage: draw_home(scene); break;
         case kChatPage: draw_chat(scene); break;
+        case kLibraryPage: draw_library(scene); break;
         case kModelsPage: draw_models(scene); break;
         case kMemoryPage: draw_memory(scene); break;
         case kApiPage: draw_api(scene); break;
@@ -1594,7 +1810,8 @@ void Dashboard::draw_dock(gfx::DrawList & l) const {
 }
 
 std::vector<Dashboard::ActionHint> Dashboard::current_hints() const {
-    if (market_confirm_ || market_space_ || report_dialog_ || storage_dialog_ || prompt_.visible()) {
+    if (market_confirm_ || market_space_ || report_dialog_ || storage_dialog_ ||
+        lib_.confirm_delete || lib_.confirm_import || lib_.confirm_update || prompt_.visible()) {
         return {};
     }
     std::vector<ActionHint> h;
@@ -1611,6 +1828,43 @@ std::vector<Dashboard::ActionHint> Dashboard::current_hints() const {
               { { ui::Button::dpad, "Scroll" }, Action::count },
               { { ui::Button::square, "Quick ask" }, Action::west },
               { { ui::Button::cross, "Message" }, Action::confirm } };
+    } else if (page_ == kLibraryPage) {
+        const bool import_active = orbit_.knowledge_import.phase == orbit::ps5::KnowledgeImportUiPhase::Importing ||
+                                   orbit_.knowledge_import.phase == orbit::ps5::KnowledgeImportUiPhase::Validating;
+        if (lib_.detail_open) {
+            h = { { { ui::Button::circle, "Back" }, Action::back },
+                  { { ui::Button::dpad, "Select" }, Action::count },
+                  { { ui::Button::cross, "Run" }, Action::confirm } };
+        } else if (!lib_.in_list) {
+            h = { { { ui::Button::l1, "Pages", ui::Button::r1 }, Action::page_next },
+                  { { ui::Button::square, "Refresh" }, Action::west },
+                  { { ui::Button::cross, "Open" }, Action::confirm } };
+        } else if (lib_.section == 0) {
+            h = { { { ui::Button::circle, "Back" }, Action::back },
+                  { { ui::Button::square, "Refresh" }, Action::west } };
+            if (!orbit_.library_games.empty()) {
+                const bool act = orbit_.library_games[(size_t) std::clamp(lib_.game_cursor, 0,
+                                     (int) orbit_.library_games.size() - 1)].is_active;
+                h.push_back({ { ui::Button::triangle, act ? "Clear active" : "Set active" }, Action::north });
+                h.push_back({ { ui::Button::cross, "Details" }, Action::confirm });
+            }
+        } else {
+            h = { { { ui::Button::circle, "Back" }, Action::back },
+                  { { ui::Button::square, "Rescan" }, Action::west } };
+            if (import_active) {
+                h.push_back({ { ui::Button::triangle, "Cancel import" }, Action::north });
+            } else if (!orbit_.inbox_packs.empty()) {
+                const auto & p = orbit_.inbox_packs[(size_t) std::clamp(lib_.inbox_cursor, 0,
+                                     (int) orbit_.inbox_packs.size() - 1)];
+                const auto & v = orbit_.inbox_validation;
+                const char * lbl = (v.has_result && v.filename == p.filename &&
+                                    v.status == orbit::ps5::InboxPackStatus::Valid) ? "Import"
+                                 : (v.has_result && v.filename == p.filename &&
+                                    v.status == orbit::ps5::InboxPackStatus::UpdateAvailable) ? "Update"
+                                 : "Validate";
+                h.push_back({ { ui::Button::cross, lbl }, Action::confirm });
+            }
+        }
     } else if (page_ == kMemoryPage) {
         h = { { { ui::Button::l1, "Pages", ui::Button::r1 }, Action::page_next } };
         if (!orbit_.memories.empty()) {
@@ -1928,7 +2182,16 @@ void Dashboard::draw_chat(gfx::DrawList & l) const {
     draw_orbit_core(l, kLeft + 150.0f, kTitleY - 14.0f, 16.0f, clock_, rv.severity, orbit_.busy, rv.is_loading);
     put(l, f.regular, std::string(orbit_ui::tone_display_label(orbit_.tone)) + "  \xC2\xB7  " + rv.title,
         kLeft + 184.0f, kTitleY - 6.0f, 21, sc);
-    put(l, f.mono, orbit_.endpoint_label, kRight, kTitleY - 6.0f, 19, kInk3, gfx::Align::right);
+    // Subtle, unobtrusive offline game knowledge status indicator (Phase 2.5F).
+    const auto kv = orbit_ui::derive_knowledge_status(orbit_);
+    std::string right_line = orbit_.endpoint_label;
+    if (!kv.chat_line.empty()) {
+        const Color kc = kv.is_warning ? kAmber : (kv.retrieved_refs > 0 ? kCyan : kInk3);
+        const float ew = put(l, f.mono, right_line, kRight, kTitleY - 6.0f, 19, kInk3, gfx::Align::right);
+        put(l, f.regular, kv.chat_line, kRight - ew - 28.0f, kTitleY - 6.0f, 18, kc, gfx::Align::right);
+    } else {
+        put(l, f.mono, right_line, kRight, kTitleY - 6.0f, 19, kInk3, gfx::Align::right);
+    }
 
     const Rect panel{ kLeft, 216.0f, kRight - kLeft, 710.0f };
     l.bordered_rect(panel, 22, kSurface, 1.5f, kHair);
@@ -2041,6 +2304,328 @@ void Dashboard::draw_chat(gfx::DrawList & l) const {
         put(l, f.regular, f.regular.font->fit("Error: " + orbit_.last_error, 19, er.w - 32.0f),
             er.x + 16.0f, er.y + 30.0f, 19, kRed);
     }
+}
+
+// ---- drawing: Game Library (Phase 2.5F) ----------------------------------------------
+
+void Dashboard::draw_library(gfx::DrawList & l) const {
+    const ui::Fonts & f = fonts_;
+    put(l, f.semibold, "Library", kLeft, kTitleY, 44, kInk);
+    std::string hdr = std::to_string(orbit_.library_games.size()) + " registered  \xC2\xB7  " +
+                      orbit_ui::spoiler_display_label(orbit_.knowledge_spoiler_level);
+    put(l, f.regular, hdr, kRight, kTitleY - 6.0f, 21, kInk2, gfx::Align::right);
+
+    // Highlight rail item or right-panel row.
+    if (!lib_.detail_open) {
+        const float hx = lib_.in_list ? kListX : kLeft - 20.0f;
+        const float hw = lib_.in_list ? kRight - kListX : kRailW;
+        const float hh = lib_.in_list ? kRowH : kRailH;
+        const int active_count = lib_.section == 0 ? (int) orbit_.library_games.size()
+                                                   : (int) orbit_.inbox_packs.size();
+        if (!lib_.in_list || active_count > 0) {
+            l.rounded_rect({ hx, rows_y_.value, hw, hh }, 14, kRaised);
+        }
+    }
+
+    const char * names[2] = { "Games", "Inbox" };
+    const int counts[2] = { (int) orbit_.library_games.size(), (int) orbit_.inbox_packs.size() };
+    for (int i = 0; i < 2; ++i) {
+        const float y = kListY + kRailPitch * (float) i;
+        const bool on = (i == lib_.section);
+        if (on) {
+            l.rounded_rect({ kLeft - 20.0f, y + 16.0f, 4.0f, kRailH - 32.0f }, 2, kCyan);
+        }
+        put(l, f.regular, names[i], kLeft, y + 42.0f, 26, on ? kInk : kInk2);
+        put(l, f.regular, std::to_string(counts[i]), kLeft + kRailW - 44.0f, y + 42.0f, 22, kInk3,
+            gfx::Align::right);
+    }
+
+    // Active game summary card beneath the rail.
+    const Rect card{ kLeft - 20.0f, kListY + 210.0f, kRailW, 210.0f };
+    l.bordered_rect(card, 16, kSurface, 1.5f, kHair);
+    put(l, f.semibold, "ACTIVE GAME", card.x + 22.0f, card.y + 38.0f, 16, kInk3);
+    if (!orbit_.active_game_title.empty()) {
+        put(l, f.semibold, f.semibold.font->fit(orbit_.active_game_title, 24, card.w - 44.0f),
+            card.x + 22.0f, card.y + 78.0f, 24, kCyan);
+        const auto kv = orbit_ui::derive_knowledge_status(orbit_);
+        put(l, f.regular,
+            kv.has_pack ? (std::to_string(orbit_.knowledge_entry_count) + " knowledge entries")
+                        : std::string("No knowledge pack installed"),
+            card.x + 22.0f, card.y + 114.0f, 19, kv.is_warning ? kAmber : kInk2);
+    } else {
+        put(l, f.regular, "None selected", card.x + 22.0f, card.y + 78.0f, 24, kInk2);
+        put(l, f.regular, "Select a game to scope retrieval", card.x + 22.0f, card.y + 114.0f, 18, kInk3);
+    }
+    put(l, f.regular, std::string("Filter: ") + orbit_ui::spoiler_display_label(orbit_.knowledge_spoiler_level),
+        card.x + 22.0f, card.y + 158.0f, 18, kInk3);
+    put(l, f.mono, "Change filter in Settings > ORBIT", card.x + 22.0f, card.y + 186.0f, 14, kInk3);
+
+    if (!orbit_.knowledge_last_action_message.empty()) {
+        const Rect msg{ kLeft - 20.0f, kListY + 442.0f, kRailW, 96.0f };
+        const Color mc = orbit_.knowledge_last_action_error ? kRed : kCyan;
+        l.bordered_rect(msg, 12, kSurface, 1.0f, mc.with_alpha(0.45f));
+        const auto lines = wrap(f.regular, orbit_.knowledge_last_action_message, 17, msg.w - 32.0f);
+        for (size_t i = 0; i < std::min<size_t>(2, lines.size()); ++i) {
+            put(l, f.regular, lines[i], msg.x + 16.0f, msg.y + 34.0f + (float) i * 26.0f, 17,
+                orbit_.knowledge_last_action_error ? kRed : kInk2);
+        }
+    }
+
+    const Rect area{ kListX, kListY, kRight - kListX, kDockY - 40.0f - kListY };
+    if (lib_.detail_open) {
+        draw_library_detail(l, area);
+    } else if (lib_.section == 0) {
+        draw_library_games(l, area);
+    } else {
+        draw_library_inbox(l, area);
+    }
+}
+
+void Dashboard::draw_library_games(gfx::DrawList & l, const Rect & a) const {
+    const ui::Fonts & f = fonts_;
+    const int count = (int) orbit_.library_games.size();
+    if (count == 0) {
+        const Rect empty{ a.x, a.y, a.w, 250.0f };
+        l.bordered_rect(empty, 20, kSurface, 1.5f, kHair);
+        put(l, f.semibold, "No game knowledge packs registered", empty.cx(), empty.y + 84.0f, 28, kInk,
+            gfx::Align::center);
+        put(l, f.regular, "Place packs (.json, .jsonl, .md, .txt) in:", empty.cx(), empty.y + 130.0f, 20, kInk2,
+            gfx::Align::center);
+        put(l, f.mono, orbit_.knowledge_inbox_dir.empty() ? "/data/ORBIT/knowledge/inbox" : orbit_.knowledge_inbox_dir,
+            empty.cx(), empty.y + 168.0f, 19, kCyan, gfx::Align::center);
+        put(l, f.regular, "Then open Inbox to validate and import.", empty.cx(), empty.y + 208.0f, 19, kInk3,
+            gfx::Align::center);
+        return;
+    }
+
+    const int first = orbit_ui::LibraryCursorState::first_visible(lib_.game_cursor, count, kVisibleRows);
+    const int end = std::min(count, first + kVisibleRows);
+    for (int i = first; i < end; ++i) {
+        const auto & g = orbit_.library_games[(size_t) i];
+        const float y = a.y + kRowPitch * (float) (i - first);
+        const bool focus = lib_.in_list && i == lib_.game_cursor;
+        if (g.is_active) {
+            l.rounded_rect({ a.x, y + 16.0f, 4.0f, kRowH - 32.0f }, 2, kCyan);
+        }
+        put(l, f.semibold, f.semibold.font->fit(g.display_name, 25, 620.0f), a.x + 26.0f, y + 36.0f, 25,
+            g.is_active ? kCyan : (focus ? kInk : kInk2));
+        std::string meta = g.game_id;
+        if (!g.platform.empty()) meta += "  \xC2\xB7  " + g.platform;
+        if (!g.content_version.empty()) meta += "  \xC2\xB7  v" + g.content_version;
+        put(l, f.mono, f.mono.font->fit(meta, 17, 680.0f), a.x + 26.0f, y + 64.0f, 17, kInk3);
+
+        const std::string right_top = std::to_string(g.entry_count) + " entries  \xC2\xB7  " +
+                                      orbit_ui::format_storage_bytes(g.storage_bytes);
+        put(l, f.regular, right_top, a.x + a.w - 28.0f, y + 35.0f, 20, kInk2, gfx::Align::right);
+        const Color ic = g.index_status == "ready" ? kGreen
+                       : g.index_status == "stale" ? kAmber
+                       : g.index_status == "unavailable" ? kRed : kInk3;
+        std::string right_bot = orbit_ui::index_status_label(g.index_status);
+        if (g.is_active) right_bot = "ACTIVE  \xC2\xB7  " + right_bot;
+        put(l, f.mono, right_bot, a.x + a.w - 28.0f, y + 64.0f, 17, g.is_active ? kCyan : ic,
+            gfx::Align::right);
+    }
+    if (count > kVisibleRows) {
+        const float track = (float) kVisibleRows * kRowPitch - 24.0f;
+        const float thumb = track * (float) kVisibleRows / (float) count;
+        const float ty = a.y + 8.0f + (track - thumb) * (float) first / (float) (count - kVisibleRows);
+        l.rounded_rect({ a.x + a.w + 10.0f, a.y + 8.0f, 3.0f, track }, 1.5f, kHair);
+        l.rounded_rect({ a.x + a.w + 10.0f, ty, 3.0f, thumb }, 1.5f, kInk3);
+    }
+}
+
+void Dashboard::draw_library_inbox(gfx::DrawList & l, const Rect & a) const {
+    const ui::Fonts & f = fonts_;
+    const auto & imp = orbit_.knowledge_import;
+    const auto & val = orbit_.inbox_validation;
+
+    // Top status banner for active import / last validation / inbox path.
+    const Rect banner{ a.x, a.y, a.w, 52.0f };
+    l.bordered_rect(banner, 12, kSurface, 1.0f,
+                    imp.phase == orbit::ps5::KnowledgeImportUiPhase::Failed ? kRed.with_alpha(0.6f)
+                    : imp.phase == orbit::ps5::KnowledgeImportUiPhase::Importing ? kCyan.with_alpha(0.6f)
+                    : kHair);
+    std::string btxt;
+    Color bc = kInk2;
+    if (imp.phase != orbit::ps5::KnowledgeImportUiPhase::Idle) {
+        btxt = std::string(orbit_ui::import_phase_label(imp.phase)) + ": " +
+               (imp.message.empty() ? imp.filename : imp.message);
+        bc = imp.phase == orbit::ps5::KnowledgeImportUiPhase::Failed ? kRed
+           : imp.phase == orbit::ps5::KnowledgeImportUiPhase::Completed ? kGreen
+           : imp.phase == orbit::ps5::KnowledgeImportUiPhase::Cancelled ? kAmber : kCyan;
+    } else if (val.has_result && !val.summary.empty()) {
+        btxt = std::string(orbit_ui::inbox_status_label(val.status)) + ": " + val.summary;
+        bc = (val.status == orbit::ps5::InboxPackStatus::Invalid ||
+              val.status == orbit::ps5::InboxPackStatus::UnsupportedFormat) ? kRed
+           : val.status == orbit::ps5::InboxPackStatus::Valid ? kGreen : kAmber;
+    } else {
+        btxt = "Inbox: " + (orbit_.knowledge_inbox_dir.empty() ? "/data/ORBIT/knowledge/inbox"
+                                                              : orbit_.knowledge_inbox_dir);
+    }
+    put(l, f.regular, f.regular.font->fit(btxt, 19, banner.w - 36.0f), banner.x + 18.0f, banner.y + 33.0f, 19, bc);
+
+    const float list_top = a.y + 64.0f;
+    const int count = (int) orbit_.inbox_packs.size();
+    if (count == 0) {
+        const Rect empty{ a.x, list_top, a.w, 200.0f };
+        l.bordered_rect(empty, 20, kSurface, 1.5f, kHair);
+        put(l, f.semibold, "Inbox is empty", empty.cx(), empty.y + 76.0f, 26, kInk, gfx::Align::center);
+        put(l, f.regular, "Supported formats: .json, .jsonl, .ndjson, .md, .markdown, .txt, .text",
+            empty.cx(), empty.y + 122.0f, 19, kInk2, gfx::Align::center);
+        put(l, f.regular, "Press Square to rescan after uploading packs to the inbox.",
+            empty.cx(), empty.y + 158.0f, 18, kInk3, gfx::Align::center);
+        return;
+    }
+
+    const int visible = kVisibleRows - 1;
+    const int first = orbit_ui::LibraryCursorState::first_visible(lib_.inbox_cursor, count, visible);
+    const int end = std::min(count, first + visible);
+    for (int i = first; i < end; ++i) {
+        const auto & p = orbit_.inbox_packs[(size_t) i];
+        const float y = list_top + kRowPitch * (float) (i - first);
+        const bool is_val = val.has_result && val.filename == p.filename;
+        put(l, f.regular, f.regular.font->fit(p.filename, 23, 760.0f), a.x + 26.0f, y + 36.0f, 23,
+            p.supported_format ? kInk : kInk3);
+        std::string sub = p.format_label + "  \xC2\xB7  " + orbit_ui::format_storage_bytes(p.size_bytes);
+        if (is_val && !val.game_id.empty()) {
+            sub += "  \xC2\xB7  " + val.game_id;
+        }
+        put(l, f.mono, sub, a.x + 26.0f, y + 64.0f, 17, kInk3);
+
+        const char * badge = !p.supported_format ? "Unsupported format"
+                           : is_val ? orbit_ui::inbox_status_label(val.status)
+                                    : "Not validated";
+        const Color rc = !p.supported_format ? kRed
+                       : !is_val ? kInk3
+                       : val.status == orbit::ps5::InboxPackStatus::Valid ? kGreen
+                       : (val.status == orbit::ps5::InboxPackStatus::Invalid ||
+                          val.status == orbit::ps5::InboxPackStatus::UnsupportedFormat) ? kRed : kAmber;
+        put(l, f.mono, badge, a.x + a.w - 28.0f, y + 50.0f, 18, rc, gfx::Align::right);
+    }
+}
+
+void Dashboard::draw_library_detail(gfx::DrawList & l, const Rect & a) const {
+    const ui::Fonts & f = fonts_;
+    const auto & d = game_detail_;
+    const Rect card{ a.x, a.y, a.w, 332.0f };
+    l.bordered_rect(card, 20, kSurface, 1.5f, kHair);
+    if (!d.found) {
+        put(l, f.regular, "Loading game metadata...", card.cx(), card.cy(), 24, kInk2, gfx::Align::center);
+        return;
+    }
+    put(l, f.semibold, f.semibold.font->fit(d.summary.display_name, 30, card.w - 220.0f),
+        card.x + 28.0f, card.y + 48.0f, 30, kInk);
+    put(l, f.mono, d.summary.is_active ? "ACTIVE" : "INACTIVE", card.x + card.w - 28.0f, card.y + 44.0f, 18,
+        d.summary.is_active ? kCyan : kInk3, gfx::Align::right);
+
+    std::string id_line = "ID: " + d.summary.game_id;
+    if (!d.summary.platform.empty()) id_line += "  \xC2\xB7  Platform: " + d.summary.platform;
+    if (!d.summary.content_version.empty()) id_line += "  \xC2\xB7  Pack v" + d.summary.content_version;
+    put(l, f.mono, id_line, card.x + 28.0f, card.y + 84.0f, 18, kInk2);
+
+    const std::string stats = "Entries: " + std::to_string(d.summary.entry_count) +
+                              "  \xC2\xB7  Total: " + orbit_ui::format_storage_bytes(d.total_bytes) +
+                              "  \xC2\xB7  Index: " + orbit_ui::index_status_label(d.summary.index_status) +
+                              " (" + orbit_ui::format_storage_bytes(d.summary.index_disk_bytes) + ")" +
+                              (d.index_loaded_in_ram ? " [RAM]" : " [Disk]");
+    put(l, f.regular, f.regular.font->fit(stats, 20, card.w - 56.0f), card.x + 28.0f, card.y + 128.0f, 20, kInk2);
+
+    const std::string sp = "Spoilers  \xC2\xB7  None: " + std::to_string(d.spoilers.none_count) +
+                           "  \xC2\xB7  Mid: " + std::to_string(d.spoilers.mid_count) +
+                           "  \xC2\xB7  Late: " + std::to_string(d.spoilers.late_count);
+    put(l, f.regular, sp, card.x + 28.0f, card.y + 166.0f, 19, kInk2);
+
+    std::string cats = "Categories: ";
+    if (d.categories.empty()) {
+        cats += "(none)";
+    } else {
+        for (size_t i = 0; i < d.categories.size(); ++i) {
+            if (i > 0) cats += ", ";
+            cats += d.categories[i];
+        }
+    }
+    put(l, f.regular, f.regular.font->fit(cats, 19, card.w - 56.0f), card.x + 28.0f, card.y + 204.0f, 19, kInk3);
+
+    std::string tags = "Tags: ";
+    if (d.tags.empty()) {
+        tags += "(none)";
+    } else {
+        for (size_t i = 0; i < d.tags.size(); ++i) {
+            if (i > 0) tags += ", ";
+            tags += d.tags[i];
+        }
+    }
+    put(l, f.regular, f.regular.font->fit(tags, 18, card.w - 56.0f), card.x + 28.0f, card.y + 240.0f, 18, kInk3);
+
+    std::string src = "Source: " + (d.source.empty() ? std::string("(unspecified)") : d.source);
+    if (!d.license.empty()) src += "  \xC2\xB7  License: " + d.license;
+    put(l, f.mono, f.mono.font->fit(src, 16, card.w - 56.0f), card.x + 28.0f, card.y + 278.0f, 16, kInk3);
+
+    if (!d.metadata_healthy || d.corrupt_records > 0) {
+        put(l, f.mono, "Health warning: " + std::to_string(d.corrupt_records) + " corrupt records",
+            card.x + 28.0f, card.y + 308.0f, 16, kAmber);
+    } else if (d.last_verified_ms > 0) {
+        put(l, f.mono, "Metadata healthy", card.x + 28.0f, card.y + 308.0f, 16, kGreen);
+    }
+
+    // Action rows underneath detail card.
+    const char * labels[4] = {
+        d.summary.is_active ? "Clear active game" : "Set as active game",
+        "Rebuild knowledge index",
+        "Refresh metadata",
+        "Remove game and knowledge"
+    };
+    for (int i = 0; i < 4; ++i) {
+        const float y = a.y + 356.0f + (float) i * 64.0f;
+        const bool focus = (i == lib_detail_action_);
+        l.bordered_rect({ a.x, y, a.w, 54.0f }, 12, focus ? kRaised : kSurface, focus ? 1.8f : 1.0f,
+                        (i == 3 && focus) ? kRed : (focus ? kCyan : kHair));
+        put(l, f.regular, labels[i], a.x + 24.0f, y + 35.0f, 22,
+            i == 3 ? (focus ? kRed : kAmber) : (focus ? kInk : kInk2));
+    }
+}
+
+void Dashboard::draw_library_dialog(gfx::DrawList & l) const {
+    const ui::Fonts & f = fonts_;
+    const Rect r{ 960.0f - 460.0f, 540.0f - 180.0f, 920.0f, 360.0f };
+    sheet(l, r);
+    ui::HintLayout layout;
+    layout.size = 32;
+    layout.text_size = 22;
+    layout.cy = r.y + r.h - 56.0f;
+
+    if (lib_.confirm_delete && !orbit_.library_games.empty()) {
+        const auto & g = orbit_.library_games[(size_t) std::clamp(lib_.game_cursor, 0,
+                             (int) orbit_.library_games.size() - 1)];
+        put(l, f.semibold, "Remove game knowledge?", r.x + 48.0f, r.y + 72.0f, 30, kRed);
+        put(l, f.regular, g.display_name + "  (" + g.game_id + ")", r.x + 48.0f, r.y + 126.0f, 23, kInk);
+        put(l, f.regular, "Deletes only this game's knowledge pack and index.", r.x + 48.0f, r.y + 174.0f, 20, kInk2);
+        put(l, f.regular, "Other games, memories, and chat history stay untouched.", r.x + 48.0f, r.y + 208.0f, 20, kInk3);
+        const ui::Hint h[] = { { ui::Button::circle, "Cancel" }, { ui::Button::cross, "Remove" } };
+        ui::GlyphStyle st = ui::GlyphStyle::dark();
+        st.label = kInk2;
+        ui::draw_hints(l, f, st, h, 2, r.x + r.w - 48.0f, true, layout);
+        return;
+    }
+
+    const auto & v = orbit_.inbox_validation;
+    put(l, f.semibold, lib_.confirm_update ? "Update existing game pack?" : "Import knowledge pack?",
+        r.x + 48.0f, r.y + 72.0f, 30, lib_.confirm_update ? kAmber : kCyan);
+    put(l, f.mono, v.filename, r.x + 48.0f, r.y + 124.0f, 20, kInk);
+    std::string detail = "Game ID: " + v.game_id + "  \xC2\xB7  Entries: " + std::to_string(v.entry_count);
+    put(l, f.regular, detail, r.x + 48.0f, r.y + 168.0f, 20, kInk2);
+    if (lib_.confirm_update) {
+        put(l, f.regular, "Replaces existing pack v" + v.existing_version + " with v" + v.content_version +
+                          " atomically.",
+            r.x + 48.0f, r.y + 208.0f, 20, kAmber);
+    } else {
+        put(l, f.regular, "Commits atomically after validation and staging.", r.x + 48.0f, r.y + 208.0f, 20, kInk3);
+    }
+    const ui::Hint h[] = { { ui::Button::circle, "Cancel" },
+                           { ui::Button::cross, lib_.confirm_update ? "Update pack" : "Import pack" } };
+    ui::GlyphStyle st = ui::GlyphStyle::dark();
+    st.label = kInk2;
+    ui::draw_hints(l, f, st, h, 2, r.x + r.w - 48.0f, true, layout);
 }
 
 // ---- drawing: Memory -----------------------------------------------------------------
@@ -2515,6 +3100,13 @@ void Dashboard::draw_settings(gfx::DrawList & l) const {
             put(l, f.regular, orbit_ui::tone_display_label(orbit_.tone), kRight - 68, y + 50, 24, tc, gfx::Align::right);
             l.line(kRight - 44, cy - 4, kRight - 36, cy + 4, 2.4f, tc);
             l.line(kRight - 36, cy + 4, kRight - 28, cy - 4, 2.4f, tc);
+        } else if (r.id == Setting::orbit_spoiler) {
+            const bool focus = in_rows_ && i == setting_row_;
+            const Color tc = focus ? kInk : kInk2;
+            put(l, f.regular, orbit_ui::spoiler_display_label(orbit_.knowledge_spoiler_level), kRight - 68, y + 50, 24, tc,
+                gfx::Align::right);
+            l.line(kRight - 44, cy - 4, kRight - 36, cy + 4, 2.4f, tc);
+            l.line(kRight - 36, cy + 4, kRight - 28, cy - 4, 2.4f, tc);
         } else if (r.id == Setting::orbit_endpoint) {
             put(l, f.mono, orbit_.endpoint_label, kRight - 28, y + 50, 21,
                 orbit_.server_serving ? kGreen : kAmber, gfx::Align::right);
@@ -2647,6 +3239,10 @@ void Dashboard::draw_dialogs(gfx::DrawList & l) const {
     }
     if (page_ == kSettingsPage && report_dialog_) {
         draw_report_dialog(l);
+        return;
+    }
+    if (page_ == kLibraryPage && (lib_.confirm_delete || lib_.confirm_import || lib_.confirm_update)) {
+        draw_library_dialog(l);
         return;
     }
     if (!(page_ == kModelsPage && (market_confirm_ || market_space_))) {
