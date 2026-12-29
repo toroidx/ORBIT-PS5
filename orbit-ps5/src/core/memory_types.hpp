@@ -44,6 +44,8 @@ inline constexpr std::uint32_t kDefaultMaxEpisodicSummaries = 100;
 inline constexpr std::uint32_t kDefaultMaxActiveEpisodicMessages = 100;
 inline constexpr std::uint32_t kDefaultArchiveRolloverBatchSize = 50;
 inline constexpr std::uint32_t kDefaultMaxArchiveSegmentMessages = 100;
+inline constexpr std::uint32_t kEpisodicConsolidationVersion = 1;
+inline constexpr std::size_t kMaxSummarySourceMessageIds = 16;
 inline constexpr std::uint64_t kDefaultMemoryCacheBudgetBytes = 2ull * 1024ull * 1024ull;      // 2 MiB (budgeted)
 inline constexpr std::uint64_t kDefaultMemorySearchBufferBudgetBytes = 512ull * 1024ull;       // 512 KiB (budgeted)
 
@@ -65,6 +67,21 @@ enum class MemorySource : std::uint8_t {
 
 const char* to_string(MemorySource source);
 bool parse_memory_source(const std::string& text, MemorySource& out);
+
+enum class EpisodicSummaryCategory : std::uint8_t {
+  General = 0,
+  Event,
+  Decision,
+  Preference,
+  Progress,
+  Entity,
+  PendingAction,
+  PlanChange,
+  Outcome,
+};
+
+const char* to_string(EpisodicSummaryCategory category);
+bool parse_episodic_summary_category(const std::string& text, EpisodicSummaryCategory& out);
 
 enum class MemoryStoreStatus : std::uint8_t {
   Ok = 0,
@@ -138,6 +155,13 @@ struct EpisodicSummary {
   std::string content_hash;  // SHA-256 hex digest of exact UTF-8 `text`.
   MemorySource source = MemorySource::EpisodicConsolidation;
   std::string provenance;
+  // Phase 2.6D.3 backwards-compatible deterministic consolidation metadata.
+  // Legacy pre-2.6D.3 rows default to General / empty vectors / version 0.
+  EpisodicSummaryCategory category = EpisodicSummaryCategory::General;
+  std::vector<std::string> source_message_ids;
+  std::vector<std::int64_t> source_timestamps_ms;
+  std::uint32_t consolidation_version = 0;
+  std::string supersedes_id;  // Optional prior summary ID for chronological PlanChange links.
 };
 
 // Raw bounded episodic transcript record stored in episodic/active_<conv_id>.jsonl.

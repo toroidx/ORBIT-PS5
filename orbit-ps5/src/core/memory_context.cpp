@@ -73,11 +73,23 @@ std::string format_scope_tag(const MemorySearchHit& hit) {
   }
   if (hit.is_summary || hit.scope == MemoryScope::Episodic) {
     oss << "episodic summary";
+    if (hit.summary.category != EpisodicSummaryCategory::General) {
+      oss << " " << to_string(hit.summary.category);
+    }
+    if (hit.summary.consolidation_version > 0) {
+      oss << ", consolidated";
+    }
     if (!hit.summary.conversation_id.empty()) {
       oss << ": " << sanitize_single_line_memory(hit.summary.conversation_id);
     }
     if (!hit.summary.game_id.empty()) {
       oss << ", game=" << sanitize_single_line_memory(hit.summary.game_id);
+    }
+    if (!hit.summary.source_message_ids.empty()) {
+      oss << ", src=" << hit.summary.source_message_ids.size();
+    }
+    if (!hit.summary.supersedes_id.empty()) {
+      oss << ", update";
     }
     if (hit.summary.pinned) {
       oss << ", pinned";
@@ -316,10 +328,14 @@ MemoryContextResult MemoryContextBuilder::build_for_query(
         if (!conversation_id.empty() && hit.episodic_message.conversation_id != conversation_id) {
           continue;
         }
-      } else if ((hit.scope == MemoryScope::Episodic || hit.is_summary) &&
-                 !hit.summary.game_id.empty() &&
-                 (!has_valid_game || hit.summary.game_id != active_game_id)) {
-        continue;
+      } else if (hit.scope == MemoryScope::Episodic || hit.is_summary) {
+        if (!hit.summary.game_id.empty() &&
+            (!has_valid_game || hit.summary.game_id != active_game_id)) {
+          continue;
+        }
+        if (!conversation_id.empty() && hit.summary.conversation_id != conversation_id) {
+          continue;
+        }
       }
 
       const std::string raw_text = hit.is_summary
@@ -381,7 +397,9 @@ MemoryContextResult MemoryContextBuilder::build_for_query(
                                  : (hit.is_message ? hit.episodic_message.conversation_id
                                                    : hit.record.conversation_id);
       item.category = hit.is_summary
-                          ? "episodic"
+                          ? (hit.summary.category == EpisodicSummaryCategory::General
+                                 ? "episodic"
+                                 : to_string(hit.summary.category))
                           : (hit.is_message ? (hit.is_archived ? "episodic_archive" : "episodic")
                                             : hit.record.category);
       item.pinned = hit.is_summary ? hit.summary.pinned : (hit.is_message ? false : hit.record.pinned);

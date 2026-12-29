@@ -460,4 +460,341 @@ struct LibraryCursorState {
   }
 };
 
+// ---- Phase 2.6D.4: Native Memory UI cursor & pure formatting helpers ----
+
+enum class MemorySection : int {
+  Overview = 0,
+  Personal = 1,
+  Episodic = 2,
+  Diagnostics = 3,
+};
+
+enum class PersonalSubTab : int {
+  General = 0,
+  Game = 1,
+};
+
+enum class EpisodicSubTab : int {
+  Active = 0,
+  Archive = 1,
+  Summaries = 2,
+};
+
+enum class MemoryDeleteTargetKind : std::uint8_t {
+  None = 0,
+  GeneralRecord,
+  GameRecord,
+  EpisodicSummary,
+  EpisodicMessage,
+  ConversationUnsupported,
+};
+
+inline constexpr int kMemorySectionCount = 4;
+inline constexpr int kMemorySummaryFilterCount = 10;  // All + 9 EpisodicSummaryCategory values
+inline constexpr std::size_t kDefaultMemoryPageSize = 7;
+
+inline const char* memory_section_label(int section) {
+  switch (static_cast<MemorySection>(section)) {
+    case MemorySection::Overview:    return "Overview";
+    case MemorySection::Personal:    return "Personal";
+    case MemorySection::Episodic:    return "Episodic";
+    case MemorySection::Diagnostics: return "Diagnostics";
+  }
+  return "Overview";
+}
+
+inline const char* personal_subtab_label(int tab) {
+  return static_cast<PersonalSubTab>(tab) == PersonalSubTab::Game ? "Game" : "General";
+}
+
+inline const char* episodic_subtab_label(int tab) {
+  switch (static_cast<EpisodicSubTab>(tab)) {
+    case EpisodicSubTab::Active:    return "Active";
+    case EpisodicSubTab::Archive:   return "Archive";
+    case EpisodicSubTab::Summaries: return "Summaries";
+  }
+  return "Active";
+}
+
+inline const char* summary_category_filter_label(int idx) {
+  switch (idx) {
+    case 0: return "All";
+    case 1: return "General";
+    case 2: return "Event";
+    case 3: return "Decision";
+    case 4: return "Preference";
+    case 5: return "Progress";
+    case 6: return "Entity";
+    case 7: return "Pending Action";
+    case 8: return "Plan Change";
+    case 9: return "Outcome";
+    default: return "All";
+  }
+}
+
+inline const char* summary_category_filter_key(int idx) {
+  switch (idx) {
+    case 0: return "";
+    case 1: return "general";
+    case 2: return "event";
+    case 3: return "decision";
+    case 4: return "preference";
+    case 5: return "progress";
+    case 6: return "entity";
+    case 7: return "pending_action";
+    case 8: return "plan_change";
+    case 9: return "outcome";
+    default: return "";
+  }
+}
+
+inline const char* memory_ui_status_label(MemoryUiStatus status) {
+  switch (status) {
+    case MemoryUiStatus::Loading:            return "Loading";
+    case MemoryUiStatus::Loaded:             return "Loaded";
+    case MemoryUiStatus::Empty:              return "Empty";
+    case MemoryUiStatus::SearchNoResults:    return "No results";
+    case MemoryUiStatus::StorageUnavailable: return "Storage unavailable";
+    case MemoryUiStatus::CorruptRecord:      return "Corrupt record";
+    case MemoryUiStatus::OperationFailed:    return "Operation failed";
+    case MemoryUiStatus::OperationSuccess:   return "Updated";
+    case MemoryUiStatus::PressureLimited:    return "Pressure limited";
+  }
+  return "Unavailable";
+}
+
+inline std::string format_memory_timestamp_ms(std::int64_t ts_ms) {
+  if (ts_ms <= 0) return "Unavailable";
+  const std::int64_t total_sec = ts_ms / 1000;
+  const std::int64_t days = total_sec / 86400;
+  const int sec = static_cast<int>(total_sec % 60);
+  const int min = static_cast<int>((total_sec / 60) % 60);
+  const int hrs = static_cast<int>((total_sec / 3600) % 24);
+  char buf[48];
+  if (days >= 365 * 20) {
+    // Civil date conversion (Howard Hinnant's Euclidean affine algorithm, UTC).
+    std::int64_t z = days + 719468;
+    const std::int64_t era = (z >= 0 ? z : z - 146096) / 146097;
+    const std::uint32_t doe = static_cast<std::uint32_t>(z - era * 146097);
+    const std::uint32_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    std::int64_t y = static_cast<std::int64_t>(yoe) + era * 400;
+    const std::uint32_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    const std::uint32_t mp = (5 * doy + 2) / 153;
+    const std::uint32_t d = doy - (153 * mp + 2) / 5 + 1;
+    const std::uint32_t m = mp < 10 ? mp + 3 : mp - 9;
+    if (m <= 2) ++y;
+    std::snprintf(buf, sizeof(buf), "%04lld-%02u-%02u %02d:%02d",
+                  static_cast<long long>(y), static_cast<unsigned>(m),
+                  static_cast<unsigned>(d), hrs, min);
+    return std::string(buf);
+  }
+  std::snprintf(buf, sizeof(buf), "%02d:%02d:%02d", hrs, min, sec);
+  return std::string(buf);
+}
+
+inline std::string format_importance(float importance) {
+  const float clamped = importance < 0.0f ? 0.0f : (importance > 1.0f ? 1.0f : importance);
+  char buf[24];
+  std::snprintf(buf, sizeof(buf), "%.2f", static_cast<double>(clamped));
+  return std::string(buf);
+}
+
+inline std::string format_memory_bytes_or_unavailable(std::uint64_t bytes, bool measured) {
+  if (!measured) return "Unavailable";
+  return format_storage_bytes(bytes);
+}
+
+// Pure DualSense navigation, pagination, modal, and stale-delete-guard state
+// shared by Dashboard::update_memory() and host unit tests.
+struct MemoryUiCursorState {
+  int section = 0;            // 0=Overview, 1=Personal, 2=Episodic, 3=Diagnostics
+  int personal_tab = 0;       // 0=General, 1=Game
+  int episodic_tab = 0;       // 0=Active, 1=Archive, 2=Summaries
+  bool in_list = false;       // false = left rail, true = right pane
+  int cursor = 0;             // index within current visible page (0..page_count-1)
+  std::size_t page_offset = 0;
+  std::size_t page_size = kDefaultMemoryPageSize;
+  int summary_filter_idx = 0; // 0=All, 1..9=EpisodicSummaryCategory
+  std::string search_query;
+  bool search_active = false;
+  bool detail_open = false;
+  bool confirm_delete = false;
+  bool op_in_progress = false;
+
+  // Exact bound identity for deletion confirmation (prevents stale-selection deletion).
+  MemoryDeleteTargetKind confirm_kind = MemoryDeleteTargetKind::None;
+  std::string confirm_target_id;
+  orbit::MemoryScope confirm_scope = orbit::MemoryScope::General;
+  std::string confirm_game_id;
+  std::string confirm_conversation_id;
+  std::string confirm_label;
+
+  void reset_pagination() {
+    page_offset = 0;
+    cursor = 0;
+    detail_open = false;
+    clear_confirm();
+  }
+
+  void clear_confirm() {
+    confirm_delete = false;
+    confirm_kind = MemoryDeleteTargetKind::None;
+    confirm_target_id.clear();
+    confirm_scope = orbit::MemoryScope::General;
+    confirm_game_id.clear();
+    confirm_conversation_id.clear();
+    confirm_label.clear();
+  }
+
+  void begin_confirm(MemoryDeleteTargetKind kind,
+                     const std::string& id,
+                     orbit::MemoryScope scope,
+                     const std::string& game_id,
+                     const std::string& conversation_id,
+                     const std::string& label) {
+    confirm_delete = true;
+    confirm_kind = kind;
+    confirm_target_id = id;
+    confirm_scope = scope;
+    confirm_game_id = game_id;
+    confirm_conversation_id = conversation_id;
+    confirm_label = label;
+  }
+
+  void clamp(int item_count, std::size_t total_count = 0) {
+    if (page_size == 0) page_size = kDefaultMemoryPageSize;
+    if (section < 0) section = 0;
+    if (section >= kMemorySectionCount) section = kMemorySectionCount - 1;
+    if (personal_tab < 0 || personal_tab > 1) personal_tab = 0;
+    if (episodic_tab < 0 || episodic_tab > 2) episodic_tab = 0;
+    if (summary_filter_idx < 0 || summary_filter_idx >= kMemorySummaryFilterCount) {
+      summary_filter_idx = 0;
+    }
+    if (total_count > 0 && page_offset >= total_count) {
+      page_offset = ((total_count - 1) / page_size) * page_size;
+    } else if (total_count == 0 && item_count == 0) {
+      page_offset = 0;
+    }
+    if (item_count <= 0) {
+      cursor = 0;
+      detail_open = false;
+      if (!confirm_delete || confirm_kind != MemoryDeleteTargetKind::ConversationUnsupported) {
+        clear_confirm();
+      }
+    } else {
+      if (cursor < 0) cursor = 0;
+      if (cursor >= item_count) cursor = item_count - 1;
+    }
+  }
+
+  static int first_visible(int idx, int total, int visible_rows) {
+    if (visible_rows <= 0 || total <= visible_rows) return 0;
+    const int ideal = idx - visible_rows / 2;
+    if (ideal < 0) return 0;
+    const int max_first = total - visible_rows;
+    return ideal > max_first ? max_first : ideal;
+  }
+
+  void set_section(int next_section) {
+    const int clamped = next_section < 0 ? 0
+                      : (next_section >= kMemorySectionCount ? kMemorySectionCount - 1 : next_section);
+    if (clamped != section) {
+      section = clamped;
+      reset_pagination();
+    }
+  }
+
+  bool cycle_subtab(int delta) {
+    if (confirm_delete || detail_open || op_in_progress || delta == 0) return false;
+    if (section == static_cast<int>(MemorySection::Personal)) {
+      const int next = (personal_tab + (delta > 0 ? 1 : 1)) % 2;
+      if (next != personal_tab) {
+        personal_tab = next;
+        reset_pagination();
+        return true;
+      }
+    } else if (section == static_cast<int>(MemorySection::Episodic)) {
+      const int next = (episodic_tab + (delta > 0 ? 1 : 2)) % 3;
+      if (next != episodic_tab) {
+        episodic_tab = next;
+        reset_pagination();
+        return true;
+      }
+    }
+    return false;
+  }
+
+  bool cycle_summary_filter(int delta) {
+    if (confirm_delete || op_in_progress || delta == 0) return false;
+    if (section != static_cast<int>(MemorySection::Episodic) ||
+        episodic_tab != static_cast<int>(EpisodicSubTab::Summaries)) {
+      return false;
+    }
+    const int step = delta > 0 ? 1 : (kMemorySummaryFilterCount - 1);
+    summary_filter_idx = (summary_filter_idx + step) % kMemorySummaryFilterCount;
+    reset_pagination();
+    return true;
+  }
+
+  bool next_page(std::size_t total_count) {
+    if (confirm_delete || detail_open || op_in_progress || page_size == 0) return false;
+    if (page_offset + page_size < total_count) {
+      page_offset += page_size;
+      cursor = 0;
+      clear_confirm();
+      return true;
+    }
+    return false;
+  }
+
+  bool prev_page() {
+    if (confirm_delete || detail_open || op_in_progress || page_size == 0) return false;
+    if (page_offset > 0) {
+      page_offset = page_offset >= page_size ? (page_offset - page_size) : 0;
+      cursor = 0;
+      clear_confirm();
+      return true;
+    }
+    return false;
+  }
+
+  void move_up(int item_count) {
+    if (confirm_delete || detail_open || op_in_progress) return;
+    if (!in_list) {
+      if (section > 0) set_section(section - 1);
+      return;
+    }
+    if (item_count > 0 && cursor > 0) --cursor;
+  }
+
+  void move_down(int item_count) {
+    if (confirm_delete || detail_open || op_in_progress) return;
+    if (!in_list) {
+      if (section + 1 < kMemorySectionCount) set_section(section + 1);
+      return;
+    }
+    if (cursor + 1 < item_count) ++cursor;
+  }
+
+  // Returns true if Circle consumed the press (closed modal/detail/search/list).
+  bool go_back() {
+    if (confirm_delete) { clear_confirm(); return true; }
+    if (detail_open) { detail_open = false; return true; }
+    if (search_active) { search_active = false; search_query.clear(); reset_pagination(); return true; }
+    if (in_list) { in_list = false; return true; }
+    return false;
+  }
+
+  bool matches_confirm(MemoryDeleteTargetKind kind,
+                       const std::string& id,
+                       orbit::MemoryScope scope,
+                       const std::string& game_id,
+                       const std::string& conversation_id) const {
+    return confirm_delete && confirm_kind == kind && confirm_target_id == id &&
+           confirm_scope == scope && confirm_game_id == game_id &&
+           confirm_conversation_id == conversation_id;
+  }
+};
+
 }  // namespace orbit::ps5::ui_state
+

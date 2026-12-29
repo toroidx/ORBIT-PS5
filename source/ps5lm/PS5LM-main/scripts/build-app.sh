@@ -165,7 +165,7 @@ mkdir -p "$obj/orbit"
 orbit_objs=()
 orbit_vis_flags=()
 if [ -f "$llama/vendor/stb/stb_image.h" ]; then
-    orbit_vis_flags+=(-DORBIT_HAVE_STB_IMAGE -I "$llama/vendor/stb")
+    orbit_vis_flags+=(-DORBIT_HAVE_STB_IMAGE -DSTB_IMAGE_STATIC -I "$llama/vendor/stb")
 fi
 for rel in \
     src/core/json_min.cpp \
@@ -175,6 +175,7 @@ for rel in \
     src/core/memory_store_v2.cpp \
     src/core/memory_retriever.cpp \
     src/core/memory_context.cpp \
+    src/core/episodic_consolidator.cpp \
     src/core/game_notes.cpp \
     src/core/knowledge_store.cpp \
     src/core/knowledge_retriever.cpp \
@@ -195,10 +196,14 @@ for rel in \
         extra=("${orbit_vis_flags[@]}")
     fi
     cxx -fexceptions -fcxx-exceptions -I "$orbit_core/src" "${extra[@]}" -c "$orbit_core/$rel" -o "$out_o"
-    if [ "$rel" = "src/core/visual_input.cpp" ] &&
-        "$sdk/bin/llvm-nm" --defined-only -g "$out_o" | grep -qE '[[:space:]]stbi_'; then
-        echo "build-app: visual_input.cpp exports global stbi_* symbols (would collide with libmtmd.a)" >&2
-        exit 2
+    if [ "$rel" = "src/core/visual_input.cpp" ]; then
+        stbi_nm_out="$("$sdk/bin/llvm-nm" --defined-only -g "$out_o")"
+        stbi_leaks="$(printf '%s\n' "$stbi_nm_out" | grep -E '[[:space:]]_?stbi_' || true)"
+        if [ -n "$stbi_leaks" ]; then
+            echo "build-app: visual_input.cpp exports global stbi_* symbols (would collide with libmtmd.a):" >&2
+            printf '%s\n' "$stbi_leaks" >&2
+            exit 2
+        fi
     fi
     orbit_objs+=("$out_o")
 done

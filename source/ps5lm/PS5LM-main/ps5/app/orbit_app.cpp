@@ -13,6 +13,7 @@
 #include <fstream>
 #include <set>
 #include <sstream>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -74,6 +75,49 @@ std::int64_t steady_now_ms() {
   using namespace std::chrono;
   return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
 }
+
+std::int64_t wall_now_ms() {
+  using namespace std::chrono;
+  return duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
+}
+
+std::string trim_copy_ascii(const std::string& s) {
+  std::size_t a = 0;
+  while (a < s.size() && std::isspace(static_cast<unsigned char>(s[a]))) ++a;
+  std::size_t b = s.size();
+  while (b > a && std::isspace(static_cast<unsigned char>(s[b - 1]))) --b;
+  return s.substr(a, b - a);
+}
+
+std::string snippet_preview(const std::string& text, std::size_t max_bytes = 96) {
+  std::string out;
+  out.reserve(std::min(text.size(), max_bytes + 3));
+  for (char c : text) {
+    const char clean = (c == '\n' || c == '\r' || c == '\t') ? ' ' : c;
+    if (clean == ' ' && !out.empty() && out.back() == ' ') continue;
+    if (out.size() >= max_bytes) {
+      out += "...";
+      break;
+    }
+    out.push_back(clean);
+  }
+  return out;
+}
+
+class AtomicBoolGuard {
+ public:
+  explicit AtomicBoolGuard(std::atomic<bool>& flag) : flag_(flag) {
+    acquired_ = !flag_.exchange(true);
+  }
+  ~AtomicBoolGuard() {
+    if (acquired_) flag_.store(false);
+  }
+  bool acquired() const { return acquired_; }
+
+ private:
+  std::atomic<bool>& flag_;
+  bool acquired_ = false;
+};
 
 std::string lower_copy(std::string s) {
   std::transform(s.begin(), s.end(), s.begin(),
@@ -1231,6 +1275,11 @@ OrbitUiSnapshot OrbitApp::ui_snapshot() const {
   snap.legacy_writes_retired = legacy_writes_retired_;
   snap.memory_migration_error = memory_migration_error_;
   snap.last_memory_error = last_memory_error_;
+  snap.memory_overview = cached_memory_overview_;
+  snap.memory_diagnostics = cached_memory_diagnostics_;
+  snap.memory_last_action_message = memory_last_action_message_;
+  snap.memory_last_action_status = memory_last_action_status_;
+  snap.memory_op_in_progress = memory_op_in_progress_.load();
   return snap;
 }
 
@@ -1841,6 +1890,7 @@ void OrbitApp::refresh_snapshot_locked() {
     cached_games_count_ = cached_library_games_.size();
     cached_active_game_title_.clear();
   }
+  refresh_memory_views_locked();
 }
 
 void OrbitApp::set_knowledge_context_config(const orbit::KnowledgeContextConfig& cfg) {
@@ -2637,6 +2687,1343 @@ std::string OrbitApp::write_status_report_locked() const {
     oss << "\n" << multimodal_->diagnostics_report();
   }
   return oss.str();
+}
+
+// ---- Phase 2.6D.4: Native Memory UI queries & mutations ----
+
+std::string OrbitApp::active_conversation_id() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return config_.conversation_id;
+}
+
+std::string OrbitApp::active_game_id() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return active_game_id_;
+}
+
+void OrbitApp::set_memory_action_message_locked(const std::string& msg, MemoryUiStatus status) {
+  memory_last_action_message_ = msg;
+  memory_last_action_status_ = status;
+}
+
+MemoryOverviewView OrbitApp::build_memory_overview_locked() const {
+  MemoryOverviewView v;
+  v.active_game_id = active_game_id_;
+  v.active_game_title = cached_active_game_title_;
+  v.conversation_id = config_.conversation_id;
+  v.last_consolidation_ms = last_consolidation_ms_;
+  v.pressure_level = resources_.pressure_level();
+
+  if (!memory_store_v2_) {
+    v.status = MemoryUiStatus::StorageUnavailable;
+    v.retrieval_available = false;
+    v.retrieval_note = "Persistent memory store is not initialized.";
+    return v;
+  }
+
+  const auto health = memory_store_v2_->health_report();
+  const auto usage = memory_store_v2_->storage_usage();
+  v.memory_only_mode = memory_store_v2_->is_memory_only_mode();
+  v.storage_writable = health.writable;
+  v.corrupt_files_detected = health.corrupt_files_detected;
+  v.quarantined_files = health.quarantined_files;
+
+  const std::string root = memory_store_v2_->memory_root();
+  v.storage_bytes_measured = (!v.memory_only_mode && !root.empty() &&
+                              (usage.total_bytes > 0 || health.writable));
+  v.storage_bytes = v.storage_bytes_measured ? usage.total_bytes : 0;
+
+  std::vector<orbit::MemoryRecord> gen_recs;
+  if (memory_store_v2_->list_records(orbit::MemoryScope::General, {}, gen_recs).ok) {
+    v.general_count = gen_recs.size();
+    for (const auto& r : gen_recs) {
+      if (r.pinned) ++v.pinned_general_count;
+    }
+  } else {
+    v.general_count = usage.general_records;
+  }
+
+  v.game_count_total = usage.game_records;
+  v.game_files_count = usage.game_files;
+  if (!active_game_id_.empty() && orbit::is_valid_game_id(active_game_id_)) {
+    std::vector<orbit::MemoryRecord> game_recs;
+    if (memory_store_v2_->list_records(orbit::MemoryScope::Game, active_game_id_, game_recs).ok) {
+      v.game_count_active = game_recs.size();
+      for (const auto& r : game_recs) {
+        if (r.pinned) ++v.pinned_game_count_active;
+      }
+    }
+  }
+
+  // Scope episodic overview counts to the active conversation so UI matches list panes.
+  if (!config_.conversation_id.empty()) {
+    std::vector<orbit::EpisodicMessageRecord> dummy;
+    std::size_t active_total = 0;
+    if (memory_store_v2_->list_episodic_messages_range(
+            config_.conversation_id, 0, 0, false, dummy, &active_total).ok) {
+      v.active_episodic_count = active_total;
+    }
+    std::vector<orbit::EpisodicArchiveSegmentInfo> segs;
+    if (memory_store_v2_->list_episodic_archive_segments(config_.conversation_id, segs).ok) {
+      v.archive_segment_count = segs.size();
+      std::uint64_t archived = 0;
+      for (const auto& seg : segs) archived += seg.message_count;
+      v.archived_episodic_count = archived;
+    }
+    std::vector<orbit::EpisodicSummary> sums;
+    if (memory_store_v2_->list_episodic_summaries(sums).ok) {
+      std::uint64_t scoped_sums = 0;
+      for (const auto& s : sums) {
+        if (s.conversation_id == config_.conversation_id &&
+            (s.game_id.empty() || s.game_id == active_game_id_)) {
+          ++scoped_sums;
+        }
+      }
+      v.episodic_summary_count = scoped_sums;
+    }
+  }
+
+  if (v.pressure_level == orbit::PressureLevel::Critical) {
+    v.retrieval_available = false;
+    v.retrieval_pressure_limited = true;
+    v.effective_retrieval_limit = 0;
+    v.retrieval_note = "Critical memory pressure: retrieval suspended until memory clears.";
+  } else if (v.pressure_level == orbit::PressureLevel::Elevated) {
+    v.retrieval_available = true;
+    v.retrieval_pressure_limited = true;
+    v.effective_retrieval_limit = orbit::kMemoryMaxResultsElevated;
+    v.retrieval_note = "Elevated pressure: retrieval capped to " +
+                       std::to_string(orbit::kMemoryMaxResultsElevated) + " results.";
+  } else {
+    v.retrieval_available = true;
+    v.retrieval_pressure_limited = false;
+    v.effective_retrieval_limit = orbit::kMemoryMaxResultsNormal;
+    v.retrieval_note = active_game_id_.empty()
+                           ? "General and current conversation scoped (no active game)."
+                           : "General, active game, and current conversation scoped.";
+  }
+
+  if (v.memory_only_mode || (!health.writable && health.status == orbit::MemoryStoreStatus::IoError)) {
+    v.status = MemoryUiStatus::StorageUnavailable;
+  } else if (v.pressure_level == orbit::PressureLevel::Critical) {
+    v.status = MemoryUiStatus::PressureLimited;
+  } else if (v.corrupt_files_detected > 0) {
+    v.status = MemoryUiStatus::CorruptRecord;
+  } else if (v.general_count == 0 && v.game_count_active == 0 &&
+             v.active_episodic_count == 0 && v.archived_episodic_count == 0 &&
+             v.episodic_summary_count == 0) {
+    v.status = MemoryUiStatus::Empty;
+  } else {
+    v.status = MemoryUiStatus::Loaded;
+  }
+  return v;
+}
+
+MemoryDiagnosticsView OrbitApp::build_memory_diagnostics_locked() const {
+  MemoryDiagnosticsView d;
+  d.last_consolidation_ms = last_consolidation_ms_;
+  d.pressure_level = resources_.pressure_level();
+  d.conversation_deletion_status = "Unavailable";
+
+  if (!memory_store_v2_) {
+    d.status = MemoryUiStatus::StorageUnavailable;
+    d.storage_root = "Unavailable";
+    d.issues.push_back("Persistent memory store is not initialized.");
+    return d;
+  }
+
+  const auto health = memory_store_v2_->health_report();
+  const auto usage = memory_store_v2_->storage_usage();
+  const auto schema = memory_store_v2_->schema_metadata();
+
+  d.storage_root = memory_store_v2_->memory_root().empty()
+                       ? std::string("Unavailable")
+                       : memory_store_v2_->memory_root();
+  d.schema_version = schema.schema_version;
+  d.general_records = usage.general_records;
+  d.game_records_total = usage.game_records;
+  d.game_files = usage.game_files;
+  d.active_episodic_messages = usage.episodic_messages;
+  d.archived_episodic_messages = usage.episodic_archived_messages;
+  d.archive_segments = usage.episodic_archive_files;
+  d.episodic_summaries = usage.episodic_summaries;
+  d.healthy = health.healthy;
+  d.writable = health.writable;
+  d.memory_only_mode = memory_store_v2_->is_memory_only_mode();
+  d.recovered_from_backup = health.recovered_from_backup;
+  d.migration_verified = schema.migration_verified;
+  d.migrated_from_v1 = schema.migrated_from_v1;
+  d.legacy_writes_retired = legacy_writes_retired_;
+  d.quarantined_files = health.quarantined_files;
+  d.corrupt_files_detected = health.corrupt_files_detected;
+  d.orphaned_temp_files = health.orphaned_temp_files;
+  d.last_compaction_ms = schema.last_compaction_ms;
+  d.cache_budget_bytes = usage.cache_budget_bytes;
+  d.search_buffer_budget_bytes = usage.search_buffer_budget_bytes;
+  d.issues = health.issues;
+
+  d.storage_bytes_measured = (!d.memory_only_mode && !memory_store_v2_->memory_root().empty() &&
+                              (usage.total_bytes > 0 || health.writable));
+  d.storage_bytes = d.storage_bytes_measured ? usage.total_bytes : 0;
+
+  if (memory_retriever_) {
+    d.retriever_cache_bytes = memory_retriever_->estimated_cache_bytes();
+    d.retriever_cache_suspended = memory_retriever_->is_cache_suspended();
+  }
+
+  if (d.memory_only_mode || !d.writable) {
+    d.status = MemoryUiStatus::StorageUnavailable;
+  } else if (d.corrupt_files_detected > 0) {
+    d.status = MemoryUiStatus::CorruptRecord;
+  } else if (d.pressure_level == orbit::PressureLevel::Critical) {
+    d.status = MemoryUiStatus::PressureLimited;
+  } else {
+    d.status = MemoryUiStatus::Loaded;
+  }
+  return d;
+}
+
+void OrbitApp::refresh_memory_views_locked() {
+  cached_memory_overview_ = build_memory_overview_locked();
+  cached_memory_diagnostics_ = build_memory_diagnostics_locked();
+}
+
+MemoryOverviewView OrbitApp::memory_overview() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return build_memory_overview_locked();
+}
+
+MemoryDiagnosticsView OrbitApp::memory_diagnostics() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return build_memory_diagnostics_locked();
+}
+
+MemoryPageResult<MemoryRecordView> OrbitApp::list_personal_memories_page(
+    orbit::MemoryScope scope,
+    std::size_t offset,
+    std::size_t limit) const {
+  MemoryPageResult<MemoryRecordView> page;
+  page.offset = offset;
+  page.limit = std::clamp<std::size_t>(limit == 0 ? 7 : limit, 1, 64);
+
+  if (scope != orbit::MemoryScope::General && scope != orbit::MemoryScope::Game) {
+    page.status = MemoryUiStatus::OperationFailed;
+    page.is_error = true;
+    page.message = "Invalid personal memory scope.";
+    return page;
+  }
+
+  std::string game_id;
+  orbit::IPersistentMemoryStore* store = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    game_id = active_game_id_;
+    store = memory_store_v2_.get();
+  }
+
+  if (!store) {
+    page.status = MemoryUiStatus::StorageUnavailable;
+    page.is_error = true;
+    page.message = "Memory storage is unavailable.";
+    return page;
+  }
+
+  if (scope == orbit::MemoryScope::Game) {
+    if (game_id.empty() || !orbit::is_valid_game_id(game_id)) {
+      page.status = MemoryUiStatus::Empty;
+      page.message = "No active game selected. Select a game in Library to view game memories.";
+      return page;
+    }
+  }
+
+  std::vector<orbit::MemoryRecord> records;
+  const auto res = store->list_records(
+      scope, scope == orbit::MemoryScope::Game ? game_id : std::string(), records);
+  if (!res.ok) {
+    page.status = (res.status == orbit::MemoryStoreStatus::IoError ||
+                   res.status == orbit::MemoryStoreStatus::NotInitialized)
+                      ? MemoryUiStatus::StorageUnavailable
+                      : MemoryUiStatus::OperationFailed;
+    page.is_error = true;
+    page.message = res.error;
+    return page;
+  }
+
+  // Defensive scope/game filter.
+  std::vector<orbit::MemoryRecord> filtered;
+  filtered.reserve(records.size());
+  for (auto& r : records) {
+    if (r.scope != scope) continue;
+    if (scope == orbit::MemoryScope::General && !r.game_id.empty()) continue;
+    if (scope == orbit::MemoryScope::Game && r.game_id != game_id) continue;
+    filtered.push_back(std::move(r));
+  }
+
+  std::sort(filtered.begin(), filtered.end(),
+            [](const orbit::MemoryRecord& a, const orbit::MemoryRecord& b) {
+              if (a.pinned != b.pinned) return a.pinned > b.pinned;
+              const std::int64_t ta = a.updated_at_ms > 0 ? a.updated_at_ms : a.created_at_ms;
+              const std::int64_t tb = b.updated_at_ms > 0 ? b.updated_at_ms : b.created_at_ms;
+              if (ta != tb) return ta > tb;
+              return a.id < b.id;
+            });
+
+  page.total_count = filtered.size();
+  if (filtered.empty()) {
+    page.status = store->is_memory_only_mode() ? MemoryUiStatus::StorageUnavailable
+                                               : MemoryUiStatus::Empty;
+    page.message = scope == orbit::MemoryScope::Game
+                       ? ("No saved memories for " + game_id + ".")
+                       : "No general personal memories saved yet.";
+    return page;
+  }
+
+  const std::size_t start = std::min(offset, filtered.size());
+  const std::size_t end = std::min(start + page.limit, filtered.size());
+  page.items.reserve(end - start);
+  for (std::size_t i = start; i < end; ++i) {
+    const auto& r = filtered[i];
+    MemoryRecordView v;
+    v.id = r.id;
+    v.scope = r.scope;
+    v.game_id = r.game_id;
+    v.conversation_id = r.conversation_id;
+    v.category = r.category;
+    v.text = r.text;
+    v.importance = r.importance;
+    v.pinned = r.pinned;
+    v.created_at_ms = r.created_at_ms;
+    v.updated_at_ms = r.updated_at_ms;
+    v.last_accessed_ms = r.last_accessed_ms;
+    v.access_count = r.access_count;
+    v.source = r.source;
+    v.provenance = r.provenance;
+    v.content_hash = r.content_hash;
+    page.items.push_back(std::move(v));
+  }
+
+  const auto health = store->health_report();
+  if (store->is_memory_only_mode()) {
+    page.status = MemoryUiStatus::StorageUnavailable;
+    page.message = "Memory-only fallback mode active (changes are not persisted).";
+  } else if (health.corrupt_files_detected > 0) {
+    page.status = MemoryUiStatus::CorruptRecord;
+    page.message = "Corrupt record file detected; see Diagnostics.";
+  } else {
+    page.status = MemoryUiStatus::Loaded;
+  }
+  return page;
+}
+
+MemoryPageResult<EpisodicMessageView> OrbitApp::list_episodic_messages_page(
+    bool archived_only,
+    std::size_t offset,
+    std::size_t limit) const {
+  MemoryPageResult<EpisodicMessageView> page;
+  page.offset = offset;
+  page.limit = std::clamp<std::size_t>(limit == 0 ? 7 : limit, 1, 64);
+
+  std::string conv_id;
+  orbit::IPersistentMemoryStore* store = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    conv_id = config_.conversation_id;
+    store = memory_store_v2_.get();
+  }
+
+  if (!store) {
+    page.status = MemoryUiStatus::StorageUnavailable;
+    page.is_error = true;
+    page.message = "Memory storage is unavailable.";
+    return page;
+  }
+  if (conv_id.empty()) {
+    page.status = MemoryUiStatus::Empty;
+    page.message = "No active conversation.";
+    return page;
+  }
+
+  if (!archived_only) {
+    std::vector<orbit::EpisodicMessageRecord> msgs;
+    std::size_t total = 0;
+    const auto res = store->list_episodic_messages_range(
+        conv_id, offset, page.limit, /*include_archived=*/false, msgs, &total);
+    if (!res.ok) {
+      page.status = MemoryUiStatus::OperationFailed;
+      page.is_error = true;
+      page.message = res.error;
+      return page;
+    }
+    page.total_count = total;
+    page.items.reserve(msgs.size());
+    for (const auto& m : msgs) {
+      if (m.conversation_id != conv_id) continue;
+      EpisodicMessageView v;
+      v.conversation_id = m.conversation_id;
+      v.game_id = m.game_id;
+      v.message_id = m.message.id;
+      v.role = m.message.role;
+      v.content = m.message.content;
+      v.timestamp_ms = m.message.timestamp_ms;
+      v.is_archived = false;
+      v.is_fallback = m.message.is_fallback;
+      page.items.push_back(std::move(v));
+    }
+    page.status = total == 0 ? MemoryUiStatus::Empty : MemoryUiStatus::Loaded;
+    if (total == 0) page.message = "No active episodic messages for this conversation.";
+    return page;
+  }
+
+  // Archived-only bounded slice: never load the entire archive into UI memory.
+  std::vector<orbit::EpisodicArchiveSegmentInfo> segs;
+  const auto seg_res = store->list_episodic_archive_segments(conv_id, segs);
+  if (!seg_res.ok) {
+    page.status = MemoryUiStatus::OperationFailed;
+    page.is_error = true;
+    page.message = seg_res.error;
+    return page;
+  }
+  std::size_t archived_total = 0;
+  for (const auto& s : segs) archived_total += s.message_count;
+  page.total_count = archived_total;
+  if (archived_total == 0) {
+    page.status = MemoryUiStatus::Empty;
+    page.message = "No archived episodic segments for this conversation.";
+    return page;
+  }
+
+  // Store range ordering is archive segments oldest-first, then active messages.
+  // Verify exact range ordering by querying archived_total vs combined_total.
+  std::vector<orbit::EpisodicMessageRecord> slice;
+  std::size_t combined_total = 0;
+  const std::size_t safe_offset = std::min(offset, archived_total);
+  const std::size_t bounded_limit =
+      std::min(page.limit, archived_total - safe_offset);
+  const auto rr = store->list_episodic_messages_range(
+      conv_id, safe_offset, bounded_limit, /*include_archived=*/true, slice, &combined_total);
+  if (!rr.ok) {
+    page.status = MemoryUiStatus::OperationFailed;
+    page.is_error = true;
+    page.message = rr.error;
+    return page;
+  }
+
+  auto segment_for_index = [&segs](std::size_t idx) -> std::string {
+    std::size_t cursor = 0;
+    for (const auto& s : segs) {
+      if (idx < cursor + s.message_count) return s.segment_file;
+      cursor += s.message_count;
+    }
+    return {};
+  };
+
+  page.items.reserve(slice.size());
+  for (std::size_t i = 0; i < slice.size(); ++i) {
+    const auto& m = slice[i];
+    if (m.conversation_id != conv_id) continue;
+    EpisodicMessageView v;
+    v.conversation_id = m.conversation_id;
+    v.game_id = m.game_id;
+    v.message_id = m.message.id;
+    v.role = m.message.role;
+    v.content = m.message.content;
+    v.timestamp_ms = m.message.timestamp_ms;
+    v.is_archived = true;
+    v.segment_file = segment_for_index(safe_offset + i);
+    v.is_fallback = m.message.is_fallback;
+    page.items.push_back(std::move(v));
+  }
+  page.status = page.items.empty() ? MemoryUiStatus::Empty : MemoryUiStatus::Loaded;
+  return page;
+}
+
+std::vector<EpisodicArchiveSegmentView> OrbitApp::list_episodic_archive_segments() const {
+  std::vector<EpisodicArchiveSegmentView> out;
+  std::string conv_id;
+  orbit::IPersistentMemoryStore* store = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    conv_id = config_.conversation_id;
+    store = memory_store_v2_.get();
+  }
+  if (!store || conv_id.empty()) return out;
+  std::vector<orbit::EpisodicArchiveSegmentInfo> segs;
+  if (!store->list_episodic_archive_segments(conv_id, segs).ok) return out;
+  out.reserve(segs.size());
+  for (const auto& s : segs) {
+    EpisodicArchiveSegmentView v;
+    v.conversation_id = s.conversation_id;
+    v.segment_index = s.segment_index;
+    v.segment_file = s.segment_file;
+    v.message_count = s.message_count;
+    v.first_timestamp_ms = s.first_timestamp_ms;
+    v.last_timestamp_ms = s.last_timestamp_ms;
+    out.push_back(std::move(v));
+  }
+  return out;
+}
+
+MemoryPageResult<EpisodicSummaryView> OrbitApp::list_episodic_summaries_page(
+    const std::string& category_filter,
+    std::size_t offset,
+    std::size_t limit,
+    bool include_supporting_previews) const {
+  MemoryPageResult<EpisodicSummaryView> page;
+  page.offset = offset;
+  page.limit = std::clamp<std::size_t>(limit == 0 ? 7 : limit, 1, 64);
+
+  std::string conv_id;
+  std::string game_id;
+  orbit::IPersistentMemoryStore* store = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    conv_id = config_.conversation_id;
+    game_id = active_game_id_;
+    store = memory_store_v2_.get();
+  }
+  if (!store) {
+    page.status = MemoryUiStatus::StorageUnavailable;
+    page.is_error = true;
+    page.message = "Memory storage is unavailable.";
+    return page;
+  }
+
+  std::vector<orbit::EpisodicSummary> all;
+  const auto res = store->list_episodic_summaries(all);
+  if (!res.ok) {
+    page.status = MemoryUiStatus::OperationFailed;
+    page.is_error = true;
+    page.message = res.error;
+    return page;
+  }
+
+  // Strictly isolate to active conversation and compatible game scope.
+  std::vector<orbit::EpisodicSummary> scoped;
+  std::unordered_map<std::string, std::string> superseded_by;
+  for (const auto& s : all) {
+    if (s.conversation_id != conv_id) continue;
+    if (!s.game_id.empty() && s.game_id != game_id) continue;
+    if (!s.supersedes_id.empty()) {
+      superseded_by[s.supersedes_id] = s.id;
+    }
+    scoped.push_back(s);
+  }
+
+  std::string norm_filter = lower_copy(trim_copy_ascii(category_filter));
+  if (norm_filter == "all") norm_filter.clear();
+
+  std::vector<orbit::EpisodicSummary> filtered;
+  filtered.reserve(scoped.size());
+  for (const auto& s : scoped) {
+    if (!norm_filter.empty() && lower_copy(orbit::to_string(s.category)) != norm_filter) {
+      continue;
+    }
+    filtered.push_back(s);
+  }
+
+  std::sort(filtered.begin(), filtered.end(),
+            [&superseded_by](const orbit::EpisodicSummary& a, const orbit::EpisodicSummary& b) {
+              const bool sa = (superseded_by.find(a.id) != superseded_by.end());
+              const bool sb = (superseded_by.find(b.id) != superseded_by.end());
+              if (sa != sb) return !sa;  // Current summaries before superseded ones.
+              const std::int64_t ta = a.updated_at_ms > 0 ? a.updated_at_ms : a.created_at_ms;
+              const std::int64_t tb = b.updated_at_ms > 0 ? b.updated_at_ms : b.created_at_ms;
+              if (ta != tb) return ta > tb;
+              return a.id < b.id;
+            });
+
+  page.total_count = filtered.size();
+  if (filtered.empty()) {
+    page.status = MemoryUiStatus::Empty;
+    page.message = norm_filter.empty()
+                       ? "No consolidated summaries yet for this conversation."
+                       : ("No summaries in category '" + norm_filter + "'.");
+    return page;
+  }
+
+  const std::size_t start = std::min(offset, filtered.size());
+  const std::size_t end = std::min(start + page.limit, filtered.size());
+
+  // Collect source IDs needed strictly for the visible page (bounded).
+  std::set<std::string> wanted_ids;
+  if (include_supporting_previews) {
+    for (std::size_t i = start; i < end; ++i) {
+      for (const auto& sid : filtered[i].source_message_ids) {
+        if (!sid.empty()) wanted_ids.insert(sid);
+      }
+    }
+  }
+
+  std::unordered_map<std::string, EpisodicSourceMessagePreview> msg_lookup;
+  if (!wanted_ids.empty() && !conv_id.empty()) {
+    std::vector<orbit::EpisodicArchiveSegmentInfo> segs;
+    std::size_t archived_total = 0;
+    if (store->list_episodic_archive_segments(conv_id, segs).ok) {
+      for (const auto& seg : segs) archived_total += seg.message_count;
+    }
+    // Scan in bounded 32-message batches until all wanted IDs are resolved or exhausted.
+    std::size_t scan_off = 0;
+    std::size_t batches = 0;
+    while (batches < 64 && msg_lookup.size() < wanted_ids.size()) {
+      ++batches;
+      std::vector<orbit::EpisodicMessageRecord> batch;
+      std::size_t total_msgs = 0;
+      if (!store->list_episodic_messages_range(
+              conv_id, scan_off, 32, /*include_archived=*/true, batch, &total_msgs).ok ||
+          batch.empty()) {
+        break;
+      }
+      for (std::size_t j = 0; j < batch.size(); ++j) {
+        const auto& m = batch[j];
+        if (m.conversation_id != conv_id) continue;
+        if (wanted_ids.count(m.message.id) != 0) {
+          EpisodicSourceMessagePreview p;
+          p.message_id = m.message.id;
+          p.timestamp_ms = m.message.timestamp_ms;
+          p.role = m.message.role;
+          p.preview = snippet_preview(m.message.content, 110);
+          p.is_archived = (scan_off + j) < archived_total;
+          p.found = true;
+          msg_lookup[m.message.id] = std::move(p);
+        }
+      }
+      scan_off += batch.size();
+      if (scan_off >= total_msgs) break;
+    }
+  }
+
+  page.items.reserve(end - start);
+  for (std::size_t i = start; i < end; ++i) {
+    const auto& s = filtered[i];
+    EpisodicSummaryView v;
+    v.id = s.id;
+    v.conversation_id = s.conversation_id;
+    v.game_id = s.game_id;
+    v.category = s.category;
+    v.text = s.text;
+    v.turn_range_start = s.turn_range_start;
+    v.turn_range_end = s.turn_range_end;
+    v.message_count = s.message_count;
+    v.created_at_ms = s.created_at_ms;
+    v.updated_at_ms = s.updated_at_ms;
+    v.importance = s.importance;
+    v.pinned = s.pinned;
+    v.consolidation_version = s.consolidation_version;
+    v.supersedes_id = s.supersedes_id;
+    auto sit = superseded_by.find(s.id);
+    if (sit != superseded_by.end()) {
+      v.is_superseded = true;
+      v.superseded_by_id = sit->second;
+    }
+    v.source_message_ids = s.source_message_ids;
+    v.source_timestamps_ms = s.source_timestamps_ms;
+    if (include_supporting_previews) {
+      for (std::size_t k = 0; k < s.source_message_ids.size(); ++k) {
+        const auto& sid = s.source_message_ids[k];
+        auto lit = msg_lookup.find(sid);
+        if (lit != msg_lookup.end()) {
+          v.supporting_messages.push_back(lit->second);
+        } else {
+          EpisodicSourceMessagePreview missing;
+          missing.message_id = sid;
+          missing.timestamp_ms =
+              k < s.source_timestamps_ms.size() ? s.source_timestamps_ms[k] : 0;
+          missing.preview = "(Source message unavailable)";
+          missing.found = false;
+          v.supporting_messages.push_back(std::move(missing));
+        }
+      }
+    }
+    page.items.push_back(std::move(v));
+  }
+  page.status = MemoryUiStatus::Loaded;
+  return page;
+}
+
+MemorySearchResultView OrbitApp::search_memories(
+    const std::string& query,
+    MemorySearchScopeFilter scope_filter,
+    const std::string& summary_category_filter,
+    bool include_messages,
+    std::size_t limit) const {
+  MemorySearchResultView out;
+  out.query = trim_copy_ascii(query);
+
+  std::string conv_id;
+  std::string game_id;
+  orbit::IMemoryRetriever* retriever = nullptr;
+  orbit::PressureLevel pressure = orbit::PressureLevel::Normal;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    conv_id = config_.conversation_id;
+    game_id = active_game_id_;
+    retriever = memory_retriever_.get();
+    pressure = resources_.pressure_level();
+  }
+
+  if (!retriever) {
+    out.status = MemoryUiStatus::StorageUnavailable;
+    out.message = "Memory retriever is unavailable.";
+    return out;
+  }
+
+  if (pressure == orbit::PressureLevel::Critical) {
+    out.status = MemoryUiStatus::PressureLimited;
+    out.pressure_limited = true;
+    out.message = "Critical memory pressure: search paused to protect system memory.";
+    return out;
+  }
+
+  if (scope_filter == MemorySearchScopeFilter::Game &&
+      (game_id.empty() || !orbit::is_valid_game_id(game_id))) {
+    out.status = MemoryUiStatus::Empty;
+    out.message = "No active game selected for game-scoped search.";
+    return out;
+  }
+
+  const std::size_t cap = pressure == orbit::PressureLevel::Elevated
+                              ? std::min<std::size_t>(limit == 0 ? 3 : limit,
+                                                      orbit::kMemoryMaxResultsElevated)
+                              : std::clamp<std::size_t>(limit == 0 ? 12 : limit, 1, 32);
+  if (pressure == orbit::PressureLevel::Elevated) {
+    out.pressure_limited = true;
+  }
+
+  orbit::MemoryQuery mq;
+  mq.text = out.query;
+  mq.active_game_id = game_id;
+  mq.conversation_id = conv_id;
+  mq.category = lower_copy(trim_copy_ascii(summary_category_filter));
+  if (mq.category == "all") mq.category.clear();
+  mq.max_results = cap;
+  mq.max_context_bytes = pressure == orbit::PressureLevel::Elevated ? 1024 : 4096;
+  mq.include_archived_episodic = true;
+
+  switch (scope_filter) {
+    case MemorySearchScopeFilter::General:
+      mq.scopes = {orbit::MemoryScope::General};
+      mq.include_episodic_messages = false;
+      break;
+    case MemorySearchScopeFilter::Game:
+      mq.scopes = {orbit::MemoryScope::Game};
+      mq.include_episodic_messages = false;
+      break;
+    case MemorySearchScopeFilter::EpisodicSummaries:
+      mq.scopes = {orbit::MemoryScope::Episodic};
+      mq.include_episodic_messages = false;
+      break;
+    case MemorySearchScopeFilter::EpisodicMessages:
+      mq.scopes = {orbit::MemoryScope::Episodic};
+      mq.include_episodic_messages = true;
+      break;
+    case MemorySearchScopeFilter::AllInContext:
+    default:
+      mq.scopes = {orbit::MemoryScope::General, orbit::MemoryScope::Episodic};
+      if (!game_id.empty() && orbit::is_valid_game_id(game_id)) {
+        mq.scopes.push_back(orbit::MemoryScope::Game);
+      }
+      mq.include_episodic_messages = include_messages;
+      break;
+  }
+
+  const auto res = retriever->search(mq, wall_now_ms());
+  out.candidates_scanned = res.candidates_scanned;
+  out.excluded_by_scope = res.excluded_by_scope;
+  if (!res.result.ok) {
+    out.status = MemoryUiStatus::OperationFailed;
+    out.message = res.result.error;
+    return out;
+  }
+
+  // Build lowercase query tokens for strict UI search matching so recency/importance
+  // fallback candidates from MemoryRetriever do not masquerade as matches in Search UI.
+  std::vector<std::string> query_tokens;
+  if (!out.query.empty()) {
+    const std::string q_lower = lower_copy(out.query);
+    std::string cur;
+    for (unsigned char ch : q_lower) {
+      if (std::isalnum(ch) || ch >= 0x80) {
+        cur.push_back(static_cast<char>(ch));
+      } else if (!cur.empty()) {
+        query_tokens.push_back(std::move(cur));
+        cur.clear();
+      }
+    }
+    if (!cur.empty()) query_tokens.push_back(std::move(cur));
+  }
+  const auto matches_ui_query = [&](const std::string& text, const std::string& category) {
+    if (query_tokens.empty()) return true;
+    const std::string hay = lower_copy(text + " " + category);
+    for (const auto& tok : query_tokens) {
+      if (hay.find(tok) == std::string::npos) return false;
+    }
+    return true;
+  };
+
+  for (const auto& h : res.hits) {
+    if (scope_filter == MemorySearchScopeFilter::EpisodicMessages && !h.is_message) continue;
+    if (scope_filter == MemorySearchScopeFilter::EpisodicSummaries && !h.is_summary) continue;
+
+    MemorySearchHitView v;
+    v.scope = h.scope;
+    v.score = h.score;
+    v.is_summary = h.is_summary;
+    v.is_message = h.is_message;
+    v.is_archived = h.is_archived;
+
+    if (h.is_summary) {
+      if (h.summary.conversation_id != conv_id) continue;
+      if (!h.summary.game_id.empty() && h.summary.game_id != game_id) continue;
+      v.id = h.summary.id;
+      v.game_id = h.summary.game_id;
+      v.conversation_id = h.summary.conversation_id;
+      v.category = orbit::to_string(h.summary.category);
+      v.text = h.summary.text;
+      v.pinned = h.summary.pinned;
+      v.timestamp_ms = h.summary.updated_at_ms > 0 ? h.summary.updated_at_ms
+                                                   : h.summary.created_at_ms;
+    } else if (h.is_message) {
+      if (h.episodic_message.conversation_id != conv_id) continue;
+      v.id = h.episodic_message.message.id;
+      v.game_id = h.episodic_message.game_id;
+      v.conversation_id = h.episodic_message.conversation_id;
+      v.category = h.is_archived ? "archived" : "active";
+      v.text = h.episodic_message.message.content;
+      v.timestamp_ms = h.episodic_message.message.timestamp_ms;
+    } else {
+      if (h.scope == orbit::MemoryScope::Game && h.record.game_id != game_id) continue;
+      if (h.scope == orbit::MemoryScope::General && !h.record.game_id.empty()) continue;
+      v.id = h.record.id;
+      v.game_id = h.record.game_id;
+      v.conversation_id = h.record.conversation_id;
+      v.category = h.record.category;
+      v.text = h.record.text;
+      v.pinned = h.record.pinned;
+      v.timestamp_ms = h.record.updated_at_ms > 0 ? h.record.updated_at_ms
+                                                  : h.record.created_at_ms;
+    }
+    if (!matches_ui_query(v.text, v.category)) continue;
+    out.hits.push_back(std::move(v));
+  }
+
+  if (out.hits.empty()) {
+    out.status = out.query.empty() ? MemoryUiStatus::Empty : MemoryUiStatus::SearchNoResults;
+    out.message = out.query.empty() ? "No matching memories available."
+                                    : ("No matches for \"" + out.query + "\".");
+  } else {
+    out.status = out.pressure_limited ? MemoryUiStatus::PressureLimited : MemoryUiStatus::Loaded;
+    if (out.pressure_limited) {
+      out.message = "Results limited due to elevated memory pressure.";
+    }
+  }
+  return out;
+}
+
+MemoryOpResult OrbitApp::edit_personal_memory(
+    orbit::MemoryScope scope,
+    const std::string& expected_game_id,
+    const std::string& id,
+    const std::string& new_text) {
+  MemoryOpResult op;
+  AtomicBoolGuard guard(memory_op_in_progress_);
+  if (!guard.acquired()) {
+    op.status = MemoryUiStatus::OperationFailed;
+    op.error = "Another memory operation is already in progress.";
+    op.message = op.error;
+    return op;
+  }
+
+  if (scope != orbit::MemoryScope::General && scope != orbit::MemoryScope::Game) {
+    op.status = MemoryUiStatus::OperationFailed;
+    op.error = "Only General and Game personal memories can be edited.";
+    op.message = op.error;
+    return op;
+  }
+
+  const std::string trimmed = trim_copy_ascii(new_text);
+  if (trimmed.empty()) {
+    op.status = MemoryUiStatus::OperationFailed;
+    op.error = "Memory text cannot be empty.";
+    op.message = op.error;
+    return op;
+  }
+  if (!orbit::is_valid_utf8(trimmed)) {
+    op.status = MemoryUiStatus::OperationFailed;
+    op.error = "Memory text contains invalid UTF-8.";
+    op.message = op.error;
+    return op;
+  }
+  if (trimmed.size() > orbit::kMaxMemoryTextBytes) {
+    op.status = MemoryUiStatus::OperationFailed;
+    op.error = "Memory text exceeds " + std::to_string(orbit::kMaxMemoryTextBytes) + " bytes.";
+    op.message = op.error;
+    return op;
+  }
+
+  std::lock_guard<std::mutex> turn_lock(turn_mutex_);
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!initialized_.load() || !memory_store_v2_) {
+    op.status = MemoryUiStatus::StorageUnavailable;
+    op.error = "Memory store is not initialized.";
+    op.message = op.error;
+    set_memory_action_message_locked(op.error, op.status);
+    return op;
+  }
+
+  std::string target_game;
+  if (scope == orbit::MemoryScope::Game) {
+    if (active_game_id_.empty() || !orbit::is_valid_game_id(active_game_id_) ||
+        expected_game_id != active_game_id_) {
+      op.status = MemoryUiStatus::OperationFailed;
+      op.error = "Game memory edit rejected: active game scope mismatch.";
+      op.message = op.error;
+      set_memory_action_message_locked(op.error, op.status);
+      return op;
+    }
+    target_game = active_game_id_;
+  } else if (!expected_game_id.empty()) {
+    op.status = MemoryUiStatus::OperationFailed;
+    op.error = "General memory edit rejected: unexpected game ID.";
+    op.message = op.error;
+    set_memory_action_message_locked(op.error, op.status);
+    return op;
+  }
+
+  orbit::MemoryRecord rec;
+  const auto gr = memory_store_v2_->get_record(scope, target_game, id, rec);
+  if (!gr.ok) {
+    op.status = gr.status == orbit::MemoryStoreStatus::NotFound
+                    ? MemoryUiStatus::OperationFailed
+                    : MemoryUiStatus::StorageUnavailable;
+    op.error = gr.error.empty() ? "Memory record not found." : gr.error;
+    op.message = op.error;
+    set_memory_action_message_locked(op.error, op.status);
+    return op;
+  }
+
+  // Preserve id, scope, game_id, conversation_id, category, created_at_ms, pin, provenance, importance.
+  rec.text = trimmed;
+  rec.content_hash.clear();  // Store recalculates SHA-256 deterministically.
+  const std::int64_t now = wall_now_ms();
+  rec.updated_at_ms = now > rec.created_at_ms ? now : (rec.created_at_ms + 1);
+
+  const auto ur = memory_store_v2_->update_record(rec);
+  if (!ur.ok) {
+    op.status = ur.status == orbit::MemoryStoreStatus::IoError
+                    ? MemoryUiStatus::StorageUnavailable
+                    : MemoryUiStatus::OperationFailed;
+    op.error = ur.error;
+    op.message = op.error;
+    last_memory_error_ = ur.error;
+    set_memory_action_message_locked(op.error, op.status);
+    return op;
+  }
+
+  if (memory_retriever_) {
+    memory_retriever_->release_cache(orbit::PressureLevel::Normal, "memory_edited");
+  }
+  if (conversation_) {
+    std::string reload_err;
+    conversation_->load(reload_err);
+  }
+  last_memory_error_.clear();
+  op.ok = true;
+  op.status = MemoryUiStatus::OperationSuccess;
+  op.affected_id = id;
+  op.message = "Memory updated.";
+  set_memory_action_message_locked(op.message, op.status);
+  refresh_snapshot_locked();
+  return op;
+}
+
+MemoryOpResult OrbitApp::set_personal_memory_pinned(
+    orbit::MemoryScope scope,
+    const std::string& expected_game_id,
+    const std::string& id,
+    bool pinned) {
+  MemoryOpResult op;
+  AtomicBoolGuard guard(memory_op_in_progress_);
+  if (!guard.acquired()) {
+    op.status = MemoryUiStatus::OperationFailed;
+    op.error = "Another memory operation is already in progress.";
+    op.message = op.error;
+    return op;
+  }
+  if (scope != orbit::MemoryScope::General && scope != orbit::MemoryScope::Game) {
+    op.status = MemoryUiStatus::OperationFailed;
+    op.error = "Only General and Game personal memories can be pinned.";
+    op.message = op.error;
+    return op;
+  }
+
+  std::lock_guard<std::mutex> turn_lock(turn_mutex_);
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!initialized_.load() || !memory_store_v2_) {
+    op.status = MemoryUiStatus::StorageUnavailable;
+    op.error = "Memory store is not initialized.";
+    op.message = op.error;
+    set_memory_action_message_locked(op.error, op.status);
+    return op;
+  }
+
+  std::string target_game;
+  if (scope == orbit::MemoryScope::Game) {
+    if (active_game_id_.empty() || expected_game_id != active_game_id_) {
+      op.status = MemoryUiStatus::OperationFailed;
+      op.error = "Pin rejected: active game scope mismatch.";
+      op.message = op.error;
+      set_memory_action_message_locked(op.error, op.status);
+      return op;
+    }
+    target_game = active_game_id_;
+  } else if (!expected_game_id.empty()) {
+    op.status = MemoryUiStatus::OperationFailed;
+    op.error = "Pin rejected: unexpected game ID for General scope.";
+    op.message = op.error;
+    set_memory_action_message_locked(op.error, op.status);
+    return op;
+  }
+
+  orbit::MemoryRecord rec;
+  const auto gr = memory_store_v2_->get_record(scope, target_game, id, rec);
+  if (!gr.ok) {
+    op.status = MemoryUiStatus::OperationFailed;
+    op.error = gr.error.empty() ? "Memory record not found." : gr.error;
+    op.message = op.error;
+    set_memory_action_message_locked(op.error, op.status);
+    return op;
+  }
+
+  rec.pinned = pinned;
+  const std::int64_t now = wall_now_ms();
+  rec.updated_at_ms = now > rec.created_at_ms ? now : (rec.created_at_ms + 1);
+  const auto ur = memory_store_v2_->update_record(rec);
+  if (!ur.ok) {
+    op.status = MemoryUiStatus::OperationFailed;
+    op.error = ur.error;
+    op.message = op.error;
+    set_memory_action_message_locked(op.error, op.status);
+    return op;
+  }
+
+  if (memory_retriever_) {
+    memory_retriever_->release_cache(orbit::PressureLevel::Normal, "memory_pin_updated");
+  }
+  if (conversation_) {
+    std::string reload_err;
+    conversation_->load(reload_err);
+  }
+  op.ok = true;
+  op.status = MemoryUiStatus::OperationSuccess;
+  op.affected_id = id;
+  op.message = pinned ? "Memory pinned." : "Memory unpinned.";
+  set_memory_action_message_locked(op.message, op.status);
+  refresh_snapshot_locked();
+  return op;
+}
+
+MemoryOpResult OrbitApp::delete_personal_memory(
+    orbit::MemoryScope scope,
+    const std::string& expected_game_id,
+    const std::string& id,
+    bool confirmed) {
+  MemoryOpResult op;
+  if (!confirmed) {
+    op.status = MemoryUiStatus::OperationFailed;
+    op.error = "Explicit confirmation required before deleting a memory.";
+    op.message = op.error;
+    return op;
+  }
+  AtomicBoolGuard guard(memory_op_in_progress_);
+  if (!guard.acquired()) {
+    op.status = MemoryUiStatus::OperationFailed;
+    op.error = "Another memory operation is already in progress.";
+    op.message = op.error;
+    return op;
+  }
+  if (scope != orbit::MemoryScope::General && scope != orbit::MemoryScope::Game) {
+    op.status = MemoryUiStatus::OperationFailed;
+    op.error = "Invalid personal memory scope for deletion.";
+    op.message = op.error;
+    return op;
+  }
+
+  std::lock_guard<std::mutex> turn_lock(turn_mutex_);
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!initialized_.load() || !memory_store_v2_) {
+    op.status = MemoryUiStatus::StorageUnavailable;
+    op.error = "Memory store is not initialized.";
+    op.message = op.error;
+    set_memory_action_message_locked(op.error, op.status);
+    return op;
+  }
+
+  std::string target_game;
+  if (scope == orbit::MemoryScope::Game) {
+    if (active_game_id_.empty() || !orbit::is_valid_game_id(active_game_id_) ||
+        expected_game_id != active_game_id_) {
+      op.status = MemoryUiStatus::OperationFailed;
+      op.error = "Delete rejected: active game scope mismatch.";
+      op.message = op.error;
+      set_memory_action_message_locked(op.error, op.status);
+      return op;
+    }
+    target_game = active_game_id_;
+  } else if (!expected_game_id.empty()) {
+    op.status = MemoryUiStatus::OperationFailed;
+    op.error = "Delete rejected: unexpected game ID for General scope.";
+    op.message = op.error;
+    set_memory_action_message_locked(op.error, op.status);
+    return op;
+  }
+
+  // Confirm record exists in the exact requested scope before removing.
+  orbit::MemoryRecord existing;
+  const auto gr = memory_store_v2_->get_record(scope, target_game, id, existing);
+  if (!gr.ok) {
+    op.status = MemoryUiStatus::OperationFailed;
+    op.error = "Selected memory no longer exists in this scope.";
+    op.message = op.error;
+    set_memory_action_message_locked(op.error, op.status);
+    return op;
+  }
+
+  const auto rm = memory_store_v2_->remove_record(scope, target_game, id);
+  if (!rm.ok) {
+    op.status = MemoryUiStatus::OperationFailed;
+    op.error = rm.error;
+    op.message = op.error;
+    set_memory_action_message_locked(op.error, op.status);
+    return op;
+  }
+
+  if (memory_retriever_) {
+    memory_retriever_->release_cache(orbit::PressureLevel::Normal, "memory_deleted");
+  }
+  if (conversation_) {
+    std::string reload_err;
+    conversation_->load(reload_err);
+  }
+  op.ok = true;
+  op.status = MemoryUiStatus::OperationSuccess;
+  op.affected_id = id;
+  op.message = scope == orbit::MemoryScope::Game ? "Game memory deleted."
+                                                  : "General memory deleted.";
+  set_memory_action_message_locked(op.message, op.status);
+  refresh_snapshot_locked();
+  return op;
+}
+
+MemoryOpResult OrbitApp::delete_episodic_summary(const std::string& id, bool confirmed) {
+  MemoryOpResult op;
+  if (!confirmed) {
+    op.status = MemoryUiStatus::OperationFailed;
+    op.error = "Explicit confirmation required before deleting a summary.";
+    op.message = op.error;
+    return op;
+  }
+  AtomicBoolGuard guard(memory_op_in_progress_);
+  if (!guard.acquired()) {
+    op.status = MemoryUiStatus::OperationFailed;
+    op.error = "Another memory operation is already in progress.";
+    op.message = op.error;
+    return op;
+  }
+
+  std::lock_guard<std::mutex> turn_lock(turn_mutex_);
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!initialized_.load() || !memory_store_v2_) {
+    op.status = MemoryUiStatus::StorageUnavailable;
+    op.error = "Memory store is not initialized.";
+    op.message = op.error;
+    set_memory_action_message_locked(op.error, op.status);
+    return op;
+  }
+
+  std::vector<orbit::EpisodicSummary> all;
+  if (!memory_store_v2_->list_episodic_summaries(all).ok) {
+    op.status = MemoryUiStatus::StorageUnavailable;
+    op.error = "Unable to read episodic summaries.";
+    op.message = op.error;
+    set_memory_action_message_locked(op.error, op.status);
+    return op;
+  }
+
+  bool found_in_scope = false;
+  for (const auto& s : all) {
+    if (s.id == id) {
+      if (s.conversation_id != config_.conversation_id ||
+          (!s.game_id.empty() && s.game_id != active_game_id_)) {
+        op.status = MemoryUiStatus::OperationFailed;
+        op.error = "Summary belongs to a different conversation or game scope.";
+        op.message = op.error;
+        set_memory_action_message_locked(op.error, op.status);
+        return op;
+      }
+      found_in_scope = true;
+      break;
+    }
+  }
+  if (!found_in_scope) {
+    op.status = MemoryUiStatus::OperationFailed;
+    op.error = "Summary not found.";
+    op.message = op.error;
+    set_memory_action_message_locked(op.error, op.status);
+    return op;
+  }
+
+  // Strictly deletes the summary ONLY; source messages remain intact.
+  const auto rm = memory_store_v2_->remove_episodic_summary(id);
+  if (!rm.ok) {
+    op.status = MemoryUiStatus::OperationFailed;
+    op.error = rm.error;
+    op.message = op.error;
+    set_memory_action_message_locked(op.error, op.status);
+    return op;
+  }
+
+  if (memory_retriever_) {
+    memory_retriever_->release_cache(orbit::PressureLevel::Normal, "summary_deleted");
+  }
+  op.ok = true;
+  op.status = MemoryUiStatus::OperationSuccess;
+  op.affected_id = id;
+  op.message = "Summary deleted. Source messages were preserved.";
+  set_memory_action_message_locked(op.message, op.status);
+  refresh_snapshot_locked();
+  return op;
+}
+
+MemoryOpResult OrbitApp::delete_episodic_message_and_invalidate(
+    const std::string& conversation_id,
+    const std::string& message_id,
+    bool confirmed) {
+  MemoryOpResult op;
+  if (!confirmed) {
+    op.status = MemoryUiStatus::OperationFailed;
+    op.error = "Explicit confirmation required before deleting an episodic message.";
+    op.message = op.error;
+    return op;
+  }
+  AtomicBoolGuard guard(memory_op_in_progress_);
+  if (!guard.acquired()) {
+    op.status = MemoryUiStatus::OperationFailed;
+    op.error = "Another memory operation is already in progress.";
+    op.message = op.error;
+    return op;
+  }
+
+  std::lock_guard<std::mutex> turn_lock(turn_mutex_);
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!initialized_.load() || !memory_store_v2_) {
+    op.status = MemoryUiStatus::StorageUnavailable;
+    op.error = "Memory store is not initialized.";
+    op.message = op.error;
+    set_memory_action_message_locked(op.error, op.status);
+    return op;
+  }
+  if (conversation_id != config_.conversation_id) {
+    op.status = MemoryUiStatus::OperationFailed;
+    op.error = "Cannot delete message from a different conversation.";
+    op.message = op.error;
+    set_memory_action_message_locked(op.error, op.status);
+    return op;
+  }
+
+  orbit::EpisodicConsolidator consolidator(*memory_store_v2_, &resources_);
+  orbit::EpisodicConsolidationConfig cfg;
+  cfg.now_ms = wall_now_ms();
+  const auto cres = consolidator.invalidate_for_deleted_message(
+      conversation_id, message_id, cfg, memory_retriever_.get());
+  if (!cres.result.ok) {
+    op.status = cres.aborted_memory_pressure ? MemoryUiStatus::PressureLimited
+                                             : MemoryUiStatus::OperationFailed;
+    op.error = cres.result.error.empty() ? cres.reason : cres.result.error;
+    op.message = op.error;
+    set_memory_action_message_locked(op.error, op.status);
+    refresh_snapshot_locked();
+    return op;
+  }
+
+  last_consolidation_ms_ = cfg.now_ms;
+  if (conversation_) {
+    std::string reload_err;
+    conversation_->load(reload_err);
+  }
+  op.ok = true;
+  op.status = MemoryUiStatus::OperationSuccess;
+  op.affected_id = message_id;
+  op.message = "Message deleted; " + std::to_string(cres.summaries_invalidated) +
+               " dependent " + (cres.summaries_invalidated == 1 ? "summary" : "summaries") +
+               " invalidated.";
+  set_memory_action_message_locked(op.message, op.status);
+  refresh_snapshot_locked();
+  return op;
+}
+
+MemoryOpResult OrbitApp::delete_conversation_unsupported() const {
+  MemoryOpResult op;
+  op.ok = false;
+  op.status = MemoryUiStatus::OperationFailed;
+  op.error = "Full conversation deletion is unavailable in the current storage interface.";
+  op.message = op.error;
+  return op;
+}
+
+MemoryOpResult OrbitApp::consolidate_active_conversation() {
+  MemoryOpResult op;
+  AtomicBoolGuard guard(memory_op_in_progress_);
+  if (!guard.acquired()) {
+    op.status = MemoryUiStatus::OperationFailed;
+    op.error = "Another memory operation is already in progress.";
+    op.message = op.error;
+    return op;
+  }
+
+  std::lock_guard<std::mutex> turn_lock(turn_mutex_);
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!initialized_.load() || !memory_store_v2_) {
+    op.status = MemoryUiStatus::StorageUnavailable;
+    op.error = "Memory store is not initialized.";
+    op.message = op.error;
+    set_memory_action_message_locked(op.error, op.status);
+    return op;
+  }
+
+  orbit::EpisodicConsolidator consolidator(*memory_store_v2_, &resources_);
+  orbit::EpisodicConsolidationConfig cfg;
+  cfg.now_ms = wall_now_ms();
+  const auto cres = consolidator.consolidate_conversation(config_.conversation_id, cfg);
+  if (cres.aborted_memory_pressure) {
+    op.status = MemoryUiStatus::PressureLimited;
+    op.error = cres.reason.empty() ? "Consolidation deferred due to memory pressure."
+                                   : cres.reason;
+    op.message = op.error;
+    set_memory_action_message_locked(op.error, op.status);
+    refresh_snapshot_locked();
+    return op;
+  }
+  if (!cres.result.ok) {
+    op.status = MemoryUiStatus::OperationFailed;
+    op.error = cres.result.error.empty() ? "Consolidation failed." : cres.result.error;
+    op.message = op.error;
+    set_memory_action_message_locked(op.error, op.status);
+    refresh_snapshot_locked();
+    return op;
+  }
+
+  last_consolidation_ms_ = cfg.now_ms;
+  if (memory_retriever_) {
+    memory_retriever_->release_cache(orbit::PressureLevel::Normal, "episodic_consolidated");
+  }
+  op.ok = true;
+  op.status = MemoryUiStatus::OperationSuccess;
+  op.message = cres.idempotent_noop
+                   ? "Summaries already up to date."
+                   : ("Consolidated " + std::to_string(cres.summaries_after) + " summaries.");
+  set_memory_action_message_locked(op.message, op.status);
+  refresh_snapshot_locked();
+  return op;
 }
 
 }  // namespace orbit::ps5

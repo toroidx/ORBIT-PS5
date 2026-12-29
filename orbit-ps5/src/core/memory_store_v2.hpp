@@ -82,6 +82,33 @@ class IPersistentMemoryStore {
   virtual MemoryResult remove_episodic_summary(const std::string& id) = 0;
   virtual MemoryResult list_episodic_summaries(std::vector<EpisodicSummary>& out) const = 0;
 
+  // Phase 2.6D.3: bounded batch read, source-message deletion, and atomic
+  // per-conversation summary replacement. Defaulted so pre-existing test
+  // doubles stay source-compatible.
+  virtual MemoryResult list_episodic_messages_range(
+      const std::string& /*conversation_id*/,
+      std::size_t /*offset*/,
+      std::size_t /*limit*/,
+      bool /*include_archived*/,
+      std::vector<EpisodicMessageRecord>& out,
+      std::size_t* total_count_out = nullptr) const {
+    out.clear();
+    if (total_count_out) *total_count_out = 0;
+    return MemoryResult::failure(MemoryStoreStatus::NotInitialized,
+                                 "list_episodic_messages_range not implemented");
+  }
+  virtual MemoryResult remove_episodic_message(const std::string& /*conversation_id*/,
+                                               const std::string& /*message_id*/) {
+    return MemoryResult::failure(MemoryStoreStatus::NotInitialized,
+                                 "remove_episodic_message not implemented");
+  }
+  virtual MemoryResult replace_conversation_summaries(
+      const std::string& /*conversation_id*/,
+      const std::vector<EpisodicSummary>& /*summaries*/) {
+    return MemoryResult::failure(MemoryStoreStatus::NotInitialized,
+                                 "replace_conversation_summaries not implemented");
+  }
+
   // Diagnostics & metadata.
   virtual MemoryHealthReport health_report() const = 0;
   virtual MemoryStorageUsage storage_usage() const = 0;
@@ -132,6 +159,18 @@ class FilesystemPersistentMemoryStore : public IPersistentMemoryStore {
   MemoryResult upsert_episodic_summary(const EpisodicSummary& summary) override;
   MemoryResult remove_episodic_summary(const std::string& id) override;
   MemoryResult list_episodic_summaries(std::vector<EpisodicSummary>& out) const override;
+  MemoryResult list_episodic_messages_range(
+      const std::string& conversation_id,
+      std::size_t offset,
+      std::size_t limit,
+      bool include_archived,
+      std::vector<EpisodicMessageRecord>& out,
+      std::size_t* total_count_out = nullptr) const override;
+  MemoryResult remove_episodic_message(const std::string& conversation_id,
+                                       const std::string& message_id) override;
+  MemoryResult replace_conversation_summaries(
+      const std::string& conversation_id,
+      const std::vector<EpisodicSummary>& summaries) override;
 
   MemoryHealthReport health_report() const override;
   MemoryStorageUsage storage_usage() const override;

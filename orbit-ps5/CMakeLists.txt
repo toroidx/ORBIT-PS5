@@ -18,6 +18,7 @@ set(ORBIT_CORE_SOURCES
     src/core/memory_store_v2.cpp
     src/core/memory_retriever.cpp
     src/core/memory_context.cpp
+    src/core/episodic_consolidator.cpp
     src/core/game_notes.cpp
     src/core/knowledge_store.cpp
     src/core/knowledge_retriever.cpp
@@ -85,6 +86,9 @@ if(ORBIT_BUILD_TESTS)
     add_executable(memory_retrieval_tests tests/memory_retrieval_tests.cpp)
     target_link_libraries(memory_retrieval_tests PRIVATE orbit_core Threads::Threads)
     add_test(NAME memory_retrieval_tests COMMAND memory_retrieval_tests)
+    add_executable(episodic_consolidation_tests tests/episodic_consolidation_tests.cpp)
+    target_link_libraries(episodic_consolidation_tests PRIVATE orbit_core Threads::Threads)
+    add_test(NAME episodic_consolidation_tests COMMAND episodic_consolidation_tests)
 endif()
 
 if(ORBIT_BUILD_PS5_STUB)

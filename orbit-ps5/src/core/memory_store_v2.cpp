@@ -640,6 +640,16 @@ MemoryResult deserialize_record_line(const std::string& line,
 }
 
 std::string serialize_summary_line(const EpisodicSummary& s) {
+  json::Value src_ids = json::Value::make_array();
+  src_ids.arr_val.reserve(s.source_message_ids.size());
+  for (const auto& mid : s.source_message_ids) {
+    src_ids.arr_val.push_back(json::Value::make_string(mid));
+  }
+  json::Value src_ts = json::Value::make_array();
+  src_ts.arr_val.reserve(s.source_timestamps_ms.size());
+  for (std::int64_t ts : s.source_timestamps_ms) {
+    src_ts.arr_val.push_back(json::Value::make_number(static_cast<double>(ts)));
+  }
   const auto obj = json::Value::make_object({
       {"schema_version", json::Value::make_number(static_cast<double>(kPersistentMemorySchemaVersion))},
       {"id", json::Value::make_string(s.id)},
@@ -658,6 +668,11 @@ std::string serialize_summary_line(const EpisodicSummary& s) {
       {"content_hash", json::Value::make_string(s.content_hash)},
       {"source", json::Value::make_string(to_string(s.source))},
       {"provenance", json::Value::make_string(s.provenance)},
+      {"summary_category", json::Value::make_string(to_string(s.category))},
+      {"source_message_ids", std::move(src_ids)},
+      {"source_timestamps_ms", std::move(src_ts)},
+      {"consolidation_version", json::Value::make_number(static_cast<double>(s.consolidation_version))},
+      {"supersedes_id", json::Value::make_string(s.supersedes_id)},
   });
   return json::stringify(obj);
 }
@@ -704,6 +719,55 @@ MemoryResult deserialize_summary_line(const std::string& line,
   if (!parse_memory_source(source_s, s.source)) {
     return MemoryResult::failure(MemoryStoreStatus::CorruptData,
                                  "Invalid source enum in episodic summary");
+  }
+  // Optional Phase 2.6D.3 fields (absent in pre-2.6D.3 summaries.jsonl rows).
+  if (const auto* cat_v = obj.get("summary_category")) {
+    if (!cat_v->is_string() || !parse_episodic_summary_category(cat_v->str_val, s.category)) {
+      return MemoryResult::failure(MemoryStoreStatus::CorruptData,
+                                   "Invalid summary_category in episodic summary");
+    }
+  }
+  if (const auto* ids_v = obj.get("source_message_ids")) {
+    if (!ids_v->is_array() || ids_v->arr_val.size() > kMaxSummarySourceMessageIds) {
+      return MemoryResult::failure(MemoryStoreStatus::CorruptData,
+                                   "Invalid source_message_ids array in episodic summary");
+    }
+    s.source_message_ids.reserve(ids_v->arr_val.size());
+    for (const auto& elem : ids_v->arr_val) {
+      if (!elem.is_string()) {
+        return MemoryResult::failure(MemoryStoreStatus::CorruptData,
+                                     "Non-string entry in source_message_ids");
+      }
+      s.source_message_ids.push_back(elem.str_val);
+    }
+  }
+  if (const auto* ts_v = obj.get("source_timestamps_ms")) {
+    if (!ts_v->is_array() || ts_v->arr_val.size() > kMaxSummarySourceMessageIds) {
+      return MemoryResult::failure(MemoryStoreStatus::CorruptData,
+                                   "Invalid source_timestamps_ms array in episodic summary");
+    }
+    s.source_timestamps_ms.reserve(ts_v->arr_val.size());
+    for (const auto& elem : ts_v->arr_val) {
+      if (!elem.is_number() || !std::isfinite(elem.num_val) ||
+          std::floor(elem.num_val) != elem.num_val) {
+        return MemoryResult::failure(MemoryStoreStatus::CorruptData,
+                                     "Invalid timestamp entry in source_timestamps_ms");
+      }
+      s.source_timestamps_ms.push_back(static_cast<std::int64_t>(elem.num_val));
+    }
+  }
+  if (obj.get("consolidation_version") != nullptr) {
+    if (!read_uint32_field(obj, "consolidation_version", s.consolidation_version)) {
+      return MemoryResult::failure(MemoryStoreStatus::CorruptData,
+                                   "Invalid consolidation_version in episodic summary");
+    }
+  }
+  if (const auto* sup_v = obj.get("supersedes_id")) {
+    if (!sup_v->is_string()) {
+      return MemoryResult::failure(MemoryStoreStatus::CorruptData,
+                                   "Invalid supersedes_id in episodic summary");
+    }
+    s.supersedes_id = sup_v->str_val;
   }
   auto vr = validate_episodic_summary(s, policy, /*require_content_hash=*/true);
   if (!vr.ok) return vr;
@@ -903,6 +967,34 @@ bool parse_memory_source(const std::string& text, MemorySource& out) {
   return false;
 }
 
+const char* to_string(EpisodicSummaryCategory category) {
+  switch (category) {
+    case EpisodicSummaryCategory::General: return "general";
+    case EpisodicSummaryCategory::Event: return "event";
+    case EpisodicSummaryCategory::Decision: return "decision";
+    case EpisodicSummaryCategory::Preference: return "preference";
+    case EpisodicSummaryCategory::Progress: return "progress";
+    case EpisodicSummaryCategory::Entity: return "entity";
+    case EpisodicSummaryCategory::PendingAction: return "pending_action";
+    case EpisodicSummaryCategory::PlanChange: return "plan_change";
+    case EpisodicSummaryCategory::Outcome: return "outcome";
+  }
+  return "general";
+}
+
+bool parse_episodic_summary_category(const std::string& text, EpisodicSummaryCategory& out) {
+  if (text == "general") { out = EpisodicSummaryCategory::General; return true; }
+  if (text == "event") { out = EpisodicSummaryCategory::Event; return true; }
+  if (text == "decision") { out = EpisodicSummaryCategory::Decision; return true; }
+  if (text == "preference") { out = EpisodicSummaryCategory::Preference; return true; }
+  if (text == "progress") { out = EpisodicSummaryCategory::Progress; return true; }
+  if (text == "entity") { out = EpisodicSummaryCategory::Entity; return true; }
+  if (text == "pending_action") { out = EpisodicSummaryCategory::PendingAction; return true; }
+  if (text == "plan_change") { out = EpisodicSummaryCategory::PlanChange; return true; }
+  if (text == "outcome") { out = EpisodicSummaryCategory::Outcome; return true; }
+  return false;
+}
+
 const char* to_string(MemoryStoreStatus status) {
   switch (status) {
     case MemoryStoreStatus::Ok: return "ok";
@@ -1072,6 +1164,24 @@ MemoryResult validate_episodic_summary(const EpisodicSummary& summary,
   if (!std::isfinite(summary.importance) || summary.importance < 0.0f || summary.importance > 1.0f) {
     return MemoryResult::failure(MemoryStoreStatus::InvalidArgument,
                                  "Summary importance must be within [0.0, 1.0]");
+  }
+  if (summary.source_message_ids.size() > kMaxSummarySourceMessageIds) {
+    return MemoryResult::failure(MemoryStoreStatus::SizeLimitExceeded,
+                                 "Summary source_message_ids exceeds max bound");
+  }
+  for (const auto& mid : summary.source_message_ids) {
+    if (!is_valid_entry_id(mid, &reason)) {
+      return MemoryResult::failure(MemoryStoreStatus::InvalidArgument,
+                                   "Invalid source_message_id in summary: " + reason);
+    }
+  }
+  if (summary.source_timestamps_ms.size() > kMaxSummarySourceMessageIds) {
+    return MemoryResult::failure(MemoryStoreStatus::SizeLimitExceeded,
+                                 "Summary source_timestamps_ms exceeds max bound");
+  }
+  if (!summary.supersedes_id.empty() && !is_valid_entry_id(summary.supersedes_id, &reason)) {
+    return MemoryResult::failure(MemoryStoreStatus::InvalidArgument,
+                                 "Invalid supersedes_id in summary: " + reason);
   }
   if (require_content_hash) {
     if (!is_valid_sha256_hex(summary.content_hash) ||
@@ -2805,6 +2915,189 @@ MemoryResult FilesystemPersistentMemoryStore::list_episodic_summaries(
     return MemoryResult::failure(MemoryStoreStatus::NotInitialized, "Store not initialized");
   }
   out = episodic_summaries_;
+  return MemoryResult::success();
+}
+
+MemoryResult FilesystemPersistentMemoryStore::list_episodic_messages_range(
+    const std::string& conversation_id,
+    std::size_t offset,
+    std::size_t limit,
+    bool include_archived,
+    std::vector<EpisodicMessageRecord>& out,
+    std::size_t* total_count_out) const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  out.clear();
+  if (total_count_out) *total_count_out = 0;
+  if (!initialized_) {
+    return MemoryResult::failure(MemoryStoreStatus::NotInitialized, "Store not initialized");
+  }
+  if (!is_valid_conversation_id(conversation_id)) {
+    return MemoryResult::failure(MemoryStoreStatus::InvalidArgument, "Invalid conversation_id");
+  }
+
+  std::size_t total = 0;
+  std::size_t cursor = 0;
+  if (limit > 0) {
+    out.reserve(limit);
+  }
+  auto visit_vec = [&](const std::vector<EpisodicMessageRecord>& vec) {
+    total += vec.size();
+    if (limit == 0 || out.size() >= limit) {
+      cursor += vec.size();
+      return;
+    }
+    if (cursor + vec.size() <= offset) {
+      cursor += vec.size();
+      return;
+    }
+    const std::size_t start_i = (offset > cursor) ? (offset - cursor) : 0;
+    for (std::size_t i = start_i; i < vec.size() && out.size() < limit; ++i) {
+      out.push_back(vec[i]);
+    }
+    cursor += vec.size();
+  };
+
+  if (include_archived) {
+    auto arch_it = episodic_archives_.find(conversation_id);
+    if (arch_it != episodic_archives_.end()) {
+      for (const auto& seg : arch_it->second) {
+        visit_vec(seg.messages);
+      }
+    }
+  }
+  auto act_it = episodic_messages_.find(conversation_id);
+  if (act_it != episodic_messages_.end()) {
+    visit_vec(act_it->second);
+  }
+  if (total_count_out) *total_count_out = total;
+  return MemoryResult::success();
+}
+
+MemoryResult FilesystemPersistentMemoryStore::remove_episodic_message(
+    const std::string& conversation_id,
+    const std::string& message_id) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!initialized_) {
+    return MemoryResult::failure(MemoryStoreStatus::NotInitialized, "Store not initialized");
+  }
+  if (!is_valid_conversation_id(conversation_id)) {
+    return MemoryResult::failure(MemoryStoreStatus::InvalidArgument, "Invalid conversation_id");
+  }
+  if (!is_valid_entry_id(message_id)) {
+    return MemoryResult::failure(MemoryStoreStatus::InvalidArgument, "Invalid message_id");
+  }
+
+  bool removed_any = false;
+  auto act_it = episodic_messages_.find(conversation_id);
+  if (act_it != episodic_messages_.end()) {
+    std::vector<EpisodicMessageRecord> next_active;
+    next_active.reserve(act_it->second.size());
+    bool found_active = false;
+    for (const auto& m : act_it->second) {
+      if (m.message.id == message_id) {
+        found_active = true;
+      } else {
+        next_active.push_back(m);
+      }
+    }
+    if (found_active) {
+      if (!memory_only_mode_) {
+        auto sw = save_messages_file_locked(episodic_active_path_locked(conversation_id), next_active);
+        if (!sw.ok) return sw;
+      }
+      act_it->second = std::move(next_active);
+      removed_any = true;
+    }
+  }
+
+  auto arch_it = episodic_archives_.find(conversation_id);
+  if (arch_it != episodic_archives_.end()) {
+    for (auto& seg : arch_it->second) {
+      std::vector<EpisodicMessageRecord> next_seg;
+      next_seg.reserve(seg.messages.size());
+      bool found_seg = false;
+      for (const auto& m : seg.messages) {
+        if (m.message.id == message_id) {
+          found_seg = true;
+        } else {
+          next_seg.push_back(m);
+        }
+      }
+      if (found_seg) {
+        if (!memory_only_mode_) {
+          const std::string seg_path = join_path(episodic_dir_locked(), seg.segment_file);
+          auto sw = save_messages_file_locked(seg_path, next_seg);
+          if (!sw.ok) return sw;
+        }
+        seg.messages = std::move(next_seg);
+        removed_any = true;
+      }
+    }
+  }
+
+  if (!removed_any) {
+    return MemoryResult::failure(MemoryStoreStatus::NotFound,
+                                 "Episodic message not found: " + message_id);
+  }
+  refresh_counts_locked(health_);
+  return MemoryResult::success();
+}
+
+MemoryResult FilesystemPersistentMemoryStore::replace_conversation_summaries(
+    const std::string& conversation_id,
+    const std::vector<EpisodicSummary>& summaries) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!initialized_) {
+    return MemoryResult::failure(MemoryStoreStatus::NotInitialized, "Store not initialized");
+  }
+  if (!is_valid_conversation_id(conversation_id)) {
+    return MemoryResult::failure(MemoryStoreStatus::InvalidArgument, "Invalid conversation_id");
+  }
+
+  std::vector<EpisodicSummary> next;
+  next.reserve(episodic_summaries_.size() + summaries.size());
+  std::unordered_set<std::string> seen_ids;
+
+  // Preserve all summaries belonging to other conversations untouched.
+  for (const auto& existing : episodic_summaries_) {
+    if (existing.conversation_id != conversation_id) {
+      next.push_back(existing);
+      seen_ids.insert(existing.id);
+    }
+  }
+
+  for (const auto& input : summaries) {
+    EpisodicSummary s = input;
+    if (s.conversation_id != conversation_id) {
+      return MemoryResult::failure(
+          MemoryStoreStatus::InvalidArgument,
+          "Summary conversation_id does not match replacement target");
+    }
+    if (s.content_hash.empty()) {
+      s.content_hash = compute_sha256_hex(s.text);
+    }
+    if (s.created_at_ms == 0) s.created_at_ms = now_epoch_ms();
+    if (s.updated_at_ms == 0) s.updated_at_ms = s.created_at_ms;
+    auto vr = validate_episodic_summary(s, policy_, /*require_content_hash=*/true);
+    if (!vr.ok) return vr;
+    if (!seen_ids.insert(s.id).second) {
+      return MemoryResult::failure(MemoryStoreStatus::AlreadyExists,
+                                   "Duplicate summary id during replacement: " + s.id);
+    }
+    next.push_back(std::move(s));
+  }
+
+  if (next.size() > policy_.max_episodic_summaries) {
+    return MemoryResult::failure(MemoryStoreStatus::SizeLimitExceeded,
+                                 "Episodic summary limit reached");
+  }
+
+  if (!memory_only_mode_) {
+    auto sw = save_summaries_file_locked(episodic_summaries_path_locked(), next);
+    if (!sw.ok) return sw;
+  }
+  episodic_summaries_ = std::move(next);
+  refresh_counts_locked(health_);
   return MemoryResult::success();
 }
 

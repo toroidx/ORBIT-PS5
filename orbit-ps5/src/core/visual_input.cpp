@@ -14,8 +14,16 @@
 #include <utility>
 
 #if defined(ORBIT_HAVE_STB_IMAGE)
+// libmtmd.a (tools/mtmd/mtmd-helper.cpp) owns global stbi_* symbols in the PS5 link.
+// Keep this translation unit's stb_image definitions strictly internal (static).
+#ifndef STB_IMAGE_STATIC
 #define STB_IMAGE_STATIC
+#endif
+#undef STBIDEF
+#define STBIDEF static
+#ifndef STB_IMAGE_IMPLEMENTATION
 #define STB_IMAGE_IMPLEMENTATION
+#endif
 #define STBI_NO_STDIO
 #define STBI_ONLY_JPEG
 #define STBI_ONLY_PNG

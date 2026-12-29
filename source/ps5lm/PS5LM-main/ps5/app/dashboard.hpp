@@ -55,6 +55,27 @@ class Dashboard {
     void set_live(const Live & live) { live_ = live; }
     void set_orbit_snapshot(const orbit::ps5::OrbitUiSnapshot & snap) { orbit_ = snap; }
     void set_game_detail(const orbit::ps5::GameKnowledgeDetailView & detail) { game_detail_ = detail; }
+    void set_memory_personal_page(const orbit::ps5::MemoryPageResult<orbit::ps5::MemoryRecordView> & page) {
+        mem_personal_page_ = page;
+        mem_.clamp((int) mem_personal_page_.items.size(), mem_personal_page_.total_count);
+    }
+    void set_memory_episodic_page(const orbit::ps5::MemoryPageResult<orbit::ps5::EpisodicMessageView> & page) {
+        mem_episodic_page_ = page;
+        mem_.clamp((int) mem_episodic_page_.items.size(), mem_episodic_page_.total_count);
+    }
+    void set_memory_archive_segments(const std::vector<orbit::ps5::EpisodicArchiveSegmentView> & segs) {
+        mem_archive_segments_ = segs;
+    }
+    void set_memory_summaries_page(const orbit::ps5::MemoryPageResult<orbit::ps5::EpisodicSummaryView> & page) {
+        mem_summaries_page_ = page;
+        mem_.clamp((int) mem_summaries_page_.items.size(), mem_summaries_page_.total_count);
+    }
+    void set_memory_search_result(const orbit::ps5::MemorySearchResultView & result) {
+        mem_search_result_ = result;
+        mem_.clamp((int) mem_search_result_.hits.size(), mem_search_result_.hits.size());
+    }
+    void set_memory_op_in_progress(bool busy_op) { mem_.op_in_progress = busy_op; }
+    const orbit::ps5::ui_state::MemoryUiCursorState & memory_cursor_state() const { return mem_; }
     // Slow work in progress: a spinner and these lines over everything, and
     // no input until it is cleared (empty title).
     void set_busy(std::string title, std::string text = {}) {
@@ -103,9 +124,13 @@ class Dashboard {
                     orbit_lib_refresh, orbit_lib_activate, orbit_lib_clear_active, orbit_lib_inspect,
                     orbit_lib_validate, orbit_lib_import, orbit_lib_cancel_import, orbit_lib_rebuild_index,
                     orbit_lib_remove,
+                    orbit_mem_refresh, orbit_mem_edit, orbit_mem_pin, orbit_mem_delete_record,
+                    orbit_mem_delete_summary, orbit_mem_delete_message, orbit_mem_search,
+                    orbit_mem_consolidate, orbit_mem_delete_conversation_unavailable,
                     debug_report, storage_app, restart } kind = none;
         std::string path;   // a model, query, prompt text, memory text/ID, game ID, filename, tone preset, or download dir
-        int repo = -1, file = -1;  // market file, download/suggestion index, interval ms, spoiler level, or allow_update flag
+        int repo = -1, file = -1;  // market file, download/suggestion index, interval ms, scope/tab/offset, or flag
+        std::string extra;  // secondary payload (e.g., expected game_id / conversation_id / edit target id)
     };
     Request take_request() {
         Request r = request_;
@@ -114,7 +139,7 @@ class Dashboard {
     }
 
   private:
-    enum class PromptTarget { none, chat, memory };
+    enum class PromptTarget { none, chat, memory, memory_edit, memory_search };
 
     void go_to(int page, hui::ui::Feedback * feedback);
     void open_prompt(PromptTarget target, hui::ui::Feedback & feedback);
@@ -148,6 +173,16 @@ class Dashboard {
     void draw_library_detail(hui::gfx::DrawList & list, const hui::gfx::Rect & area) const;
     void draw_library_dialog(hui::gfx::DrawList & list) const;
     void draw_memory(hui::gfx::DrawList & list) const;
+    void draw_memory_overview(hui::gfx::DrawList & list, const hui::gfx::Rect & area) const;
+    void draw_memory_personal(hui::gfx::DrawList & list, const hui::gfx::Rect & area) const;
+    void draw_memory_episodic(hui::gfx::DrawList & list, const hui::gfx::Rect & area) const;
+    void draw_memory_diagnostics(hui::gfx::DrawList & list, const hui::gfx::Rect & area) const;
+    void draw_memory_search_results(hui::gfx::DrawList & list, const hui::gfx::Rect & area) const;
+    void draw_memory_detail(hui::gfx::DrawList & list, const hui::gfx::Rect & area) const;
+    void draw_memory_dialog(hui::gfx::DrawList & list) const;
+    void request_memory_refresh();
+    int  current_memory_item_count() const;
+    std::size_t current_memory_total_count() const;
     void draw_models(hui::gfx::DrawList & list) const;
     void draw_local(hui::gfx::DrawList & list, const hui::gfx::Rect & area) const;
     void draw_suggested(hui::gfx::DrawList & list, const hui::gfx::Rect & area) const;
@@ -207,9 +242,18 @@ class Dashboard {
     int   lib_detail_action_ = 0;   // 0=Activate/Clear, 1=Rebuild index, 2=Refresh, 3=Remove
     orbit::ps5::GameKnowledgeDetailView game_detail_;
 
-    // Memory.
-    int   memory_cursor_ = 0;
-    int   memory_confirm_ = -1;     // row index awaiting second Square press to delete
+    // Memory (Phase 2.6D.4 native 4-section Memory UI).
+    orbit::ps5::ui_state::MemoryUiCursorState mem_;
+    int   mem_detail_action_ = 0;
+    int   mem_overview_action_ = 0;  // 0=Consolidate, 1=Refresh
+    std::string mem_edit_id_;
+    orbit::MemoryScope mem_edit_scope_ = orbit::MemoryScope::General;
+    std::string mem_edit_game_id_;
+    orbit::ps5::MemoryPageResult<orbit::ps5::MemoryRecordView> mem_personal_page_;
+    orbit::ps5::MemoryPageResult<orbit::ps5::EpisodicMessageView> mem_episodic_page_;
+    std::vector<orbit::ps5::EpisodicArchiveSegmentView> mem_archive_segments_;
+    orbit::ps5::MemoryPageResult<orbit::ps5::EpisodicSummaryView> mem_summaries_page_;
+    orbit::ps5::MemorySearchResultView mem_search_result_;
 
     // Models.
     int   section_ = kLocal;

@@ -19,6 +19,7 @@
 
 #include "core/config_store.hpp"
 #include "core/conversation_manager.hpp"
+#include "core/episodic_consolidator.hpp"
 #include "core/game_notes.hpp"
 #include "core/inference_scheduler.hpp"
 #include "core/knowledge_context.hpp"
@@ -143,6 +144,204 @@ struct KnowledgeImportUiState {
   std::vector<std::string> errors;
 };
 
+// Phase 2.6D.4 copyable Native Memory UI view models (zero EGL/UI dependencies).
+enum class MemoryUiStatus : std::uint8_t {
+  Loading = 0,
+  Loaded,
+  Empty,
+  SearchNoResults,
+  StorageUnavailable,
+  CorruptRecord,
+  OperationFailed,
+  OperationSuccess,
+  PressureLimited,
+};
+
+enum class MemorySearchScopeFilter : std::uint8_t {
+  AllInContext = 0,
+  General,
+  Game,
+  EpisodicSummaries,
+  EpisodicMessages,
+};
+
+struct MemoryOverviewView {
+  MemoryUiStatus status = MemoryUiStatus::Loading;
+  std::uint64_t general_count = 0;
+  std::uint64_t game_count_active = 0;
+  std::uint64_t game_count_total = 0;
+  std::uint64_t game_files_count = 0;
+  std::uint64_t pinned_general_count = 0;
+  std::uint64_t pinned_game_count_active = 0;
+  std::uint64_t active_episodic_count = 0;
+  std::uint64_t archived_episodic_count = 0;
+  std::uint64_t archive_segment_count = 0;
+  std::uint64_t episodic_summary_count = 0;
+  std::uint64_t storage_bytes = 0;
+  bool storage_bytes_measured = false;
+  std::string active_game_id;
+  std::string active_game_title;
+  std::string conversation_id;
+  orbit::PressureLevel pressure_level = orbit::PressureLevel::Normal;
+  bool memory_only_mode = false;
+  bool storage_writable = false;
+  bool retrieval_available = true;
+  bool retrieval_pressure_limited = false;
+  std::size_t effective_retrieval_limit = orbit::kMemoryMaxResultsNormal;
+  std::string retrieval_note;
+  std::int64_t last_consolidation_ms = 0;
+  std::uint32_t corrupt_files_detected = 0;
+  std::uint32_t quarantined_files = 0;
+};
+
+struct MemoryRecordView {
+  std::string id;
+  orbit::MemoryScope scope = orbit::MemoryScope::General;
+  std::string game_id;
+  std::string conversation_id;
+  std::string category = "general";
+  std::string text;
+  float importance = 0.0f;
+  bool pinned = false;
+  std::int64_t created_at_ms = 0;
+  std::int64_t updated_at_ms = 0;
+  std::int64_t last_accessed_ms = 0;
+  std::uint32_t access_count = 0;
+  orbit::MemorySource source = orbit::MemorySource::UserExplicit;
+  std::string provenance;
+  std::string content_hash;
+};
+
+struct EpisodicMessageView {
+  std::string conversation_id;
+  std::string game_id;
+  std::string message_id;
+  orbit::MessageRole role = orbit::MessageRole::User;
+  std::string content;
+  std::int64_t timestamp_ms = 0;
+  bool is_archived = false;
+  std::string segment_file;
+  bool is_fallback = false;
+};
+
+struct EpisodicArchiveSegmentView {
+  std::string conversation_id;
+  std::uint32_t segment_index = 0;
+  std::string segment_file;
+  std::uint32_t message_count = 0;
+  std::int64_t first_timestamp_ms = 0;
+  std::int64_t last_timestamp_ms = 0;
+};
+
+struct EpisodicSourceMessagePreview {
+  std::string message_id;
+  std::int64_t timestamp_ms = 0;
+  orbit::MessageRole role = orbit::MessageRole::User;
+  std::string preview;
+  bool is_archived = false;
+  bool found = false;
+};
+
+struct EpisodicSummaryView {
+  std::string id;
+  std::string conversation_id;
+  std::string game_id;
+  orbit::EpisodicSummaryCategory category = orbit::EpisodicSummaryCategory::General;
+  std::string text;
+  std::uint64_t turn_range_start = 0;
+  std::uint64_t turn_range_end = 0;
+  std::uint32_t message_count = 0;
+  std::int64_t created_at_ms = 0;
+  std::int64_t updated_at_ms = 0;
+  float importance = 0.0f;
+  bool pinned = false;
+  std::uint32_t consolidation_version = 0;
+  std::string supersedes_id;
+  bool is_superseded = false;
+  std::string superseded_by_id;
+  std::vector<std::string> source_message_ids;
+  std::vector<std::int64_t> source_timestamps_ms;
+  std::vector<EpisodicSourceMessagePreview> supporting_messages;
+};
+
+struct MemoryDiagnosticsView {
+  MemoryUiStatus status = MemoryUiStatus::Loading;
+  std::string storage_root;
+  std::uint32_t schema_version = 0;
+  std::uint64_t general_records = 0;
+  std::uint64_t game_records_total = 0;
+  std::uint64_t game_files = 0;
+  std::uint64_t active_episodic_messages = 0;
+  std::uint64_t archived_episodic_messages = 0;
+  std::uint64_t archive_segments = 0;
+  std::uint64_t episodic_summaries = 0;
+  std::uint64_t storage_bytes = 0;
+  bool storage_bytes_measured = false;
+  std::int64_t last_consolidation_ms = 0;
+  std::int64_t last_compaction_ms = 0;
+  bool healthy = false;
+  bool writable = false;
+  bool memory_only_mode = false;
+  bool recovered_from_backup = false;
+  bool migration_verified = false;
+  bool migrated_from_v1 = false;
+  bool legacy_writes_retired = false;
+  std::uint32_t quarantined_files = 0;
+  std::uint32_t corrupt_files_detected = 0;
+  std::uint32_t orphaned_temp_files = 0;
+  orbit::PressureLevel pressure_level = orbit::PressureLevel::Normal;
+  std::uint64_t cache_budget_bytes = orbit::kDefaultMemoryCacheBudgetBytes;
+  std::uint64_t search_buffer_budget_bytes = orbit::kDefaultMemorySearchBufferBudgetBytes;
+  std::uint64_t retriever_cache_bytes = 0;
+  bool retriever_cache_suspended = false;
+  std::string conversation_deletion_status = "Unavailable";
+  std::vector<std::string> issues;
+};
+
+struct MemorySearchHitView {
+  std::string id;
+  orbit::MemoryScope scope = orbit::MemoryScope::General;
+  std::string game_id;
+  std::string conversation_id;
+  std::string category;
+  std::string text;
+  double score = 0.0;
+  bool pinned = false;
+  bool is_summary = false;
+  bool is_message = false;
+  bool is_archived = false;
+  std::int64_t timestamp_ms = 0;
+};
+
+struct MemorySearchResultView {
+  MemoryUiStatus status = MemoryUiStatus::Empty;
+  std::string query;
+  std::vector<MemorySearchHitView> hits;
+  std::size_t candidates_scanned = 0;
+  std::size_t excluded_by_scope = 0;
+  bool pressure_limited = false;
+  std::string message;
+};
+
+template <typename T>
+struct MemoryPageResult {
+  std::vector<T> items;
+  std::size_t total_count = 0;
+  std::size_t offset = 0;
+  std::size_t limit = 0;
+  MemoryUiStatus status = MemoryUiStatus::Empty;
+  std::string message;
+  bool is_error = false;
+};
+
+struct MemoryOpResult {
+  bool ok = false;
+  MemoryUiStatus status = MemoryUiStatus::OperationFailed;
+  std::string message;
+  std::string error;
+  std::string affected_id;
+};
+
 // Lightweight copyable snapshot consumed by the 60 Hz native ORBIT Dashboard.
 // Intentionally free of ps5-homebrew-ui types so it can be host-tested directly.
 struct OrbitUiSnapshot {
@@ -218,6 +417,12 @@ struct OrbitUiSnapshot {
   bool legacy_writes_retired = false;
   std::string memory_migration_error;
   std::string last_memory_error;
+  // Phase 2.6D.4 native Memory UI summary & status (updated off the 60 Hz draw path).
+  MemoryOverviewView memory_overview;
+  MemoryDiagnosticsView memory_diagnostics;
+  std::string memory_last_action_message;
+  MemoryUiStatus memory_last_action_status = MemoryUiStatus::Loaded;
+  bool memory_op_in_progress = false;
 };
 
 // Single application shell owning ORBIT state, config, memory, game notes,
@@ -433,6 +638,54 @@ class OrbitApp {
   orbit::IMemoryRetriever* memory_retriever() { return memory_retriever_.get(); }
   const orbit::IMemoryRetriever* memory_retriever() const { return memory_retriever_.get(); }
 
+  // Phase 2.6D.4 Native Memory UI queries & mutations (strictly via existing stores).
+  std::string active_conversation_id() const;
+  std::string active_game_id() const;
+  MemoryOverviewView memory_overview() const;
+  MemoryDiagnosticsView memory_diagnostics() const;
+  MemoryPageResult<MemoryRecordView> list_personal_memories_page(
+      orbit::MemoryScope scope,
+      std::size_t offset,
+      std::size_t limit) const;
+  MemoryPageResult<EpisodicMessageView> list_episodic_messages_page(
+      bool archived_only,
+      std::size_t offset,
+      std::size_t limit) const;
+  std::vector<EpisodicArchiveSegmentView> list_episodic_archive_segments() const;
+  MemoryPageResult<EpisodicSummaryView> list_episodic_summaries_page(
+      const std::string& category_filter,
+      std::size_t offset,
+      std::size_t limit,
+      bool include_supporting_previews = true) const;
+  MemorySearchResultView search_memories(
+      const std::string& query,
+      MemorySearchScopeFilter scope_filter = MemorySearchScopeFilter::AllInContext,
+      const std::string& summary_category_filter = {},
+      bool include_messages = true,
+      std::size_t limit = 16) const;
+  MemoryOpResult edit_personal_memory(
+      orbit::MemoryScope scope,
+      const std::string& expected_game_id,
+      const std::string& id,
+      const std::string& new_text);
+  MemoryOpResult set_personal_memory_pinned(
+      orbit::MemoryScope scope,
+      const std::string& expected_game_id,
+      const std::string& id,
+      bool pinned);
+  MemoryOpResult delete_personal_memory(
+      orbit::MemoryScope scope,
+      const std::string& expected_game_id,
+      const std::string& id,
+      bool confirmed);
+  MemoryOpResult delete_episodic_summary(const std::string& id, bool confirmed);
+  MemoryOpResult delete_episodic_message_and_invalidate(
+      const std::string& conversation_id,
+      const std::string& message_id,
+      bool confirmed);
+  MemoryOpResult delete_conversation_unsupported() const;
+  MemoryOpResult consolidate_active_conversation();
+
   Ps5PlatformBridge& platform() { return platform_; }
   const Ps5PlatformBridge& platform() const { return platform_; }
 
@@ -445,6 +698,10 @@ class OrbitApp {
   void refresh_game_library_locked();
   void scan_knowledge_inbox_locked();
   void set_knowledge_action_message_locked(const std::string& msg, bool is_error);
+  void refresh_memory_views_locked();
+  MemoryOverviewView build_memory_overview_locked() const;
+  MemoryDiagnosticsView build_memory_diagnostics_locked() const;
+  void set_memory_action_message_locked(const std::string& msg, MemoryUiStatus status);
   void emit_core_state(orbit::CoreState state);
   bool save_config_without_secret_locked(std::string& error_out) const;
   std::string write_status_report_locked() const;
@@ -505,6 +762,12 @@ class OrbitApp {
   bool memory_migrated_from_v1_ = false;
   std::string memory_migration_error_;
   std::string last_memory_error_;
+  MemoryOverviewView cached_memory_overview_;
+  MemoryDiagnosticsView cached_memory_diagnostics_;
+  std::int64_t last_consolidation_ms_ = 0;
+  std::string memory_last_action_message_;
+  MemoryUiStatus memory_last_action_status_ = MemoryUiStatus::Loaded;
+  std::atomic<bool> memory_op_in_progress_{false};
 
   std::unique_ptr<orbit::FilesystemPersistentMemoryStore> memory_store_v2_;
   std::unique_ptr<orbit::MemoryRetriever> memory_retriever_;

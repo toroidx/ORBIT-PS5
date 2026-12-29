@@ -580,7 +580,8 @@ MemoryRetrievalResult MemoryRetriever::search(const MemoryQuery& query,
         if (query.pinned_only && !summary.pinned) {
           continue;
         }
-        if (!query.category.empty() && query.category != "episodic") {
+        if (!query.category.empty() && query.category != "episodic" &&
+            query.category != to_string(summary.category)) {
           continue;
         }
 

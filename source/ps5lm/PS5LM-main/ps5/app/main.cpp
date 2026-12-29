@@ -1810,11 +1810,16 @@ int main(int, char **) {
             }
             case Dashboard::Request::orbit_remember: {
                 std::string err;
-                if (!orbit_app.remember(req.path, "general", false, err)) {
+                const char* cat = (req.repo == 1) ? "game" : "general";
+                if (!orbit_app.remember(req.path, cat, false, err)) {
                     ps5lm::log_line("orbit-ui remember failed: %s\n", err.c_str());
                     notify(("ORBIT: memory save failed (" + err + ")").c_str());
                 } else {
-                    notify("ORBIT: memory saved");
+                    const auto& ms = dash.memory_cursor_state();
+                    dash.set_memory_personal_page(orbit_app.list_personal_memories_page(
+                        ms.personal_tab == 1 ? orbit::MemoryScope::Game : orbit::MemoryScope::General,
+                        ms.page_offset, ms.page_size));
+                    notify(req.repo == 1 ? "ORBIT: game memory saved" : "ORBIT: memory saved");
                 }
                 break;
             }
@@ -1826,6 +1831,130 @@ int main(int, char **) {
                 } else {
                     notify("ORBIT: memory deleted");
                 }
+                break;
+            }
+            case Dashboard::Request::orbit_mem_refresh: {
+                const auto& ms = dash.memory_cursor_state();
+                const std::size_t off = req.extra.empty() ? ms.page_offset
+                                                          : static_cast<std::size_t>(std::strtoull(req.extra.c_str(), nullptr, 10));
+                if (req.repo == static_cast<int>(orbit::ps5::ui_state::MemorySection::Personal)) {
+                    dash.set_memory_personal_page(orbit_app.list_personal_memories_page(
+                        req.file == 1 ? orbit::MemoryScope::Game : orbit::MemoryScope::General,
+                        off, ms.page_size));
+                } else if (req.repo == static_cast<int>(orbit::ps5::ui_state::MemorySection::Episodic)) {
+                    if (req.file == static_cast<int>(orbit::ps5::ui_state::EpisodicSubTab::Summaries)) {
+                        dash.set_memory_summaries_page(
+                            orbit_app.list_episodic_summaries_page(req.path, off, ms.page_size, true));
+                    } else if (req.file == static_cast<int>(orbit::ps5::ui_state::EpisodicSubTab::Archive)) {
+                        dash.set_memory_archive_segments(orbit_app.list_episodic_archive_segments());
+                        dash.set_memory_episodic_page(
+                            orbit_app.list_episodic_messages_page(true, off, ms.page_size));
+                    } else {
+                        dash.set_memory_episodic_page(
+                            orbit_app.list_episodic_messages_page(false, off, ms.page_size));
+                    }
+                } else {
+                    dash.set_memory_personal_page(orbit_app.list_personal_memories_page(
+                        ms.personal_tab == 1 ? orbit::MemoryScope::Game : orbit::MemoryScope::General,
+                        ms.page_offset, ms.page_size));
+                }
+                dash.set_orbit_snapshot(orbit_app.ui_snapshot());
+                break;
+            }
+            case Dashboard::Request::orbit_mem_edit: {
+                const std::size_t sep = req.extra.find('|');
+                const std::string id = sep == std::string::npos ? req.extra : req.extra.substr(0, sep);
+                const std::string gid = sep == std::string::npos ? std::string() : req.extra.substr(sep + 1);
+                const auto scope = static_cast<orbit::MemoryScope>(req.repo);
+                dash.set_memory_op_in_progress(true);
+                const auto op = orbit_app.edit_personal_memory(scope, gid, id, req.path);
+                dash.set_memory_op_in_progress(false);
+                const auto& ms = dash.memory_cursor_state();
+                dash.set_memory_personal_page(orbit_app.list_personal_memories_page(
+                    ms.personal_tab == 1 ? orbit::MemoryScope::Game : orbit::MemoryScope::General,
+                    ms.page_offset, ms.page_size));
+                dash.set_orbit_snapshot(orbit_app.ui_snapshot());
+                notify(("ORBIT: " + (op.ok ? op.message : op.error)).c_str());
+                break;
+            }
+            case Dashboard::Request::orbit_mem_pin: {
+                const auto scope = static_cast<orbit::MemoryScope>(req.repo);
+                const bool pin = (req.file != 0);
+                dash.set_memory_op_in_progress(true);
+                const auto op = orbit_app.set_personal_memory_pinned(scope, req.extra, req.path, pin);
+                dash.set_memory_op_in_progress(false);
+                const auto& ms = dash.memory_cursor_state();
+                dash.set_memory_personal_page(orbit_app.list_personal_memories_page(
+                    ms.personal_tab == 1 ? orbit::MemoryScope::Game : orbit::MemoryScope::General,
+                    ms.page_offset, ms.page_size));
+                dash.set_orbit_snapshot(orbit_app.ui_snapshot());
+                notify(("ORBIT: " + (op.ok ? op.message : op.error)).c_str());
+                break;
+            }
+            case Dashboard::Request::orbit_mem_delete_record: {
+                const auto scope = static_cast<orbit::MemoryScope>(req.repo);
+                const bool confirmed = (req.file != 0);
+                dash.set_memory_op_in_progress(true);
+                const auto op = orbit_app.delete_personal_memory(scope, req.extra, req.path, confirmed);
+                dash.set_memory_op_in_progress(false);
+                const auto& ms = dash.memory_cursor_state();
+                dash.set_memory_personal_page(orbit_app.list_personal_memories_page(
+                    ms.personal_tab == 1 ? orbit::MemoryScope::Game : orbit::MemoryScope::General,
+                    ms.page_offset, ms.page_size));
+                dash.set_orbit_snapshot(orbit_app.ui_snapshot());
+                notify(("ORBIT: " + (op.ok ? op.message : op.error)).c_str());
+                break;
+            }
+            case Dashboard::Request::orbit_mem_delete_summary: {
+                const bool confirmed = (req.repo != 0);
+                dash.set_memory_op_in_progress(true);
+                const auto op = orbit_app.delete_episodic_summary(req.path, confirmed);
+                dash.set_memory_op_in_progress(false);
+                const auto& ms = dash.memory_cursor_state();
+                dash.set_memory_summaries_page(orbit_app.list_episodic_summaries_page(
+                    orbit::ps5::ui_state::summary_category_filter_key(ms.summary_filter_idx),
+                    ms.page_offset, ms.page_size, true));
+                dash.set_orbit_snapshot(orbit_app.ui_snapshot());
+                notify(("ORBIT: " + (op.ok ? op.message : op.error)).c_str());
+                break;
+            }
+            case Dashboard::Request::orbit_mem_delete_message: {
+                const bool confirmed = (req.repo != 0);
+                dash.set_memory_op_in_progress(true);
+                const auto op = orbit_app.delete_episodic_message_and_invalidate(req.extra, req.path, confirmed);
+                dash.set_memory_op_in_progress(false);
+                const auto& ms = dash.memory_cursor_state();
+                dash.set_memory_episodic_page(orbit_app.list_episodic_messages_page(
+                    ms.episodic_tab == static_cast<int>(orbit::ps5::ui_state::EpisodicSubTab::Archive),
+                    ms.page_offset, ms.page_size));
+                dash.set_memory_summaries_page(orbit_app.list_episodic_summaries_page(
+                    orbit::ps5::ui_state::summary_category_filter_key(ms.summary_filter_idx),
+                    0, ms.page_size, true));
+                dash.set_orbit_snapshot(orbit_app.ui_snapshot());
+                notify(("ORBIT: " + (op.ok ? op.message : op.error)).c_str());
+                break;
+            }
+            case Dashboard::Request::orbit_mem_search: {
+                dash.set_memory_search_result(orbit_app.search_memories(
+                    req.path, orbit::ps5::MemorySearchScopeFilter::AllInContext, req.extra, true, 16));
+                dash.set_orbit_snapshot(orbit_app.ui_snapshot());
+                break;
+            }
+            case Dashboard::Request::orbit_mem_consolidate: {
+                dash.set_memory_op_in_progress(true);
+                const auto op = orbit_app.consolidate_active_conversation();
+                dash.set_memory_op_in_progress(false);
+                const auto& ms = dash.memory_cursor_state();
+                dash.set_memory_summaries_page(orbit_app.list_episodic_summaries_page(
+                    orbit::ps5::ui_state::summary_category_filter_key(ms.summary_filter_idx),
+                    0, ms.page_size, true));
+                dash.set_orbit_snapshot(orbit_app.ui_snapshot());
+                notify(("ORBIT: " + (op.ok ? op.message : op.error)).c_str());
+                break;
+            }
+            case Dashboard::Request::orbit_mem_delete_conversation_unavailable: {
+                const auto op = orbit_app.delete_conversation_unsupported();
+                notify(("ORBIT: " + op.error).c_str());
                 break;
             }
             case Dashboard::Request::orbit_tone: {

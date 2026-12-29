@@ -848,12 +848,14 @@ void Dashboard::go_to(int page, ui::Feedback * feedback) {
     page_from_ = page_;
     page_ = page;
     page_age_ = 0;
-    memory_confirm_ = -1;
     lib_.confirm_delete = false;
     lib_.confirm_import = false;
     lib_.confirm_update = false;
+    mem_.clear_confirm();
     if (page == kLibraryPage) {
         request_ = { Request::orbit_lib_refresh, "" };
+    } else if (page == kMemoryPage) {
+        request_memory_refresh();
     }
     if (feedback) {
         feedback->play(Cue::tab);
@@ -863,8 +865,18 @@ void Dashboard::go_to(int page, ui::Feedback * feedback) {
 void Dashboard::open_prompt(PromptTarget target, ui::Feedback & feedback) {
     prompt_target_ = target;
     if (target == PromptTarget::memory) {
-        prompt_.set_title("Add ORBIT memory");
-        prompt_.field.set_placeholder("A preference, game note, or reminder to keep locally");
+        const bool is_game = (mem_.section == (int) orbit_ui::MemorySection::Personal &&
+                              mem_.personal_tab == (int) orbit_ui::PersonalSubTab::Game &&
+                              !orbit_.active_game_id.empty());
+        prompt_.set_title(is_game ? ("Add memory for " + orbit_.active_game_title) : "Add general ORBIT memory");
+        prompt_.field.set_placeholder(is_game ? "Note scoped strictly to the active game"
+                                              : "A personal preference or note kept locally");
+    } else if (target == PromptTarget::memory_edit) {
+        prompt_.set_title(mem_edit_scope_ == orbit::MemoryScope::Game ? "Edit game memory" : "Edit general memory");
+        prompt_.field.set_placeholder("Enter updated UTF-8 memory text (empty values rejected)");
+    } else if (target == PromptTarget::memory_search) {
+        prompt_.set_title("Search local memory");
+        prompt_.field.set_placeholder("Search General, active Game, and current conversation");
     } else {
         prompt_.set_title("Message ORBIT");
         prompt_.field.set_placeholder(orbit_.server_serving
@@ -876,7 +888,21 @@ void Dashboard::open_prompt(PromptTarget target, ui::Feedback & feedback) {
 
 void Dashboard::submit_prompt_text(const std::string & text) {
     if (prompt_target_ == PromptTarget::memory) {
-        request_ = { Request::orbit_remember, text };
+        const bool is_game = (mem_.section == (int) orbit_ui::MemorySection::Personal &&
+                              mem_.personal_tab == (int) orbit_ui::PersonalSubTab::Game &&
+                              !orbit_.active_game_id.empty());
+        request_ = { Request::orbit_remember, text, is_game ? 1 : 0, -1, is_game ? orbit_.active_game_id : "" };
+    } else if (prompt_target_ == PromptTarget::memory_edit) {
+        request_ = { Request::orbit_mem_edit, text, (int) mem_edit_scope_, -1,
+                     mem_edit_id_ + "|" + mem_edit_game_id_ };
+        mem_.detail_open = false;
+    } else if (prompt_target_ == PromptTarget::memory_search) {
+        mem_.search_query = text;
+        mem_.search_active = !text.empty();
+        mem_.reset_pagination();
+        mem_.in_list = true;
+        request_ = { Request::orbit_mem_search, text, mem_.summary_filter_idx, -1,
+                     orbit_ui::summary_category_filter_key(mem_.summary_filter_idx) };
     } else {
         request_ = { Request::orbit_ask, text };
         chat_scroll_ = 0;
@@ -918,7 +944,7 @@ void Dashboard::update(const hui::InputFrame & raw, float dt, ui::Feedback & fee
 
     const hui::InputFrame none{};
     const bool dialog = market_confirm_ || market_space_ || picker_ || report_dialog_ || storage_dialog_ ||
-                        lib_.confirm_delete || lib_.confirm_import || lib_.confirm_update;
+                        lib_.confirm_delete || lib_.confirm_import || lib_.confirm_update || mem_.confirm_delete;
     hui::InputFrame input = busy() ? none : raw;  // busy: the screen says so, buttons wait
     age_ += dt;
     clock_ += dt;
@@ -1032,9 +1058,21 @@ void Dashboard::update(const hui::InputFrame & raw, float dt, ui::Feedback & fee
             target = kListY + (float) lib_.section * kRailPitch;
         }
     } else if (page_ == kMemoryPage) {
-        const int count = (int) orbit_.memories.size();
-        const int first = first_visible(memory_cursor_, count);
-        target = kListY + 40.0f + (float) std::max(0, memory_cursor_ - first) * kRowPitch;
+        if (!mem_.in_list) {
+            target = kListY + (float) mem_.section * kRailPitch;
+        } else if (mem_.section == (int) orbit_ui::MemorySection::Overview) {
+            target = kListY + 340.0f;
+        } else if (mem_.detail_open) {
+            target = kListY + 370.0f + (float) mem_detail_action_ * 64.0f;
+        } else {
+            const int count = current_memory_item_count();
+            const int first = orbit_ui::MemoryUiCursorState::first_visible(mem_.cursor, count, kVisibleRows);
+            const float header_off = (mem_.section == (int) orbit_ui::MemorySection::Personal ||
+                                      mem_.section == (int) orbit_ui::MemorySection::Episodic)
+                                         ? 64.0f
+                                         : 0.0f;
+            target = kListY + header_off + (float) std::max(0, mem_.cursor - first) * kRowPitch;
+        }
     } else if (page_ == kSettingsPage) {
         target = in_rows_ && setting_category_ != kDiagnostics ? kListY + (float) setting_row_ * kRowPitch
                                                               : kListY + (float) setting_category_ * kRailPitch;
@@ -1285,34 +1323,354 @@ void Dashboard::update_library(const hui::InputFrame & input, ui::Feedback & fee
     }
 }
 
+void Dashboard::request_memory_refresh() {
+    const int offset = (int) mem_.page_offset;
+    const int tab = mem_.section == (int) orbit_ui::MemorySection::Personal ? mem_.personal_tab
+                  : mem_.section == (int) orbit_ui::MemorySection::Episodic ? mem_.episodic_tab
+                                                                            : 0;
+    request_ = { Request::orbit_mem_refresh,
+                 orbit_ui::summary_category_filter_key(mem_.summary_filter_idx),
+                 mem_.section, tab, std::to_string(offset) };
+}
+
+int Dashboard::current_memory_item_count() const {
+    if (mem_.search_active) return (int) mem_search_result_.hits.size();
+    if (mem_.section == (int) orbit_ui::MemorySection::Personal) return (int) mem_personal_page_.items.size();
+    if (mem_.section == (int) orbit_ui::MemorySection::Episodic) {
+        return mem_.episodic_tab == (int) orbit_ui::EpisodicSubTab::Summaries
+                   ? (int) mem_summaries_page_.items.size()
+                   : (int) mem_episodic_page_.items.size();
+    }
+    return 0;
+}
+
+std::size_t Dashboard::current_memory_total_count() const {
+    if (mem_.search_active) return mem_search_result_.hits.size();
+    if (mem_.section == (int) orbit_ui::MemorySection::Personal) return mem_personal_page_.total_count;
+    if (mem_.section == (int) orbit_ui::MemorySection::Episodic) {
+        return mem_.episodic_tab == (int) orbit_ui::EpisodicSubTab::Summaries
+                   ? mem_summaries_page_.total_count
+                   : mem_episodic_page_.total_count;
+    }
+    return 0;
+}
+
 void Dashboard::update_memory(const hui::InputFrame & input, ui::Feedback & feedback) {
-    const int count = (int) orbit_.memories.size();
-    memory_cursor_ = std::clamp(memory_cursor_, 0, std::max(0, count - 1));
-    if (input.nav == Direction::up || input.nav == Direction::down) {
-        const int next = memory_cursor_ + (input.nav == Direction::down ? 1 : -1);
-        if (next >= 0 && next < count) {
-            memory_cursor_ = next;
-            memory_confirm_ = -1;
+    if (mem_.op_in_progress) {
+        if (input.is_pressed(Action::confirm) || input.is_pressed(Action::west) ||
+            input.is_pressed(Action::north)) {
+            feedback.play(Cue::error);
+        }
+        return;
+    }
+
+    const int count = current_memory_item_count();
+    const std::size_t total = current_memory_total_count();
+    mem_.clamp(count, total);
+
+    // Confirmation modal strictly validates bound record identity before deleting.
+    if (mem_.confirm_delete) {
+        if (input.is_pressed(Action::back)) {
+            mem_.clear_confirm();
+            feedback.play(Cue::modal_close);
+            return;
+        }
+        if (input.is_pressed(Action::confirm)) {
+            switch (mem_.confirm_kind) {
+                case orbit_ui::MemoryDeleteTargetKind::GeneralRecord:
+                case orbit_ui::MemoryDeleteTargetKind::GameRecord:
+                    request_ = { Request::orbit_mem_delete_record, mem_.confirm_target_id,
+                                 (int) mem_.confirm_scope, 1, mem_.confirm_game_id };
+                    feedback.play(Cue::select);
+                    break;
+                case orbit_ui::MemoryDeleteTargetKind::EpisodicSummary:
+                    request_ = { Request::orbit_mem_delete_summary, mem_.confirm_target_id, 1, -1,
+                                 mem_.confirm_conversation_id };
+                    feedback.play(Cue::select);
+                    break;
+                case orbit_ui::MemoryDeleteTargetKind::EpisodicMessage:
+                    request_ = { Request::orbit_mem_delete_message, mem_.confirm_target_id, 1, -1,
+                                 mem_.confirm_conversation_id };
+                    feedback.play(Cue::select);
+                    break;
+                case orbit_ui::MemoryDeleteTargetKind::ConversationUnsupported:
+                    request_ = { Request::orbit_mem_delete_conversation_unavailable,
+                                 mem_.confirm_conversation_id, 0, -1, "" };
+                    feedback.play(Cue::error);
+                    break;
+                default:
+                    feedback.play(Cue::error);
+                    break;
+            }
+            mem_.clear_confirm();
+            mem_.detail_open = false;
+        }
+        return;
+    }
+
+    // Detail inspector modal inside right panel.
+    if (mem_.detail_open) {
+        if (input.is_pressed(Action::back)) {
+            mem_.detail_open = false;
+            feedback.play(Cue::back);
+            return;
+        }
+        const int max_act =
+            mem_.section == (int) orbit_ui::MemorySection::Personal ? 3
+            : (mem_.section == (int) orbit_ui::MemorySection::Episodic &&
+               mem_.episodic_tab == (int) orbit_ui::EpisodicSubTab::Summaries)
+                  ? 2
+                  : 1;
+        if (input.nav == Direction::up || input.nav == Direction::down) {
+            const int next = std::clamp(mem_detail_action_ + (input.nav == Direction::down ? 1 : -1), 0, max_act);
+            if (next != mem_detail_action_) {
+                mem_detail_action_ = next;
+                feedback.play(Cue::focus);
+            } else if (!input.nav_repeat) {
+                feedback.play(Cue::error);
+            }
+            return;
+        }
+        if (input.is_pressed(Action::confirm)) {
+            if (mem_.section == (int) orbit_ui::MemorySection::Personal &&
+                mem_.cursor < (int) mem_personal_page_.items.size()) {
+                const auto & r = mem_personal_page_.items[(size_t) mem_.cursor];
+                if (mem_detail_action_ == 0) {
+                    mem_edit_id_ = r.id;
+                    mem_edit_scope_ = r.scope;
+                    mem_edit_game_id_ = r.game_id;
+                    open_prompt(PromptTarget::memory_edit, feedback);
+                } else if (mem_detail_action_ == 1) {
+                    request_ = { Request::orbit_mem_pin, r.id, (int) r.scope, r.pinned ? 0 : 1, r.game_id };
+                    feedback.play(Cue::select);
+                } else if (mem_detail_action_ == 2) {
+                    open_prompt(PromptTarget::memory, feedback);
+                } else {
+                    const auto kind = r.scope == orbit::MemoryScope::Game
+                                          ? orbit_ui::MemoryDeleteTargetKind::GameRecord
+                                          : orbit_ui::MemoryDeleteTargetKind::GeneralRecord;
+                    mem_.begin_confirm(kind, r.id, r.scope, r.game_id, r.conversation_id,
+                                       orbit_ui::single_line_preview(r.text, 72));
+                    feedback.play(Cue::modal_open);
+                }
+            } else if (mem_.section == (int) orbit_ui::MemorySection::Episodic &&
+                       mem_.episodic_tab == (int) orbit_ui::EpisodicSubTab::Summaries &&
+                       mem_.cursor < (int) mem_summaries_page_.items.size()) {
+                const auto & s = mem_summaries_page_.items[(size_t) mem_.cursor];
+                if (mem_detail_action_ == 0) {
+                    mem_.begin_confirm(orbit_ui::MemoryDeleteTargetKind::EpisodicSummary, s.id,
+                                       orbit::MemoryScope::Episodic, s.game_id, s.conversation_id,
+                                       orbit_ui::single_line_preview(s.text, 72));
+                    feedback.play(Cue::modal_open);
+                } else if (mem_detail_action_ == 1) {
+                    if (mem_.cycle_summary_filter(1)) request_memory_refresh();
+                    mem_.detail_open = false;
+                    feedback.play(Cue::tab);
+                } else {
+                    mem_.begin_confirm(orbit_ui::MemoryDeleteTargetKind::ConversationUnsupported, "",
+                                       orbit::MemoryScope::Episodic, "", s.conversation_id,
+                                       "Conversation: " + s.conversation_id);
+                    feedback.play(Cue::modal_open);
+                }
+            } else if (mem_.section == (int) orbit_ui::MemorySection::Episodic &&
+                       mem_.cursor < (int) mem_episodic_page_.items.size()) {
+                const auto & m = mem_episodic_page_.items[(size_t) mem_.cursor];
+                if (mem_detail_action_ == 0) {
+                    mem_.begin_confirm(orbit_ui::MemoryDeleteTargetKind::EpisodicMessage, m.message_id,
+                                       orbit::MemoryScope::Episodic, m.game_id, m.conversation_id,
+                                       orbit_ui::single_line_preview(m.content, 72));
+                    feedback.play(Cue::modal_open);
+                } else {
+                    mem_.begin_confirm(orbit_ui::MemoryDeleteTargetKind::ConversationUnsupported, "",
+                                       orbit::MemoryScope::Episodic, "", m.conversation_id,
+                                       "Conversation: " + m.conversation_id);
+                    feedback.play(Cue::modal_open);
+                }
+            }
+        }
+        return;
+    }
+
+    // Left section rail (Overview, Personal, Episodic, Diagnostics).
+    if (!mem_.in_list) {
+        if (input.nav == Direction::up || input.nav == Direction::down) {
+            const int prev = mem_.section;
+            if (input.nav == Direction::up) mem_.move_up(0);
+            else mem_.move_down(0);
+            if (mem_.section != prev) {
+                mem_.search_active = false;
+                mem_.search_query.clear();
+                request_memory_refresh();
+                feedback.play(Cue::focus);
+            } else if (!input.nav_repeat) {
+                feedback.play(Cue::error);
+            }
+        } else if (input.nav == Direction::right || input.is_pressed(Action::confirm)) {
+            mem_.in_list = true;
+            request_memory_refresh();
+            feedback.play(Cue::select);
+        } else if (input.is_pressed(Action::west)) {
+            if (!orbit_.initialized) feedback.play(Cue::error);
+            else open_prompt(PromptTarget::memory, feedback);
+        } else if (input.is_pressed(Action::north)) {
+            if (!orbit_.initialized) feedback.play(Cue::error);
+            else open_prompt(PromptTarget::memory_search, feedback);
+        }
+        return;
+    }
+
+    // L2/R2 switch sub-tabs (Personal: General/Game, Episodic: Active/Archive/Summaries)
+    // without interfering with global L1/R1 dock page switching.
+    if (input.is_pressed(Action::jump_prev) || input.is_pressed(Action::jump_next)) {
+        const int delta = input.is_pressed(Action::jump_next) ? 1 : -1;
+        if (mem_.search_active) {
+            mem_.search_active = false;
+            mem_.search_query.clear();
+        }
+        if (mem_.cycle_subtab(delta)) {
+            request_memory_refresh();
+            feedback.play(Cue::tab);
+        } else {
+            feedback.play(Cue::error);
+        }
+        return;
+    }
+
+    // Circle unwinds search -> rail.
+    if (input.is_pressed(Action::back)) {
+        const bool was_search = mem_.search_active;
+        if (mem_.go_back()) {
+            if (was_search) request_memory_refresh();
+            feedback.play(Cue::back);
+        }
+        return;
+    }
+
+    // Overview actions (Consolidate now, Refresh).
+    if (mem_.section == (int) orbit_ui::MemorySection::Overview) {
+        if (input.nav == Direction::left) {
+            mem_.in_list = false;
+            feedback.play(Cue::back);
+        } else if (input.nav == Direction::up || input.nav == Direction::down) {
+            mem_overview_action_ = (mem_overview_action_ == 0) ? 1 : 0;
             feedback.play(Cue::focus);
+        } else if (input.is_pressed(Action::confirm)) {
+            if (mem_overview_action_ == 0) {
+                request_ = { Request::orbit_mem_consolidate, "" };
+            } else {
+                request_memory_refresh();
+            }
+            feedback.play(Cue::select);
+        } else if (input.is_pressed(Action::west)) {
+            request_memory_refresh();
+            feedback.play(Cue::select);
+        } else if (input.is_pressed(Action::north)) {
+            open_prompt(PromptTarget::memory_search, feedback);
+        }
+        return;
+    }
+
+    // Diagnostics pane (read-only + Refresh).
+    if (mem_.section == (int) orbit_ui::MemorySection::Diagnostics) {
+        if (input.nav == Direction::left) {
+            mem_.in_list = false;
+            feedback.play(Cue::back);
+        } else if (input.is_pressed(Action::west) || input.is_pressed(Action::confirm)) {
+            request_memory_refresh();
+            feedback.play(Cue::select);
+        }
+        return;
+    }
+
+    // Personal / Episodic / Search list navigation and bounded pagination.
+    if (input.nav == Direction::up || input.nav == Direction::down) {
+        const int prev = mem_.cursor;
+        if (input.nav == Direction::up) mem_.move_up(count);
+        else mem_.move_down(count);
+        feedback.play(mem_.cursor != prev ? Cue::focus : Cue::error);
+        return;
+    }
+    if (input.nav == Direction::left) {
+        if (mem_.prev_page()) {
+            request_memory_refresh();
+            feedback.play(Cue::tab);
+        } else {
+            mem_.in_list = false;
+            feedback.play(Cue::back);
+        }
+        return;
+    }
+    if (input.nav == Direction::right) {
+        if (!mem_.search_active && mem_.next_page(total)) {
+            request_memory_refresh();
+            feedback.play(Cue::tab);
         } else if (!input.nav_repeat) {
             feedback.play(Cue::error);
         }
+        return;
     }
-    if (input.is_pressed(Action::confirm) || input.is_pressed(Action::north)) {
-        if (!orbit_.initialized) {
-            feedback.play(Cue::error);
-        } else {
-            memory_confirm_ = -1;
-            open_prompt(PromptTarget::memory, feedback);
+
+    if (mem_.search_active) {
+        if (input.is_pressed(Action::north)) {
+            open_prompt(PromptTarget::memory_search, feedback);
+        } else if (input.is_pressed(Action::west)) {
+            mem_.search_active = false;
+            mem_.search_query.clear();
+            request_memory_refresh();
+            feedback.play(Cue::back);
         }
-    } else if (input.is_pressed(Action::west) && count > 0) {
-        if (memory_confirm_ == memory_cursor_) {
-            request_ = { Request::orbit_forget, orbit_.memories[(size_t) memory_cursor_].id };
-            memory_confirm_ = -1;
+        return;
+    }
+
+    if (mem_.section == (int) orbit_ui::MemorySection::Personal) {
+        if (input.is_pressed(Action::confirm) && count > 0) {
+            mem_.detail_open = true;
+            mem_detail_action_ = 0;
             feedback.play(Cue::select);
-        } else {
-            memory_confirm_ = memory_cursor_;
-            feedback.play(Cue::focus);
+        } else if (input.is_pressed(Action::north) && count > 0) {
+            const auto & r = mem_personal_page_.items[(size_t) mem_.cursor];
+            request_ = { Request::orbit_mem_pin, r.id, (int) r.scope, r.pinned ? 0 : 1, r.game_id };
+            feedback.play(Cue::select);
+        } else if (input.is_pressed(Action::west)) {
+            if (count > 0) {
+                const auto & r = mem_personal_page_.items[(size_t) mem_.cursor];
+                const auto kind = r.scope == orbit::MemoryScope::Game
+                                      ? orbit_ui::MemoryDeleteTargetKind::GameRecord
+                                      : orbit_ui::MemoryDeleteTargetKind::GeneralRecord;
+                mem_.begin_confirm(kind, r.id, r.scope, r.game_id, r.conversation_id,
+                                   orbit_ui::single_line_preview(r.text, 72));
+                feedback.play(Cue::modal_open);
+            } else {
+                open_prompt(PromptTarget::memory, feedback);
+            }
+        }
+    } else if (mem_.section == (int) orbit_ui::MemorySection::Episodic) {
+        if (input.is_pressed(Action::north) &&
+            mem_.episodic_tab == (int) orbit_ui::EpisodicSubTab::Summaries) {
+            if (mem_.cycle_summary_filter(1)) {
+                request_memory_refresh();
+                feedback.play(Cue::tab);
+            }
+        } else if (input.is_pressed(Action::north)) {
+            open_prompt(PromptTarget::memory_search, feedback);
+        } else if (input.is_pressed(Action::confirm) && count > 0) {
+            mem_.detail_open = true;
+            mem_detail_action_ = 0;
+            feedback.play(Cue::select);
+        } else if (input.is_pressed(Action::west) && count > 0) {
+            if (mem_.episodic_tab == (int) orbit_ui::EpisodicSubTab::Summaries) {
+                const auto & s = mem_summaries_page_.items[(size_t) mem_.cursor];
+                mem_.begin_confirm(orbit_ui::MemoryDeleteTargetKind::EpisodicSummary, s.id,
+                                   orbit::MemoryScope::Episodic, s.game_id, s.conversation_id,
+                                   orbit_ui::single_line_preview(s.text, 72));
+                feedback.play(Cue::modal_open);
+            } else {
+                const auto & m = mem_episodic_page_.items[(size_t) mem_.cursor];
+                mem_.begin_confirm(orbit_ui::MemoryDeleteTargetKind::EpisodicMessage, m.message_id,
+                                   orbit::MemoryScope::Episodic, m.game_id, m.conversation_id,
+                                   orbit_ui::single_line_preview(m.content, 72));
+                feedback.play(Cue::modal_open);
+            }
         }
     }
 }
@@ -1817,7 +2175,8 @@ void Dashboard::draw_dock(gfx::DrawList & l) const {
 
 std::vector<Dashboard::ActionHint> Dashboard::current_hints() const {
     if (market_confirm_ || market_space_ || report_dialog_ || storage_dialog_ ||
-        lib_.confirm_delete || lib_.confirm_import || lib_.confirm_update || prompt_.visible()) {
+        lib_.confirm_delete || lib_.confirm_import || lib_.confirm_update ||
+        mem_.confirm_delete || prompt_.visible()) {
         return {};
     }
     std::vector<ActionHint> h;
@@ -1872,12 +2231,48 @@ std::vector<Dashboard::ActionHint> Dashboard::current_hints() const {
             }
         }
     } else if (page_ == kMemoryPage) {
-        h = { { { ui::Button::l1, "Pages", ui::Button::r1 }, Action::page_next } };
-        if (!orbit_.memories.empty()) {
-            h.push_back({ { ui::Button::square, memory_confirm_ == memory_cursor_ ? "Confirm delete" : "Delete" },
-                          Action::west });
+        if (mem_.detail_open) {
+            h = { { { ui::Button::circle, "Back" }, Action::back },
+                  { { ui::Button::dpad, "Select" }, Action::count },
+                  { { ui::Button::cross, "Run" }, Action::confirm } };
+        } else if (!mem_.in_list) {
+            h = { { { ui::Button::l1, "Pages", ui::Button::r1 }, Action::page_next },
+                  { { ui::Button::triangle, "Search" }, Action::north },
+                  { { ui::Button::square, "Add" }, Action::west },
+                  { { ui::Button::cross, "Open" }, Action::confirm } };
+        } else if (mem_.search_active) {
+            h = { { { ui::Button::circle, "Clear" }, Action::back },
+                  { { ui::Button::triangle, "New search" }, Action::north } };
+        } else if (mem_.section == (int) orbit_ui::MemorySection::Personal) {
+            h = { { { ui::Button::l2, "Scope", ui::Button::r2 }, Action::jump_next },
+                  { { ui::Button::circle, "Back" }, Action::back } };
+            if (!mem_personal_page_.items.empty()) {
+                h.push_back({ { ui::Button::triangle, "Pin" }, Action::north });
+                h.push_back({ { ui::Button::square, "Delete" }, Action::west });
+                h.push_back({ { ui::Button::cross, "Inspect" }, Action::confirm });
+            } else {
+                h.push_back({ { ui::Button::square, "Add" }, Action::west });
+            }
+        } else if (mem_.section == (int) orbit_ui::MemorySection::Episodic) {
+            h = { { { ui::Button::l2, "View", ui::Button::r2 }, Action::jump_next },
+                  { { ui::Button::circle, "Back" }, Action::back } };
+            if (mem_.episodic_tab == (int) orbit_ui::EpisodicSubTab::Summaries) {
+                h.push_back({ { ui::Button::triangle, "Filter" }, Action::north });
+            } else {
+                h.push_back({ { ui::Button::triangle, "Search" }, Action::north });
+            }
+            if (current_memory_item_count() > 0) {
+                h.push_back({ { ui::Button::square, "Delete" }, Action::west });
+                h.push_back({ { ui::Button::cross, "Inspect" }, Action::confirm });
+            }
+        } else if (mem_.section == (int) orbit_ui::MemorySection::Overview) {
+            h = { { { ui::Button::circle, "Back" }, Action::back },
+                  { { ui::Button::triangle, "Search" }, Action::north },
+                  { { ui::Button::cross, "Run" }, Action::confirm } };
+        } else {
+            h = { { { ui::Button::circle, "Back" }, Action::back },
+                  { { ui::Button::square, "Refresh" }, Action::west } };
         }
-        h.push_back({ { ui::Button::cross, "Add memory" }, Action::confirm });
     } else if (page_ == kConsolePage) {
         h = { { { ui::Button::l1, "Pages", ui::Button::r1 }, Action::page_next },
               { { ui::Button::l2, "Range", ui::Button::r2 }, console_hour_ ? Action::jump_prev : Action::jump_next } };
@@ -2634,47 +3029,588 @@ void Dashboard::draw_library_dialog(gfx::DrawList & l) const {
     ui::draw_hints(l, f, st, h, 2, r.x + r.w - 48.0f, true, layout);
 }
 
-// ---- drawing: Memory -----------------------------------------------------------------
+// ---- drawing: Memory (Phase 2.6D.4 native 4-section UI) ----------------------------
 
 void Dashboard::draw_memory(gfx::DrawList & l) const {
     const ui::Fonts & f = fonts_;
+    const auto & ov = orbit_.memory_overview;
     put(l, f.semibold, "Memory", kLeft, kTitleY, 44, kInk);
-    std::string meta = std::to_string(orbit_.memories.size()) + " saved  \xC2\xB7  " + orbit_.backend_name;
-    if (!orbit_.active_game_title.empty()) {
-        meta += "  \xC2\xB7  Game: " + orbit_.active_game_title;
-    }
-    put(l, f.regular, meta, kRight, kTitleY - 6.0f, 21, kInk2, gfx::Align::right);
+    std::string hdr = std::to_string(ov.general_count) + " general  \xC2\xB7  " +
+                      std::to_string(ov.game_count_active) + " game  \xC2\xB7  " +
+                      std::to_string(ov.episodic_summary_count) + " summaries";
+    if (ov.memory_only_mode) hdr += "  \xC2\xB7  MEMORY-ONLY";
+    else if (ov.pressure_level == orbit::PressureLevel::Critical) hdr += "  \xC2\xB7  PRESSURE LIMITED";
+    else if (ov.pressure_level == orbit::PressureLevel::Elevated) hdr += "  \xC2\xB7  REDUCED RETRIEVAL";
+    put(l, f.regular, hdr, kRight, kTitleY - 6.0f, 20,
+        (ov.memory_only_mode || ov.pressure_level == orbit::PressureLevel::Critical) ? kAmber : kInk2,
+        gfx::Align::right);
 
-    const int count = (int) orbit_.memories.size();
-    if (count == 0) {
-        const Rect empty{ kLeft, 240.0f, kRight - kLeft, 240.0f };
-        l.bordered_rect(empty, 20, kSurface, 1.5f, kHair);
-        put(l, f.semibold, "No saved memories yet", empty.cx(), empty.cy() - 10.0f, 28, kInk, gfx::Align::center);
-        put(l, f.regular, "Press Cross to save a preference or note locally in " + orbit_.backend_name + ".",
-            empty.cx(), empty.cy() + 28.0f, 21, kInk2, gfx::Align::center);
+    // Left rail highlight when rail is focused.
+    if (!mem_.in_list && !mem_.detail_open) {
+        l.rounded_rect({ kLeft - 20.0f, rows_y_.value, kRailW, kRailH }, 14, kRaised);
+    }
+
+    const std::string counts[orbit_ui::kMemorySectionCount] = {
+        "",
+        std::to_string(ov.general_count + ov.game_count_active),
+        std::to_string(ov.active_episodic_count + ov.archived_episodic_count),
+        ov.corrupt_files_detected > 0 ? "!" : ""
+    };
+    for (int i = 0; i < orbit_ui::kMemorySectionCount; ++i) {
+        const float y = kListY + kRailPitch * (float) i;
+        const bool on = (i == mem_.section);
+        if (on) {
+            l.rounded_rect({ kLeft - 20.0f, y + 16.0f, 4.0f, kRailH - 32.0f }, 2, kCyan);
+        }
+        put(l, f.regular, orbit_ui::memory_section_label(i), kLeft, y + 42.0f, 26, on ? kInk : kInk2);
+        if (!counts[i].empty()) {
+            put(l, f.regular, counts[i], kLeft + kRailW - 44.0f, y + 42.0f, 20,
+                counts[i] == "!" ? kAmber : kInk3, gfx::Align::right);
+        }
+    }
+
+    // Compact live context & status card under the left rail.
+    const Rect card{ kLeft - 20.0f, kListY + 324.0f, kRailW, 196.0f };
+    l.bordered_rect(card, 16, kSurface, 1.5f, kHair);
+    put(l, f.semibold, "ACTIVE CONTEXT", card.x + 20.0f, card.y + 34.0f, 15, kInk3);
+    put(l, f.semibold,
+        f.semibold.font->fit(ov.active_game_id.empty() ? "No active game"
+                                                       : (ov.active_game_title.empty() ? ov.active_game_id
+                                                                                       : ov.active_game_title),
+                             21, card.w - 40.0f),
+        card.x + 20.0f, card.y + 70.0f, 21, ov.active_game_id.empty() ? kInk2 : kCyan);
+    put(l, f.mono, f.mono.font->fit("Conv: " + (ov.conversation_id.empty() ? std::string("Unavailable") : ov.conversation_id), 15, card.w - 40.0f),
+        card.x + 20.0f, card.y + 104.0f, 15, kInk3);
+    const Color stc = ov.retrieval_available ? (ov.retrieval_pressure_limited ? kAmber : kGreen) : kRed;
+    put(l, f.regular,
+        ov.retrieval_available
+            ? (ov.retrieval_pressure_limited ? "Retrieval: Limited" : "Retrieval: Available")
+            : "Retrieval: Suspended",
+        card.x + 20.0f, card.y + 142.0f, 18, stc);
+    put(l, f.mono,
+        std::string("Status: ") + orbit_ui::memory_ui_status_label(ov.status),
+        card.x + 20.0f, card.y + 174.0f, 15, kInk3);
+
+    if (!orbit_.memory_last_action_message.empty()) {
+        const Rect msg{ kLeft - 20.0f, kListY + 538.0f, kRailW, 88.0f };
+        const bool is_err = orbit_.memory_last_action_status == orbit::ps5::MemoryUiStatus::OperationFailed ||
+                            orbit_.memory_last_action_status == orbit::ps5::MemoryUiStatus::StorageUnavailable ||
+                            orbit_.memory_last_action_status == orbit::ps5::MemoryUiStatus::CorruptRecord;
+        const bool is_warn = orbit_.memory_last_action_status == orbit::ps5::MemoryUiStatus::PressureLimited;
+        const Color mc = is_err ? kRed : (is_warn ? kAmber : kCyan);
+        l.bordered_rect(msg, 12, kSurface, 1.0f, mc.with_alpha(0.5f));
+        const auto lines = wrap(f.regular, orbit_.memory_last_action_message, 16, msg.w - 28.0f);
+        for (size_t i = 0; i < std::min<size_t>(2, lines.size()); ++i) {
+            put(l, f.regular, lines[i], msg.x + 14.0f, msg.y + 32.0f + (float) i * 24.0f, 16,
+                is_err ? kRed : (is_warn ? kAmber : kInk2));
+        }
+    }
+
+    const Rect area{ kListX, kListY, kRight - kListX, kDockY - 40.0f - kListY };
+    if (mem_.detail_open) {
+        draw_memory_detail(l, area);
+    } else if (mem_.search_active) {
+        draw_memory_search_results(l, area);
+    } else {
+        switch ((orbit_ui::MemorySection) mem_.section) {
+            case orbit_ui::MemorySection::Overview:    draw_memory_overview(l, area); break;
+            case orbit_ui::MemorySection::Personal:    draw_memory_personal(l, area); break;
+            case orbit_ui::MemorySection::Episodic:    draw_memory_episodic(l, area); break;
+            case orbit_ui::MemorySection::Diagnostics: draw_memory_diagnostics(l, area); break;
+        }
+    }
+}
+
+void Dashboard::draw_memory_overview(gfx::DrawList & l, const Rect & a) const {
+    const ui::Fonts & f = fonts_;
+    const auto & ov = orbit_.memory_overview;
+
+    const float gap = 18.0f;
+    const float tw = (a.w - gap * 2.0f) / 3.0f;
+    const float th = 128.0f;
+    const struct { const char * label; std::string val; std::string sub; Color accent; } tiles[6] = {
+        { "GENERAL MEMORIES", std::to_string(ov.general_count),
+          std::to_string(ov.pinned_general_count) + " pinned", kCyan },
+        { "ACTIVE GAME MEMORIES", std::to_string(ov.game_count_active),
+          ov.active_game_id.empty() ? "No active game" : ov.active_game_id, kBlue },
+        { "PINNED PERSONAL", std::to_string(ov.pinned_general_count + ov.pinned_game_count_active),
+          "General + active game", kGreen },
+        { "ACTIVE EPISODIC", std::to_string(ov.active_episodic_count),
+          "Current conversation", kInk2 },
+        { "ARCHIVED EPISODIC", std::to_string(ov.archived_episodic_count),
+          std::to_string(ov.archive_segment_count) + " segments", kInk2 },
+        { "CONSOLIDATED SUMMARIES", std::to_string(ov.episodic_summary_count),
+          "Deterministic offline", kCyan },
+    };
+
+    for (int i = 0; i < 6; ++i) {
+        const float col = (float) (i % 3);
+        const float row = (float) (i / 3);
+        const Rect r{ a.x + col * (tw + gap), a.y + row * (th + gap), tw, th };
+        l.bordered_rect(r, 16, kSurface, 1.2f, kHair);
+        put(l, f.semibold, tiles[i].label, r.x + 22.0f, r.y + 34.0f, 14, kInk3);
+        put(l, f.semibold, tiles[i].val, r.x + 22.0f, r.y + 82.0f, 38, tiles[i].accent);
+        put(l, f.mono, f.mono.font->fit(tiles[i].sub, 15, r.w - 44.0f), r.x + 22.0f, r.y + 110.0f, 15, kInk3);
+    }
+
+    const Rect info{ a.x, a.y + (th + gap) * 2.0f + 8.0f, a.w, 164.0f };
+    l.bordered_rect(info, 16, kSurface, 1.2f, ov.retrieval_pressure_limited ? kAmber.with_alpha(0.6f) : kHair);
+    put(l, f.semibold, "STORED VS RETRIEVABLE", info.x + 24.0f, info.y + 36.0f, 15, kInk3);
+    put(l, f.regular,
+        "Stored across disk: " + std::to_string(ov.general_count) + " general, " +
+            std::to_string(ov.game_count_total) + " game (" + std::to_string(ov.game_files_count) +
+            " files), " + orbit_ui::format_memory_bytes_or_unavailable(ov.storage_bytes, ov.storage_bytes_measured),
+        info.x + 24.0f, info.y + 74.0f, 20, kInk);
+    put(l, f.regular,
+        "Available to retrieval: " + ov.retrieval_note,
+        info.x + 24.0f, info.y + 108.0f, 19, ov.retrieval_pressure_limited ? kAmber : kInk2);
+    put(l, f.mono,
+        "Last consolidation: " + orbit_ui::format_memory_timestamp_ms(ov.last_consolidation_ms) +
+            "   \xC2\xB7   Limit: " + std::to_string(ov.effective_retrieval_limit) + " hits",
+        info.x + 24.0f, info.y + 142.0f, 16, kInk3);
+
+    const float btn_y = info.y + info.h + 22.0f;
+    const float btn_w = (a.w - gap) * 0.5f;
+    const char * labels[2] = { "Consolidate summaries now", "Refresh overview" };
+    for (int i = 0; i < 2; ++i) {
+        const bool focus = mem_.in_list && mem_overview_action_ == i;
+        l.bordered_rect({ a.x + (float) i * (btn_w + gap), btn_y, btn_w, 64.0f }, 12,
+                        focus ? kRaised : kSurface, focus ? 2.0f : 1.0f, focus ? kCyan : kHair);
+        put(l, f.semibold, labels[i], a.x + (float) i * (btn_w + gap) + btn_w * 0.5f, btn_y + 40.0f,
+            20, focus ? kInk : kInk2, gfx::Align::center);
+    }
+}
+
+void Dashboard::draw_memory_personal(gfx::DrawList & l, const Rect & a) const {
+    const ui::Fonts & f = fonts_;
+    // Sub-tab bar: General / Game (L2/R2).
+    const char * tabs[2] = { "General", "Game" };
+    for (int i = 0; i < 2; ++i) {
+        const bool on = (mem_.personal_tab == i);
+        const Rect chip{ a.x + (float) i * 190.0f, a.y, 176.0f, 44.0f };
+        l.bordered_rect(chip, 10, on ? kRaised : kSurface, on ? 1.8f : 1.0f, on ? kCyan : kHair);
+        put(l, f.semibold, tabs[i], chip.cx(), chip.y + 29.0f, 19, on ? kCyan : kInk2, gfx::Align::center);
+    }
+    const std::string meta =
+        mem_.personal_tab == (int) orbit_ui::PersonalSubTab::Game
+            ? (orbit_.active_game_id.empty() ? "No active game" : ("Scoped to " + orbit_.active_game_id))
+            : "Cross-game personal notes";
+    put(l, f.mono, meta, a.x + a.w - 4.0f, a.y + 29.0f, 16, kInk3, gfx::Align::right);
+
+    const float list_top = a.y + 64.0f;
+    const auto & page = mem_personal_page_;
+    if (page.items.empty()) {
+        const Rect empty{ a.x, list_top, a.w, 240.0f };
+        l.bordered_rect(empty, 18, kSurface, 1.5f, kHair);
+        const bool no_game = (mem_.personal_tab == (int) orbit_ui::PersonalSubTab::Game &&
+                              orbit_.active_game_id.empty());
+        put(l, f.semibold,
+            no_game ? "No active game selected"
+                    : (page.status == orbit::ps5::MemoryUiStatus::StorageUnavailable ? "Storage unavailable"
+                                                                                     : "No saved memories here"),
+            empty.cx(), empty.y + 92.0f, 26, kInk, gfx::Align::center);
+        put(l, f.regular,
+            page.message.empty()
+                ? (no_game ? "Select a game in Library to view or save game-scoped memories."
+                           : "Press Square to save a new personal memory locally.")
+                : page.message,
+            empty.cx(), empty.y + 136.0f, 19, kInk2, gfx::Align::center);
         return;
     }
 
-    const int first = first_visible(memory_cursor_, count);
-    const int shown = std::min(kVisibleRows, count - first);
-    const float list_top = kListY + 40.0f;
+    const int count = (int) page.items.size();
+    const int shown = std::min(kVisibleRows - 1, count);
     for (int i = 0; i < shown; ++i) {
-        const int idx = first + i;
-        const auto & m = orbit_.memories[(size_t) idx];
+        const auto & r = page.items[(size_t) i];
         const float y = list_top + (float) i * kRowPitch;
-        const bool focus = (idx == memory_cursor_);
-        const bool confirm = (idx == memory_confirm_);
-        l.bordered_rect({ kLeft, y, kRight - kLeft, kRowH }, 14,
-                        focus ? kRaised : kSurface, focus ? 2.0f : 1.0f,
-                        confirm ? kRed : focus ? kCyan : kHair);
-        if (m.pinned) {
-            l.circle(kLeft + 26.0f, y + kRowH * 0.5f, 5.0f, kCyan);
+        const bool focus = mem_.in_list && (i == mem_.cursor);
+        l.bordered_rect({ a.x, y, a.w, kRowH }, 14, focus ? kRaised : kSurface,
+                        focus ? 2.0f : 1.0f, focus ? kCyan : kHair);
+        if (r.pinned) {
+            l.rounded_rect({ a.x + 16.0f, y + 18.0f, 4.0f, kRowH - 36.0f }, 2, kCyan);
         }
-        put(l, f.regular, f.regular.font->fit(m.text, 24, kRight - kLeft - 360.0f),
-            kLeft + 48.0f, y + 48.0f, 24, kInk);
-        put(l, f.mono, confirm ? "PRESS AGAIN TO DELETE" : m.category.empty() ? "general" : m.category,
-            kRight - 28.0f, y + 47.0f, 18, confirm ? kRed : kInk3, gfx::Align::right);
+        put(l, f.regular, f.regular.font->fit(r.text, 22, a.w - 300.0f),
+            a.x + 34.0f, y + 36.0f, 22, focus ? kInk : kInk2);
+        std::string sub = (r.pinned ? "PINNED  \xC2\xB7  " : "") +
+                          std::string("imp ") + orbit_ui::format_importance(r.importance) +
+                          "  \xC2\xB7  " + orbit_ui::format_memory_timestamp_ms(r.updated_at_ms > 0 ? r.updated_at_ms : r.created_at_ms);
+        put(l, f.mono, sub, a.x + 34.0f, y + 63.0f, 15, r.pinned ? kCyan : kInk3);
+        put(l, f.mono,
+            r.scope == orbit::MemoryScope::Game ? r.game_id : (r.category.empty() ? "general" : r.category),
+            a.x + a.w - 24.0f, y + 48.0f, 15, kInk3, gfx::Align::right);
     }
+
+    const std::size_t page_num = (mem_.page_size > 0 ? (page.offset / mem_.page_size) : 0) + 1;
+    const std::size_t pages = std::max<std::size_t>(1, (page.total_count + std::max<std::size_t>(1, mem_.page_size) - 1) / std::max<std::size_t>(1, mem_.page_size));
+    put(l, f.mono,
+        "Page " + std::to_string(page_num) + " / " + std::to_string(pages) +
+            "  (" + std::to_string(page.total_count) + " total)",
+        a.x + a.w - 4.0f, a.y + a.h - 10.0f, 16, kInk3, gfx::Align::right);
+}
+
+void Dashboard::draw_memory_episodic(gfx::DrawList & l, const Rect & a) const {
+    const ui::Fonts & f = fonts_;
+    const char * tabs[3] = { "Active", "Archive", "Summaries" };
+    for (int i = 0; i < 3; ++i) {
+        const bool on = (mem_.episodic_tab == i);
+        const Rect chip{ a.x + (float) i * 168.0f, a.y, 156.0f, 44.0f };
+        l.bordered_rect(chip, 10, on ? kRaised : kSurface, on ? 1.8f : 1.0f, on ? kCyan : kHair);
+        put(l, f.semibold, tabs[i], chip.cx(), chip.y + 29.0f, 18, on ? kCyan : kInk2, gfx::Align::center);
+    }
+    if (mem_.episodic_tab == (int) orbit_ui::EpisodicSubTab::Summaries) {
+        put(l, f.mono,
+            std::string("Filter: ") + orbit_ui::summary_category_filter_label(mem_.summary_filter_idx) +
+                "  (Triangle)",
+            a.x + a.w - 4.0f, a.y + 29.0f, 16, kCyan, gfx::Align::right);
+    } else if (mem_.episodic_tab == (int) orbit_ui::EpisodicSubTab::Archive) {
+        put(l, f.mono,
+            std::to_string(mem_archive_segments_.size()) + " archive segments (paged)",
+            a.x + a.w - 4.0f, a.y + 29.0f, 16, kInk3, gfx::Align::right);
+    } else {
+        put(l, f.mono, "Active conversation transcript", a.x + a.w - 4.0f, a.y + 29.0f, 16, kInk3, gfx::Align::right);
+    }
+
+    const float list_top = a.y + 64.0f;
+    if (mem_.episodic_tab == (int) orbit_ui::EpisodicSubTab::Summaries) {
+        const auto & page = mem_summaries_page_;
+        if (page.items.empty()) {
+            const Rect empty{ a.x, list_top, a.w, 240.0f };
+            l.bordered_rect(empty, 18, kSurface, 1.5f, kHair);
+            put(l, f.semibold, "No consolidated summaries", empty.cx(), empty.y + 92.0f, 26, kInk, gfx::Align::center);
+            put(l, f.regular,
+                page.message.empty() ? "Run consolidation from Overview to generate offline summaries."
+                                     : page.message,
+                empty.cx(), empty.y + 136.0f, 19, kInk2, gfx::Align::center);
+            return;
+        }
+        const int shown = std::min(kVisibleRows - 1, (int) page.items.size());
+        for (int i = 0; i < shown; ++i) {
+            const auto & s = page.items[(size_t) i];
+            const float y = list_top + (float) i * kRowPitch;
+            const bool focus = mem_.in_list && (i == mem_.cursor);
+            l.bordered_rect({ a.x, y, a.w, kRowH }, 14, focus ? kRaised : kSurface,
+                            focus ? 2.0f : 1.0f,
+                            focus ? kCyan : (s.is_superseded ? kAmber.with_alpha(0.45f) : kHair));
+            put(l, f.regular, f.regular.font->fit(s.text, 21, a.w - 300.0f),
+                a.x + 24.0f, y + 36.0f, 21, s.is_superseded ? kInk2 : (focus ? kInk : kInk2));
+            std::string sub = std::string(orbit::to_string(s.category)) +
+                              "  \xC2\xB7  v" + std::to_string(s.consolidation_version) +
+                              "  \xC2\xB7  " + std::to_string(s.source_message_ids.size()) + " src" +
+                              "  \xC2\xB7  " + orbit_ui::format_memory_timestamp_ms(s.updated_at_ms > 0 ? s.updated_at_ms : s.created_at_ms);
+            put(l, f.mono, sub, a.x + 24.0f, y + 63.0f, 15, kInk3);
+            put(l, f.mono, s.is_superseded ? "SUPERSEDED" : "CURRENT",
+                a.x + a.w - 24.0f, y + 48.0f, 15, s.is_superseded ? kAmber : kGreen, gfx::Align::right);
+        }
+        const std::size_t pages = std::max<std::size_t>(1, (page.total_count + std::max<std::size_t>(1, mem_.page_size) - 1) / std::max<std::size_t>(1, mem_.page_size));
+        const std::size_t page_num = (mem_.page_size > 0 ? (page.offset / mem_.page_size) : 0) + 1;
+        put(l, f.mono,
+            "Page " + std::to_string(page_num) + " / " + std::to_string(pages) +
+                "  (" + std::to_string(page.total_count) + " total)",
+            a.x + a.w - 4.0f, a.y + a.h - 10.0f, 16, kInk3, gfx::Align::right);
+        return;
+    }
+
+    const auto & page = mem_episodic_page_;
+    if (page.items.empty()) {
+        const Rect empty{ a.x, list_top, a.w, 240.0f };
+        l.bordered_rect(empty, 18, kSurface, 1.5f, kHair);
+        put(l, f.semibold,
+            mem_.episodic_tab == (int) orbit_ui::EpisodicSubTab::Archive ? "No archived segments" : "No active messages",
+            empty.cx(), empty.y + 92.0f, 26, kInk, gfx::Align::center);
+        put(l, f.regular, page.message.empty() ? "Nothing recorded for this conversation yet." : page.message,
+            empty.cx(), empty.y + 136.0f, 19, kInk2, gfx::Align::center);
+        return;
+    }
+    const int shown = std::min(kVisibleRows - 1, (int) page.items.size());
+    for (int i = 0; i < shown; ++i) {
+        const auto & m = page.items[(size_t) i];
+        const float y = list_top + (float) i * kRowPitch;
+        const bool focus = mem_.in_list && (i == mem_.cursor);
+        l.bordered_rect({ a.x, y, a.w, kRowH }, 14, focus ? kRaised : kSurface,
+                        focus ? 2.0f : 1.0f, focus ? kCyan : kHair);
+        const char * role = m.role == orbit::MessageRole::User ? "USER"
+                          : m.role == orbit::MessageRole::Assistant ? "ORBIT" : "SYS";
+        put(l, f.mono, role, a.x + 22.0f, y + 36.0f, 15, m.role == orbit::MessageRole::User ? kCyan : kBlue);
+        put(l, f.regular, f.regular.font->fit(m.content, 21, a.w - 300.0f),
+            a.x + 98.0f, y + 36.0f, 21, focus ? kInk : kInk2);
+        std::string sub = orbit_ui::format_memory_timestamp_ms(m.timestamp_ms);
+        if (m.is_archived && !m.segment_file.empty()) sub += "  \xC2\xB7  " + m.segment_file;
+        put(l, f.mono, f.mono.font->fit(sub, 15, a.w - 220.0f), a.x + 98.0f, y + 63.0f, 15, kInk3);
+        put(l, f.mono, m.is_archived ? "ARCHIVED" : "ACTIVE",
+            a.x + a.w - 24.0f, y + 48.0f, 14, m.is_archived ? kAmber : kGreen, gfx::Align::right);
+    }
+    const std::size_t pages = std::max<std::size_t>(1, (page.total_count + std::max<std::size_t>(1, mem_.page_size) - 1) / std::max<std::size_t>(1, mem_.page_size));
+    const std::size_t page_num = (mem_.page_size > 0 ? (page.offset / mem_.page_size) : 0) + 1;
+    put(l, f.mono,
+        "Page " + std::to_string(page_num) + " / " + std::to_string(pages) +
+            "  (" + std::to_string(page.total_count) + " total)",
+        a.x + a.w - 4.0f, a.y + a.h - 10.0f, 16, kInk3, gfx::Align::right);
+}
+
+void Dashboard::draw_memory_search_results(gfx::DrawList & l, const Rect & a) const {
+    const ui::Fonts & f = fonts_;
+    const auto & res = mem_search_result_;
+    put(l, f.semibold, "Search: \"" + res.query + "\"", a.x, a.y + 30.0f, 24, kCyan);
+    put(l, f.mono,
+        std::to_string(res.hits.size()) + " hits" +
+            (res.pressure_limited ? "  \xC2\xB7  PRESSURE LIMITED" : ""),
+        a.x + a.w - 4.0f, a.y + 29.0f, 16, res.pressure_limited ? kAmber : kInk3, gfx::Align::right);
+
+    const float list_top = a.y + 64.0f;
+    if (res.hits.empty()) {
+        const Rect empty{ a.x, list_top, a.w, 220.0f };
+        l.bordered_rect(empty, 18, kSurface, 1.5f, kHair);
+        put(l, f.semibold,
+            res.status == orbit::ps5::MemoryUiStatus::PressureLimited ? "Search paused under pressure" : "No results found",
+            empty.cx(), empty.y + 86.0f, 26, kInk, gfx::Align::center);
+        put(l, f.regular, res.message.empty() ? "No matching records in the active scope." : res.message,
+            empty.cx(), empty.y + 128.0f, 19, kInk2, gfx::Align::center);
+        return;
+    }
+    const int shown = std::min(kVisibleRows - 1, (int) res.hits.size());
+    for (int i = 0; i < shown; ++i) {
+        const auto & h = res.hits[(size_t) i];
+        const float y = list_top + (float) i * kRowPitch;
+        const bool focus = mem_.in_list && (i == mem_.cursor);
+        l.bordered_rect({ a.x, y, a.w, kRowH }, 14, focus ? kRaised : kSurface,
+                        focus ? 2.0f : 1.0f, focus ? kCyan : kHair);
+        put(l, f.regular, f.regular.font->fit(h.text, 21, a.w - 280.0f),
+            a.x + 24.0f, y + 36.0f, 21, focus ? kInk : kInk2);
+        std::string badge = h.is_summary ? "SUMMARY"
+                          : h.is_message ? (h.is_archived ? "ARCHIVED MSG" : "ACTIVE MSG")
+                          : (h.scope == orbit::MemoryScope::Game ? "GAME" : "GENERAL");
+        put(l, f.mono, badge + "  \xC2\xB7  " + h.category, a.x + 24.0f, y + 63.0f, 15, kInk3);
+        put(l, f.mono, orbit_ui::format_memory_timestamp_ms(h.timestamp_ms),
+            a.x + a.w - 24.0f, y + 48.0f, 15, kInk3, gfx::Align::right);
+    }
+}
+
+void Dashboard::draw_memory_detail(gfx::DrawList & l, const Rect & a) const {
+    const ui::Fonts & f = fonts_;
+    const Rect card{ a.x, a.y, a.w, 344.0f };
+    l.bordered_rect(card, 18, kSurface, 1.5f, kHair);
+
+    if (mem_.section == (int) orbit_ui::MemorySection::Personal &&
+        mem_.cursor < (int) mem_personal_page_.items.size()) {
+        const auto & r = mem_personal_page_.items[(size_t) mem_.cursor];
+        put(l, f.semibold, r.scope == orbit::MemoryScope::Game ? "Game Memory" : "General Memory",
+            card.x + 28.0f, card.y + 42.0f, 26, kCyan);
+        put(l, f.mono, r.pinned ? "PINNED" : "STANDARD", card.x + card.w - 28.0f, card.y + 40.0f,
+            16, r.pinned ? kCyan : kInk3, gfx::Align::right);
+        const auto lines = wrap(f.regular, r.text, 22, card.w - 56.0f);
+        for (size_t i = 0; i < std::min<size_t>(4, lines.size()); ++i) {
+            put(l, f.regular, lines[i], card.x + 28.0f, card.y + 88.0f + (float) i * 32.0f, 22, kInk);
+        }
+        put(l, f.mono,
+            "Importance: " + orbit_ui::format_importance(r.importance) +
+                "  \xC2\xB7  Category: " + r.category +
+                (r.game_id.empty() ? "" : ("  \xC2\xB7  Game: " + r.game_id)),
+            card.x + 28.0f, card.y + 258.0f, 16, kInk2);
+        put(l, f.mono,
+            "Created: " + orbit_ui::format_memory_timestamp_ms(r.created_at_ms) +
+                "  \xC2\xB7  Updated: " + orbit_ui::format_memory_timestamp_ms(r.updated_at_ms),
+            card.x + 28.0f, card.y + 292.0f, 16, kInk3);
+        put(l, f.mono, "ID: " + r.id + "  \xC2\xB7  Source: " + std::string(orbit::to_string(r.source)),
+            card.x + 28.0f, card.y + 322.0f, 14, kInk3);
+
+        const char * acts[4] = { "Edit text", r.pinned ? "Unpin memory" : "Pin memory",
+                                 "Add new memory", "Delete memory" };
+        for (int i = 0; i < 4; ++i) {
+            const float y = a.y + 370.0f + (float) i * 64.0f;
+            const bool focus = (mem_detail_action_ == i);
+            l.bordered_rect({ a.x, y, a.w, 54.0f }, 12, focus ? kRaised : kSurface,
+                            focus ? 2.0f : 1.0f, focus ? (i == 3 ? kRed : kCyan) : kHair);
+            put(l, f.semibold, acts[i], a.x + 28.0f, y + 35.0f, 20, i == 3 ? kRed : (focus ? kInk : kInk2));
+        }
+        return;
+    }
+
+    if (mem_.section == (int) orbit_ui::MemorySection::Episodic &&
+        mem_.episodic_tab == (int) orbit_ui::EpisodicSubTab::Summaries &&
+        mem_.cursor < (int) mem_summaries_page_.items.size()) {
+        const auto & s = mem_summaries_page_.items[(size_t) mem_.cursor];
+        put(l, f.semibold, std::string("Summary \xC2\xB7 ") + orbit::to_string(s.category),
+            card.x + 28.0f, card.y + 42.0f, 24, kCyan);
+        put(l, f.mono,
+            (s.is_superseded ? "SUPERSEDED" : "CURRENT") + std::string("  \xC2\xB7  v") +
+                std::to_string(s.consolidation_version),
+            card.x + card.w - 28.0f, card.y + 40.0f, 16, s.is_superseded ? kAmber : kGreen, gfx::Align::right);
+        const auto lines = wrap(f.regular, s.text, 20, card.w - 56.0f);
+        for (size_t i = 0; i < std::min<size_t>(3, lines.size()); ++i) {
+            put(l, f.regular, lines[i], card.x + 28.0f, card.y + 84.0f + (float) i * 28.0f, 20, kInk);
+        }
+        std::string prov = "Conv: " + s.conversation_id +
+                           (s.game_id.empty() ? "" : ("  \xC2\xB7  Game: " + s.game_id)) +
+                           "  \xC2\xB7  Created: " + orbit_ui::format_memory_timestamp_ms(s.created_at_ms);
+        put(l, f.mono, f.mono.font->fit(prov, 15, card.w - 56.0f), card.x + 28.0f, card.y + 186.0f, 15, kInk2);
+        if (!s.supersedes_id.empty() || !s.superseded_by_id.empty()) {
+            std::string link = !s.supersedes_id.empty() ? ("Supersedes: " + s.supersedes_id) : "";
+            if (!s.superseded_by_id.empty()) {
+                if (!link.empty()) link += "  \xC2\xB7  ";
+                link += "Superseded by: " + s.superseded_by_id;
+            }
+            put(l, f.mono, f.mono.font->fit(link, 14, card.w - 56.0f), card.x + 28.0f, card.y + 214.0f, 14, kAmber);
+        }
+        put(l, f.semibold, "SUPPORTING SOURCE MESSAGES (" + std::to_string(s.source_message_ids.size()) + ")",
+            card.x + 28.0f, card.y + 248.0f, 14, kInk3);
+        const std::size_t show_src = std::min<std::size_t>(3, s.supporting_messages.size());
+        for (std::size_t i = 0; i < show_src; ++i) {
+            const auto & src = s.supporting_messages[i];
+            std::string line = (src.found ? (src.is_archived ? "[ARCH] " : "[ACT] ") : "[MISSING] ") +
+                               src.message_id + ": " + src.preview;
+            put(l, f.mono, f.mono.font->fit(line, 14, card.w - 56.0f),
+                card.x + 28.0f, card.y + 276.0f + (float) i * 24.0f, 14, src.found ? kInk2 : kAmber);
+        }
+
+        const char * acts[3] = { "Delete summary (keeps source messages)",
+                                 "Cycle summary category filter",
+                                 "Delete conversation (Unavailable)" };
+        for (int i = 0; i < 3; ++i) {
+            const float y = a.y + 370.0f + (float) i * 64.0f;
+            const bool focus = (mem_detail_action_ == i);
+            l.bordered_rect({ a.x, y, a.w, 54.0f }, 12, focus ? kRaised : kSurface,
+                            focus ? 2.0f : 1.0f, focus ? (i == 0 ? kRed : kCyan) : kHair);
+            put(l, f.semibold, acts[i], a.x + 28.0f, y + 35.0f, 20,
+                i == 2 ? kInk3 : (i == 0 ? kRed : (focus ? kInk : kInk2)));
+        }
+        return;
+    }
+
+    if (mem_.section == (int) orbit_ui::MemorySection::Episodic &&
+        mem_.cursor < (int) mem_episodic_page_.items.size()) {
+        const auto & m = mem_episodic_page_.items[(size_t) mem_.cursor];
+        put(l, f.semibold, m.is_archived ? "Archived Episodic Message" : "Active Episodic Message",
+            card.x + 28.0f, card.y + 42.0f, 25, m.is_archived ? kAmber : kCyan);
+        const auto lines = wrap(f.regular, m.content, 20, card.w - 56.0f);
+        for (size_t i = 0; i < std::min<size_t>(5, lines.size()); ++i) {
+            put(l, f.regular, lines[i], card.x + 28.0f, card.y + 88.0f + (float) i * 30.0f, 20, kInk);
+        }
+        put(l, f.mono,
+            "ID: " + m.message_id + "  \xC2\xB7  Conv: " + m.conversation_id +
+                "  \xC2\xB7  " + orbit_ui::format_memory_timestamp_ms(m.timestamp_ms),
+            card.x + 28.0f, card.y + 278.0f, 15, kInk2);
+        if (!m.segment_file.empty()) {
+            put(l, f.mono, "Segment: " + m.segment_file, card.x + 28.0f, card.y + 308.0f, 15, kInk3);
+        }
+        const char * acts[2] = { "Delete message & invalidate dependent summaries",
+                                 "Delete conversation (Unavailable)" };
+        for (int i = 0; i < 2; ++i) {
+            const float y = a.y + 370.0f + (float) i * 64.0f;
+            const bool focus = (mem_detail_action_ == i);
+            l.bordered_rect({ a.x, y, a.w, 54.0f }, 12, focus ? kRaised : kSurface,
+                            focus ? 2.0f : 1.0f, focus ? (i == 0 ? kRed : kCyan) : kHair);
+            put(l, f.semibold, acts[i], a.x + 28.0f, y + 35.0f, 20,
+                i == 1 ? kInk3 : (i == 0 ? kRed : (focus ? kInk : kInk2)));
+        }
+    }
+}
+
+void Dashboard::draw_memory_diagnostics(gfx::DrawList & l, const Rect & a) const {
+    const ui::Fonts & f = fonts_;
+    const auto & d = orbit_.memory_diagnostics;
+    const Rect card{ a.x, a.y, a.w, 590.0f };
+    l.bordered_rect(card, 18, kSurface, 1.5f, kHair);
+    put(l, f.semibold, "STORAGE & DIAGNOSTICS", card.x + 28.0f, card.y + 38.0f, 16, kInk3);
+    put(l, f.mono, orbit_ui::memory_ui_status_label(d.status), card.x + card.w - 28.0f, card.y + 38.0f,
+        16, (d.status == orbit::ps5::MemoryUiStatus::StorageUnavailable ||
+             d.status == orbit::ps5::MemoryUiStatus::CorruptRecord) ? kAmber : kGreen,
+        gfx::Align::right);
+
+    const std::pair<const char *, std::string> rows[] = {
+        { "Storage root", d.storage_root.empty() ? "Unavailable" : d.storage_root },
+        { "Schema version", d.schema_version > 0 ? std::to_string(d.schema_version) : "Unavailable" },
+        { "Personal counts", std::to_string(d.general_records) + " general  \xC2\xB7  " +
+                                 std::to_string(d.game_records_total) + " game (" +
+                                 std::to_string(d.game_files) + " files)" },
+        { "Episodic counts", std::to_string(d.active_episodic_messages) + " active  \xC2\xB7  " +
+                                 std::to_string(d.archived_episodic_messages) + " archived  \xC2\xB7  " +
+                                 std::to_string(d.archive_segments) + " segments" },
+        { "Consolidated summaries", std::to_string(d.episodic_summaries) },
+        { "Storage usage", orbit_ui::format_memory_bytes_or_unavailable(d.storage_bytes, d.storage_bytes_measured) },
+        { "Last consolidation", orbit_ui::format_memory_timestamp_ms(d.last_consolidation_ms) },
+        { "Last compaction", orbit_ui::format_memory_timestamp_ms(d.last_compaction_ms) },
+        { "Writable / mode", (d.writable ? "Writable" : "Read-only / Unavailable") +
+                                 std::string(d.memory_only_mode ? "  (Memory-only fallback)" : "") },
+        { "Recovery / quarantine", "Backup recovered: " + std::string(d.recovered_from_backup ? "Yes" : "No") +
+                                       "  \xC2\xB7  Quarantined: " + std::to_string(d.quarantined_files) +
+                                       "  \xC2\xB7  Corrupt: " + std::to_string(d.corrupt_files_detected) +
+                                       "  \xC2\xB7  Orphaned tmp: " + std::to_string(d.orphaned_temp_files) },
+        { "Pressure & budgets", std::string(orbit::to_string(d.pressure_level)) +
+                                    "  \xC2\xB7  Cache budget: " + orbit_ui::format_storage_bytes(d.cache_budget_bytes) +
+                                    "  \xC2\xB7  Search cap: " + orbit_ui::format_storage_bytes(d.search_buffer_budget_bytes) },
+        { "Conversation deletion", d.conversation_deletion_status },
+    };
+
+    for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); ++i) {
+        const float y = card.y + 82.0f + (float) i * 40.0f;
+        put(l, f.regular, rows[i].first, card.x + 28.0f, y, 18, kInk3);
+        put(l, f.mono, f.mono.font->fit(rows[i].second, 17, card.w - 310.0f),
+            card.x + 280.0f, y, 17, kInk);
+    }
+}
+
+void Dashboard::draw_memory_dialog(gfx::DrawList & l) const {
+    const ui::Fonts & f = fonts_;
+    const Rect r{ 960.0f - 480.0f, 540.0f - 190.0f, 960.0f, 380.0f };
+    sheet(l, r);
+    ui::HintLayout layout;
+    layout.size = 32;
+    layout.text_size = 22;
+    layout.cy = r.y + r.h - 56.0f;
+
+    const char * title = "Delete memory record?";
+    const char * line1 = "";
+    const char * line2 = "";
+    Color title_col = kRed;
+    switch (mem_.confirm_kind) {
+        case orbit_ui::MemoryDeleteTargetKind::GeneralRecord:
+            title = "Delete general personal memory?";
+            line1 = "Removes only this General memory record.";
+            line2 = "Game memories and chat history stay untouched.";
+            break;
+        case orbit_ui::MemoryDeleteTargetKind::GameRecord:
+            title = "Delete game-scoped memory?";
+            line1 = "Scoped strictly to this active game ID.";
+            line2 = "General memories and other games stay untouched.";
+            break;
+        case orbit_ui::MemoryDeleteTargetKind::EpisodicSummary:
+            title = "Delete consolidated summary?";
+            line1 = "Raw source messages are preserved and will NOT be deleted.";
+            line2 = "You can rebuild summaries later from the source transcript.";
+            break;
+        case orbit_ui::MemoryDeleteTargetKind::EpisodicMessage:
+            title = "Delete episodic source message?";
+            line1 = "Deletes this message from the conversation transcript.";
+            line2 = "Dependent summaries citing it will be invalidated and rebuilt.";
+            break;
+        case orbit_ui::MemoryDeleteTargetKind::ConversationUnsupported:
+            title = "Conversation deletion unavailable";
+            line1 = "Full conversation deletion is not supported by the current store interface.";
+            line2 = "No files will be modified or deleted.";
+            title_col = kAmber;
+            break;
+        default:
+            break;
+    }
+
+    put(l, f.semibold, title, r.x + 48.0f, r.y + 72.0f, 30, title_col);
+    put(l, f.regular, f.regular.font->fit(mem_.confirm_label, 22, r.w - 96.0f),
+        r.x + 48.0f, r.y + 126.0f, 22, kInk);
+    std::string scope_meta = "Scope: " + std::string(orbit::to_string(mem_.confirm_scope));
+    if (!mem_.confirm_game_id.empty()) scope_meta += "  \xC2\xB7  Game: " + mem_.confirm_game_id;
+    if (!mem_.confirm_conversation_id.empty()) scope_meta += "  \xC2\xB7  Conv: " + mem_.confirm_conversation_id;
+    put(l, f.mono, f.mono.font->fit(scope_meta, 16, r.w - 96.0f), r.x + 48.0f, r.y + 162.0f, 16, kCyan);
+    put(l, f.regular, line1, r.x + 48.0f, r.y + 214.0f, 20, kInk2);
+    put(l, f.regular, line2, r.x + 48.0f, r.y + 248.0f, 20, kInk3);
+
+    const ui::Hint h[] = { { ui::Button::circle, "Cancel" },
+                           { ui::Button::cross,
+                             mem_.confirm_kind == orbit_ui::MemoryDeleteTargetKind::ConversationUnsupported
+                                 ? "OK"
+                                 : "Confirm delete" } };
+    ui::GlyphStyle st = ui::GlyphStyle::dark();
+    st.label = kInk2;
+    ui::draw_hints(l, f, st, h, 2, r.x + r.w - 48.0f, true, layout);
 }
 
 // ---- drawing: Models ------------------------------------------------------------------
@@ -3241,6 +4177,10 @@ void Dashboard::draw_dialogs(gfx::DrawList & l) const {
         draw_library_dialog(l);
         return;
     }
+    if (page_ == kMemoryPage && mem_.confirm_delete) {
+        draw_memory_dialog(l);
+        return;
+    }
     if (!(page_ == kModelsPage && (market_confirm_ || market_space_))) {
         return;
     }
@@ -3769,25 +4709,38 @@ void Dashboard::handle_pointer(const PointerInput & pointer, hui::InputFrame * i
     }
 
     if (page_ == kMemoryPage) {
-        const int count = (int) orbit_.memories.size();
-        if (pointer.wheel != 0 && count > 0) {
-            memory_cursor_ = std::clamp(memory_cursor_ + (pointer.wheel > 0 ? -1 : 1), 0, count - 1);
-            memory_confirm_ = -1;
+        for (int i = 0; i < orbit_ui::kMemorySectionCount; ++i) {
+            const Rect sec{ kLeft - 20.0f, kListY + kRailPitch * (float) i, kRailW, kRailH };
+            if (pointer.left_pressed && in_rect(px, py, sec)) {
+                mem_.set_section(i);
+                mem_.in_list = true;
+                mem_.search_active = false;
+                mem_.search_query.clear();
+                request_memory_refresh();
+                feedback.play(Cue::select);
+                return;
+            }
         }
-        const int first = first_visible(memory_cursor_, count);
-        const int shown = std::min(kVisibleRows, std::max(0, count - first));
+        const int count = current_memory_item_count();
+        if (pointer.wheel != 0 && count > 0) {
+            mem_.cursor = std::clamp(mem_.cursor + (pointer.wheel > 0 ? -1 : 1), 0, count - 1);
+        }
+        const int shown = std::min(kVisibleRows - 1, count);
+        const float list_top = kListY + 64.0f;
         for (int i = 0; i < shown; ++i) {
-            const float y = kListY + 40.0f + (float) i * kRowPitch;
-            if (in_rect(px, py, { kLeft, y, kRight - kLeft, kRowH })) {
-                const int idx = first + i;
-                if (pointer.moved && memory_cursor_ != idx) {
-                    memory_cursor_ = idx;
-                    memory_confirm_ = -1;
+            const float y = list_top + (float) i * kRowPitch;
+            if (in_rect(px, py, { kListX, y, kRight - kListX, kRowH })) {
+                if (pointer.moved && mem_.cursor != i) {
+                    mem_.in_list = true;
+                    mem_.cursor = i;
                     feedback.play(Cue::focus);
                 }
                 if (pointer.left_pressed) {
-                    memory_cursor_ = idx;
-                    memory_confirm_ = -1;
+                    mem_.in_list = true;
+                    mem_.cursor = i;
+                    mem_.detail_open = true;
+                    mem_detail_action_ = 0;
+                    feedback.play(Cue::select);
                 }
                 return;
             }
