@@ -27,6 +27,14 @@ Ps5StoragePaths Ps5StoragePaths::from_root(const std::string& data_root) {
   return p;
 }
 
+std::string Ps5StoragePaths::knowledge_root() const {
+  return join_path(root, "knowledge");
+}
+
+std::string Ps5StoragePaths::knowledge_inbox_dir() const {
+  return join_path(knowledge_root(), "inbox");
+}
+
 void Ps5AudioOutput::set_cue_callback(std::function<void(orbit::CoreState)> cb) {
   std::lock_guard<std::mutex> lock(mutex_);
   cue_cb_ = std::move(cb);

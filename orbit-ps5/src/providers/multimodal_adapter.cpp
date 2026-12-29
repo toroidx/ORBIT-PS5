@@ -263,6 +263,26 @@ std::string MultimodalInferenceAdapter::build_user_prompt_with_context(
   return ctx.context_block + "\n\n" + user_text;
 }
 
+std::string MultimodalInferenceAdapter::build_user_prompt_with_contexts(
+    const std::string& user_text,
+    const VisualContextSummary& ctx,
+    const std::string& knowledge_context_block) {
+  if (knowledge_context_block.empty()) {
+    return build_user_prompt_with_context(user_text, ctx);
+  }
+  std::string out;
+  if (!ctx.context_block.empty()) {
+    out += ctx.context_block;
+    out += "\n\n";
+  }
+  out += knowledge_context_block;
+  if (!user_text.empty()) {
+    out += "\n\nUser question:\n";
+    out += user_text;
+  }
+  return out;
+}
+
 void MultimodalInferenceAdapter::populate_budget_and_memory_before(
     MultimodalInferenceDiagnostics& diag) const {
   const auto snap = resources_.snapshot();
@@ -317,7 +337,8 @@ MultimodalInferenceResult MultimodalInferenceAdapter::infer_interactive(
     std::int64_t now_ms,
     std::function<void(const std::string&)> on_delta,
     const std::vector<VisualFrame>* explicit_frames,
-    const std::shared_ptr<std::atomic<bool>>& external_cancel) {
+    const std::shared_ptr<std::atomic<bool>>& external_cancel,
+    const std::string& knowledge_context_block) {
   MultimodalInferenceResult result;
   result.response.provider_id = provider_.id();
   result.diagnostics.is_background = false;
@@ -466,8 +487,10 @@ MultimodalInferenceResult MultimodalInferenceAdapter::infer_interactive(
   req.messages = history;
   ChatMessage user_msg;
   user_msg.role = MessageRole::User;
-  user_msg.content = build_user_prompt_with_context(user_text, result.visual_context);
+  user_msg.content = build_user_prompt_with_contexts(
+      user_text, result.visual_context, knowledge_context_block);
   req.messages.push_back(std::move(user_msg));
+  req.knowledge_context_block = knowledge_context_block;
   if (send_images) {
     req.images = std::move(prepared.attachments);
   }

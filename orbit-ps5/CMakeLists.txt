@@ -16,6 +16,10 @@ set(ORBIT_CORE_SOURCES
     src/core/config_store.cpp
     src/core/memory_store.cpp
     src/core/game_notes.cpp
+    src/core/knowledge_store.cpp
+    src/core/knowledge_retriever.cpp
+    src/core/knowledge_importer.cpp
+    src/core/knowledge_context.cpp
     src/core/conversation_manager.cpp
     src/core/resource_manager.cpp
     src/core/visual_input.cpp
@@ -60,6 +64,18 @@ if(ORBIT_BUILD_TESTS)
     add_executable(multimodal_adapter_tests tests/multimodal_adapter_tests.cpp)
     target_link_libraries(multimodal_adapter_tests PRIVATE orbit_core Threads::Threads)
     add_test(NAME multimodal_adapter_tests COMMAND multimodal_adapter_tests)
+    add_executable(knowledge_store_tests tests/knowledge_store_tests.cpp)
+    target_link_libraries(knowledge_store_tests PRIVATE orbit_core Threads::Threads)
+    add_test(NAME knowledge_store_tests COMMAND knowledge_store_tests)
+    add_executable(knowledge_retriever_tests tests/knowledge_retriever_tests.cpp)
+    target_link_libraries(knowledge_retriever_tests PRIVATE orbit_core Threads::Threads)
+    add_test(NAME knowledge_retriever_tests COMMAND knowledge_retriever_tests)
+    add_executable(knowledge_importer_tests tests/knowledge_importer_tests.cpp)
+    target_link_libraries(knowledge_importer_tests PRIVATE orbit_core Threads::Threads)
+    add_test(NAME knowledge_importer_tests COMMAND knowledge_importer_tests)
+    add_executable(knowledge_inference_integration_tests tests/knowledge_inference_integration_tests.cpp)
+    target_link_libraries(knowledge_inference_integration_tests PRIVATE orbit_core Threads::Threads)
+    add_test(NAME knowledge_inference_integration_tests COMMAND knowledge_inference_integration_tests)
 endif()
 
 if(ORBIT_BUILD_PS5_STUB)

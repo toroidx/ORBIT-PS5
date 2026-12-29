@@ -38,11 +38,8 @@ std::string make_temp_dir() {
 }
 
 void remove_temp_dir(const std::string& dir) {
-  for (const char* name : { "orbit_config.json", "orbit_memory.json", "orbit_game_notes.json",
-                            "orbit_runtime_status.txt" }) {
-    std::remove((dir + "/" + name).c_str());
-  }
-  ::rmdir(dir.c_str());
+  const std::string rm_cmd = "rm -rf \"" + dir + "\"";
+  (void)std::system(rm_cmd.c_str());
 }
 
 // Loopback SSE mock server that sends chunk 1 immediately, waits for a release
@@ -315,6 +312,27 @@ int main() {
     pass("derive_visual_status() covers all 6 ObservationController states honestly");
   }
 
-  std::cout << "All " << g_passed << " ORBIT Phase 2.2A/2.4C UI host tests passed!\n";
+  // 5. Phase 2.5E compact knowledge status badge derivation.
+  {
+    orbit::ps5::OrbitUiSnapshot snap;
+    assert(ui::derive_knowledge_status(snap).badge == "KB: None");
+    snap.active_game_knowledge_status = "empty";
+    assert(ui::derive_knowledge_status(snap).badge == "KB: Empty");
+    snap.active_game_knowledge_status = "unavailable";
+    assert(ui::derive_knowledge_status(snap).is_warning);
+    snap.active_game_knowledge_status = "skipped";
+    assert(ui::derive_knowledge_status(snap).badge == "KB: Skipped");
+    snap.active_game_knowledge_status = "ready";
+    snap.knowledge_entry_count = 42;
+    assert(ui::derive_knowledge_status(snap).badge == "KB: Ready (42)");
+    snap.last_retrieved_refs = 2;
+    assert(ui::derive_knowledge_status(snap).badge == "KB: 2 refs");
+    snap.last_retrieval_skipped = true;
+    assert(ui::derive_knowledge_status(snap).badge == "KB: Skipped");
+    assert(ui::derive_knowledge_status(snap).is_warning);
+    pass("derive_knowledge_status() reports active-game knowledge status honestly");
+  }
+
+  std::cout << "All " << g_passed << " ORBIT Phase 2.2A/2.4C/2.5E UI host tests passed!\n";
   return 0;
 }

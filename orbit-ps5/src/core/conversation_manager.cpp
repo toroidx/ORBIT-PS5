@@ -4,6 +4,7 @@
 #include <chrono>
 #include <sstream>
 
+#include "core/knowledge_context.hpp"
 #include "providers/inference_provider.hpp"
 
 namespace orbit {
@@ -84,7 +85,8 @@ SendTurnResult ConversationManager::send_user_message(
     IInferenceProvider& primary_provider,
     IInferenceProvider* offline_fallback,
     bool auto_fallback_offline,
-    std::function<void(const std::string&)> on_delta) {
+    std::function<void(const std::string&)> on_delta,
+    const KnowledgeContextResult* knowledge_ctx) {
   SendTurnResult result;
 
   if (user_text.empty()) {
@@ -140,14 +142,42 @@ SendTurnResult ConversationManager::send_user_message(
 
   const std::string system_prompt =
       build_system_prompt(personality_, memories_, game_notes_.active_game(), true, true);
-  const std::vector<ChatMessage> context = build_context_window();
+  std::vector<ChatMessage> context = build_context_window();
 
   InferenceRequest req;
   req.system_prompt = system_prompt;
-  req.messages = context;
   req.memories = memories_;
   req.active_game = game_notes_.active_game();
   req.on_delta = on_delta;
+
+  if (knowledge_ctx != nullptr) {
+    result.knowledge_skipped = knowledge_ctx->skipped;
+    result.knowledge_reason = knowledge_ctx->reason;
+    if (knowledge_ctx->has_context()) {
+      result.knowledge_refs_included = knowledge_ctx->entries_included;
+      req.knowledge_context_block = knowledge_ctx->formatted_block;
+      req.knowledge_references.reserve(knowledge_ctx->sources.size());
+      for (const auto& s : knowledge_ctx->sources) {
+        KnowledgeReferenceExcerpt ex;
+        ex.id = s.id;
+        ex.title = s.title;
+        ex.source = s.source;
+        ex.category = to_string(s.category);
+        ex.spoiler_level = to_string(s.spoiler_level);
+        ex.excerpt = s.excerpt;
+        req.knowledge_references.push_back(std::move(ex));
+      }
+      // Append strictly to the outbound trailing user turn copy; history_ remains clean.
+      if (!context.empty() && context.back().role == MessageRole::User) {
+        context.back().content =
+            compose_user_turn_with_knowledge(context.back().content, knowledge_ctx->formatted_block);
+      }
+    } else if (!knowledge_ctx->reason.empty()) {
+      req.knowledge_status_note = knowledge_ctx->reason;
+    }
+  }
+
+  req.messages = std::move(context);
 
   core_state_ = CoreState::Thinking;
   InferenceResponse resp = primary_provider.complete(req);

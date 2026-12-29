@@ -173,6 +173,10 @@ for rel in \
     src/core/config_store.cpp \
     src/core/memory_store.cpp \
     src/core/game_notes.cpp \
+    src/core/knowledge_store.cpp \
+    src/core/knowledge_retriever.cpp \
+    src/core/knowledge_importer.cpp \
+    src/core/knowledge_context.cpp \
     src/core/conversation_manager.cpp \
     src/core/resource_manager.cpp \
     src/core/visual_input.cpp \

@@ -21,6 +21,10 @@
 #include "core/conversation_manager.hpp"
 #include "core/game_notes.hpp"
 #include "core/inference_scheduler.hpp"
+#include "core/knowledge_context.hpp"
+#include "core/knowledge_importer.hpp"
+#include "core/knowledge_retriever.hpp"
+#include "core/knowledge_store.hpp"
 #include "core/lan_frame_ingest.hpp"
 #include "core/memory_store.hpp"
 #include "core/observation_controller.hpp"
@@ -86,6 +90,12 @@ struct OrbitUiSnapshot {
   std::uint64_t multimodal_requests = 0;
   std::uint64_t multimodal_fallbacks = 0;
   std::uint64_t multimodal_cancelled = 0;
+  // Phase 2.5E offline game knowledge retrieval status (no retrieved passages stored).
+  std::string active_game_knowledge_status = "none";
+  std::uint64_t knowledge_entry_count = 0;
+  std::size_t last_retrieved_refs = 0;
+  bool last_retrieval_skipped = false;
+  std::string last_retrieval_reason;
 };
 
 // Single application shell owning ORBIT state, config, memory, game notes,
@@ -248,6 +258,19 @@ class OrbitApp {
   orbit::LanFrameIngestServer& lan_ingest() { return lan_ingest_; }
   const orbit::LanFrameIngestServer& lan_ingest() const { return lan_ingest_; }
 
+  // Phase 2.5E offline game knowledge retrieval configuration & subsystem access.
+  void set_knowledge_context_config(const orbit::KnowledgeContextConfig& cfg);
+  orbit::KnowledgeContextConfig knowledge_context_config() const;
+  void refresh_active_game_knowledge_status();
+  orbit::IKnowledgeStore* knowledge_store() { return knowledge_store_.get(); }
+  const orbit::IKnowledgeStore* knowledge_store() const { return knowledge_store_.get(); }
+  orbit::IKnowledgeRetriever* knowledge_retriever() { return knowledge_retriever_.get(); }
+  const orbit::IKnowledgeRetriever* knowledge_retriever() const {
+    return knowledge_retriever_.get();
+  }
+  orbit::KnowledgeImporter* knowledge_importer() { return knowledge_importer_.get(); }
+  const orbit::KnowledgeImporter* knowledge_importer() const { return knowledge_importer_.get(); }
+
   Ps5PlatformBridge& platform() { return platform_; }
   const Ps5PlatformBridge& platform() const { return platform_; }
 
@@ -255,6 +278,7 @@ class OrbitApp {
   void join_worker_if_needed();
   void set_status_banner_locked(const std::string& banner);
   void refresh_snapshot_locked();
+  void refresh_knowledge_status_locked();
   void emit_core_state(orbit::CoreState state);
   bool save_config_without_secret_locked(std::string& error_out) const;
   std::string write_status_report_locked() const;
@@ -293,10 +317,20 @@ class OrbitApp {
   std::size_t cached_games_count_ = 0;
   std::vector<orbit::ChatMessage> cached_visible_messages_;
   std::vector<orbit::MemoryEntry> cached_memories_;
+  std::string cached_knowledge_status_ = "none";
+  std::uint64_t cached_knowledge_entry_count_ = 0;
+  std::size_t last_retrieved_refs_ = 0;
+  bool last_retrieval_skipped_ = false;
+  std::string last_retrieval_reason_;
+  orbit::KnowledgeContextConfig knowledge_config_;
 
   std::unique_ptr<orbit::FileMemoryStore> memory_store_;
   std::unique_ptr<orbit::GameNotesManager> game_notes_;
   std::unique_ptr<orbit::ConversationManager> conversation_;
+  std::unique_ptr<orbit::FilesystemKnowledgeStore> knowledge_store_;
+  std::unique_ptr<orbit::Bm25KnowledgeRetriever> knowledge_retriever_;
+  std::unique_ptr<orbit::KnowledgeImporter> knowledge_importer_;
+  std::unique_ptr<orbit::KnowledgeContextBuilder> knowledge_ctx_builder_;
   std::unique_ptr<orbit::PosixHttpTransport> transport_;
   std::unique_ptr<orbit::OpenAiHttpProvider> llm_provider_;
   std::unique_ptr<orbit::OfflineFallbackProvider> offline_provider_;

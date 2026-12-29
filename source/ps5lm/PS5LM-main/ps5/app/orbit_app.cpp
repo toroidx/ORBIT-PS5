@@ -220,6 +220,26 @@ bool OrbitApp::init(const std::string& data_root,
   llm_provider_ = std::make_unique<orbit::OpenAiHttpProvider>(*transport_, config_.provider);
   offline_provider_ = std::make_unique<orbit::OfflineFallbackProvider>();
 
+  // Phase 2.5E: initialize offline game knowledge store, retriever, importer, and
+  // bounded context builder under <root>/knowledge. Non-fatal if unavailable so
+  // normal chat always continues.
+  knowledge_store_ = std::make_unique<orbit::FilesystemKnowledgeStore>();
+  const auto kinit = knowledge_store_->init(paths.knowledge_root());
+  if (!kinit.ok) {
+    platform_.log("knowledge store init warning (" + paths.knowledge_root() + "): " + kinit.error);
+  }
+  knowledge_retriever_ = std::make_unique<orbit::Bm25KnowledgeRetriever>(*knowledge_store_);
+  knowledge_importer_ = std::make_unique<orbit::KnowledgeImporter>(
+      *knowledge_store_, knowledge_retriever_.get(), &resources_);
+  knowledge_ctx_builder_ = std::make_unique<orbit::KnowledgeContextBuilder>(
+      knowledge_store_.get(), knowledge_retriever_.get(), &resources_);
+  orbit::register_knowledge_cache_cleanup(resources_, *knowledge_store_);
+  orbit::register_knowledge_retriever_cleanup(resources_, *knowledge_retriever_);
+  last_retrieved_refs_ = 0;
+  last_retrieval_skipped_ = false;
+  last_retrieval_reason_.clear();
+  refresh_knowledge_status_locked();
+
   // Wire replaceable local capture adapter targeting /data/ORBIT/captures/ and
   // hook ResourceManager cleanup callbacks into the rolling visual buffer.
   visual_buffer_.attach_resource_manager(&resources_);
@@ -408,6 +428,9 @@ orbit::SendTurnResult OrbitApp::ask_sync(const std::string& user_text,
   orbit::ConversationManager* conv = nullptr;
   orbit::IInferenceProvider* primary = nullptr;
   orbit::IInferenceProvider* fallback = nullptr;
+  orbit::KnowledgeContextBuilder* kb_builder = nullptr;
+  orbit::KnowledgeContextConfig kb_cfg;
+  std::string active_game_id;
   bool auto_fallback = true;
   bool need_probe = false;
   {
@@ -431,8 +454,19 @@ orbit::SendTurnResult OrbitApp::ask_sync(const std::string& user_text,
     primary = server_serving_.load() ? static_cast<orbit::IInferenceProvider*>(llm_provider_.get())
                                      : static_cast<orbit::IInferenceProvider*>(offline_provider_.get());
     fallback = offline_provider_.get();
+    kb_builder = knowledge_ctx_builder_.get();
+    kb_cfg = knowledge_config_;
+    if (game_notes_ && game_notes_->active_game() != nullptr) {
+      active_game_id = game_notes_->active_game()->id;
+    }
     auto_fallback = config_.provider.auto_fallback_offline;
     need_probe = server_serving_.load() && discovered_model_.empty();
+  }
+
+  // Retrieve bounded offline game knowledge for the active game only (unlocked; non-fatal).
+  orbit::KnowledgeContextResult kb_ctx;
+  if (kb_builder != nullptr) {
+    kb_ctx = kb_builder->build_for_query(active_game_id, user_text, kb_cfg);
   }
 
   bool needs_gpu = false;
@@ -509,7 +543,8 @@ orbit::SendTurnResult OrbitApp::ask_sync(const std::string& user_text,
     if (on_delta) on_delta(chunk);
   };
 
-  result = conv->send_user_message(user_text, *primary, fallback, auto_fallback, wrapped_delta);
+  result = conv->send_user_message(user_text, *primary, fallback, auto_fallback, wrapped_delta,
+                                   kb_builder != nullptr ? &kb_ctx : nullptr);
   if (ticket_guard.sched != nullptr && ticket_guard.ticket.resource_ticket_id != 0) {
     ticket_guard.sched->release(ticket_guard.ticket);
   }
@@ -529,6 +564,10 @@ orbit::SendTurnResult OrbitApp::ask_sync(const std::string& user_text,
     if (llm_provider_) {
       discovered_model_ = llm_provider_->discovered_model();
     }
+    last_retrieved_refs_ = kb_ctx.has_context() ? kb_ctx.entries_included : 0;
+    last_retrieval_skipped_ = kb_ctx.skipped;
+    last_retrieval_reason_ = kb_ctx.reason;
+    refresh_knowledge_status_locked();
     if (result.ok) {
       last_error_.clear();
       last_assistant_reply_ = result.assistant_message.content;
@@ -672,11 +711,19 @@ bool OrbitApp::set_active_game(const std::string& id_or_title, std::string& erro
     return false;
   }
   if (game_notes_->set_active_game(id_or_title)) {
+    last_retrieved_refs_ = 0;
+    last_retrieval_skipped_ = false;
+    last_retrieval_reason_.clear();
+    refresh_knowledge_status_locked();
     refresh_snapshot_locked();
     return true;
   }
   for (const auto& g : game_notes_->games()) {
     if (g.title == id_or_title && game_notes_->set_active_game(g.id)) {
+      last_retrieved_refs_ = 0;
+      last_retrieval_skipped_ = false;
+      last_retrieval_reason_.clear();
+      refresh_knowledge_status_locked();
       refresh_snapshot_locked();
       return true;
     }
@@ -780,6 +827,11 @@ OrbitUiSnapshot OrbitApp::ui_snapshot() const {
     snap.multimodal_fallbacks = agg.text_only_fallbacks;
     snap.multimodal_cancelled = agg.cancelled_requests;
   }
+  snap.active_game_knowledge_status = cached_knowledge_status_;
+  snap.knowledge_entry_count = cached_knowledge_entry_count_;
+  snap.last_retrieved_refs = last_retrieved_refs_;
+  snap.last_retrieval_skipped = last_retrieval_skipped_;
+  snap.last_retrieval_reason = last_retrieval_reason_;
   return snap;
 }
 
@@ -1092,6 +1144,9 @@ orbit::MultimodalInferenceResult OrbitApp::ask_with_visual_context_full(
 
   std::lock_guard<std::mutex> turn_lock(turn_mutex_);
   orbit::MultimodalInferenceAdapter* mm = nullptr;
+  orbit::KnowledgeContextBuilder* kb_builder = nullptr;
+  orbit::KnowledgeContextConfig kb_cfg;
+  std::string active_game_id;
   std::string sys_prompt;
   std::vector<orbit::ChatMessage> history;
   {
@@ -1104,6 +1159,11 @@ orbit::MultimodalInferenceResult OrbitApp::ask_with_visual_context_full(
       return result;
     }
     mm = multimodal_.get();
+    kb_builder = knowledge_ctx_builder_.get();
+    kb_cfg = knowledge_config_;
+    if (game_notes_->active_game() != nullptr) {
+      active_game_id = game_notes_->active_game()->id;
+    }
     // Static text-only system prompt + text-only history preserves patch 0104 prefix KV cache.
     sys_prompt = orbit::build_system_prompt(
         conversation_->personality(), conversation_->memories(),
@@ -1111,9 +1171,24 @@ orbit::MultimodalInferenceResult OrbitApp::ask_with_visual_context_full(
     history = conversation_->build_context_window();
   }
 
+  // Retrieve bounded offline game knowledge for the active game so visual + knowledge
+  // contexts coexist strictly in the trailing user turn (never in system prompt or history).
+  orbit::KnowledgeContextResult kb_ctx;
+  if (kb_builder != nullptr) {
+    kb_ctx = kb_builder->build_for_query(active_game_id, user_text, kb_cfg, external_cancel);
+  }
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    last_retrieved_refs_ = kb_ctx.has_context() ? kb_ctx.entries_included : 0;
+    last_retrieval_skipped_ = kb_ctx.skipped;
+    last_retrieval_reason_ = kb_ctx.reason;
+    refresh_knowledge_status_locked();
+  }
+
   const std::int64_t effective_now = now_ms > 0 ? now_ms : steady_now_ms();
   return mm->infer_interactive(sys_prompt, history, user_text, cfg, effective_now,
-                               std::move(on_delta), explicit_frames, external_cancel);
+                               std::move(on_delta), explicit_frames, external_cancel,
+                               kb_ctx.has_context() ? kb_ctx.formatted_block : std::string());
 }
 
 orbit::InferenceResponse OrbitApp::ask_with_visual_context_sync(
@@ -1253,6 +1328,12 @@ void OrbitApp::shutdown() {
     if (game_notes_) {
       game_notes_->save(err);
     }
+    if (knowledge_retriever_) {
+      knowledge_retriever_->release_cache(orbit::PressureLevel::Critical, "shutdown");
+    }
+    if (knowledge_store_) {
+      knowledge_store_->evict_cache(orbit::PressureLevel::Critical, "shutdown");
+    }
     refresh_snapshot_locked();
     atomic_write_text(platform_.paths().status_file, write_status_report_locked(), err);
     platform_.input().shutdown();
@@ -1303,6 +1384,54 @@ void OrbitApp::refresh_snapshot_locked() {
   }
 }
 
+void OrbitApp::set_knowledge_context_config(const orbit::KnowledgeContextConfig& cfg) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  knowledge_config_ = cfg;
+}
+
+orbit::KnowledgeContextConfig OrbitApp::knowledge_context_config() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return knowledge_config_;
+}
+
+void OrbitApp::refresh_active_game_knowledge_status() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  refresh_knowledge_status_locked();
+}
+
+void OrbitApp::refresh_knowledge_status_locked() {
+  cached_knowledge_status_ = "none";
+  cached_knowledge_entry_count_ = 0;
+  if (!knowledge_store_ || !game_notes_ || game_notes_->active_game() == nullptr) {
+    return;
+  }
+  const std::string& gid = game_notes_->active_game()->id;
+  if (!orbit::is_valid_game_id(gid)) {
+    cached_knowledge_status_ = "none";
+    return;
+  }
+  orbit::GameKnowledgeManifest manifest;
+  const auto res = knowledge_store_->get_manifest(gid, manifest);
+  if (!res.ok) {
+    if (res.status == orbit::KnowledgeStoreStatus::NotFound) {
+      cached_knowledge_status_ = "none";
+    } else if (res.status == orbit::KnowledgeStoreStatus::CacheSuspended) {
+      cached_knowledge_status_ = "skipped";
+    } else {
+      cached_knowledge_status_ = "unavailable";
+    }
+    return;
+  }
+  cached_knowledge_entry_count_ = manifest.entry_count;
+  if (manifest.status == orbit::ManifestStatus::Ready && manifest.entry_count > 0) {
+    cached_knowledge_status_ = "ready";
+  } else if (manifest.status == orbit::ManifestStatus::Empty || manifest.entry_count == 0) {
+    cached_knowledge_status_ = "empty";
+  } else {
+    cached_knowledge_status_ = "unavailable";
+  }
+}
+
 void OrbitApp::emit_core_state(orbit::CoreState state) {
   platform_.audio_output().emit_state_cue(state);
 }
@@ -1330,6 +1459,10 @@ std::string OrbitApp::write_status_report_locked() const {
       << "memories: " << cached_memories_count_ << "\n"
       << "messages: " << cached_messages_count_ << "\n"
       << "games: " << cached_games_count_ << "\n"
+      << "knowledge_status: " << cached_knowledge_status_ << "\n"
+      << "knowledge_entries: " << cached_knowledge_entry_count_ << "\n"
+      << "knowledge_last_refs: " << last_retrieved_refs_ << "\n"
+      << "knowledge_last_skipped: " << (last_retrieval_skipped_ ? "true" : "false") << "\n"
       << "banner: " << status_banner_ << "\n";
   if (!last_error_.empty()) {
     oss << "last_error: " << last_error_ << "\n";

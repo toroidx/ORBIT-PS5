@@ -259,4 +259,46 @@ inline VisualStatusView derive_visual_status(const OrbitUiSnapshot& snap) {
   return v;
 }
 
+struct KnowledgeStatusView {
+  std::string badge;
+  bool has_pack = false;
+  bool is_warning = false;
+  std::size_t retrieved_refs = 0;
+};
+
+// Derives a compact honest status label for active-game offline knowledge retrieval.
+inline KnowledgeStatusView derive_knowledge_status(const OrbitUiSnapshot& snap) {
+  KnowledgeStatusView v;
+  v.retrieved_refs = snap.last_retrieved_refs;
+  if (snap.active_game_knowledge_status == "ready") {
+    v.has_pack = true;
+    if (snap.last_retrieval_skipped) {
+      v.badge = "KB: Skipped";
+      v.is_warning = true;
+    } else if (snap.last_retrieved_refs > 0) {
+      v.badge = "KB: " + std::to_string(snap.last_retrieved_refs) +
+                (snap.last_retrieved_refs == 1 ? " ref" : " refs");
+    } else {
+      v.badge = "KB: Ready (" + std::to_string(snap.knowledge_entry_count) + ")";
+    }
+    return v;
+  }
+  if (snap.active_game_knowledge_status == "skipped") {
+    v.badge = "KB: Skipped";
+    v.is_warning = true;
+    return v;
+  }
+  if (snap.active_game_knowledge_status == "unavailable") {
+    v.badge = "KB: Unavailable";
+    v.is_warning = true;
+    return v;
+  }
+  if (snap.active_game_knowledge_status == "empty") {
+    v.badge = "KB: Empty";
+    return v;
+  }
+  v.badge = "KB: None";
+  return v;
+}
+
 }  // namespace orbit::ps5::ui_state

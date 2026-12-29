@@ -20,6 +20,10 @@ CXX="${CXX:-g++}"
   "$ORBIT_CORE/src/core/config_store.cpp" \
   "$ORBIT_CORE/src/core/memory_store.cpp" \
   "$ORBIT_CORE/src/core/game_notes.cpp" \
+  "$ORBIT_CORE/src/core/knowledge_store.cpp" \
+  "$ORBIT_CORE/src/core/knowledge_retriever.cpp" \
+  "$ORBIT_CORE/src/core/knowledge_importer.cpp" \
+  "$ORBIT_CORE/src/core/knowledge_context.cpp" \
   "$ORBIT_CORE/src/core/conversation_manager.cpp" \
   "$ORBIT_CORE/src/core/resource_manager.cpp" \
   "$ORBIT_CORE/src/core/visual_input.cpp" \
@@ -44,6 +48,10 @@ UI_BIN="$OUT_DIR/orbit_ui_host_test"
   "$ORBIT_CORE/src/core/config_store.cpp" \
   "$ORBIT_CORE/src/core/memory_store.cpp" \
   "$ORBIT_CORE/src/core/game_notes.cpp" \
+  "$ORBIT_CORE/src/core/knowledge_store.cpp" \
+  "$ORBIT_CORE/src/core/knowledge_retriever.cpp" \
+  "$ORBIT_CORE/src/core/knowledge_importer.cpp" \
+  "$ORBIT_CORE/src/core/knowledge_context.cpp" \
   "$ORBIT_CORE/src/core/conversation_manager.cpp" \
   "$ORBIT_CORE/src/core/resource_manager.cpp" \
   "$ORBIT_CORE/src/core/visual_input.cpp" \
@@ -76,6 +84,10 @@ VI_BIN="$OUT_DIR/visual_input_tests"
   "$ORBIT_CORE/src/core/config_store.cpp" \
   "$ORBIT_CORE/src/core/memory_store.cpp" \
   "$ORBIT_CORE/src/core/game_notes.cpp" \
+  "$ORBIT_CORE/src/core/knowledge_store.cpp" \
+  "$ORBIT_CORE/src/core/knowledge_retriever.cpp" \
+  "$ORBIT_CORE/src/core/knowledge_importer.cpp" \
+  "$ORBIT_CORE/src/core/knowledge_context.cpp" \
   "$ORBIT_CORE/src/core/conversation_manager.cpp" \
   "$ORBIT_CORE/src/core/resource_manager.cpp" \
   "$ORBIT_CORE/src/core/visual_input.cpp" \
@@ -99,6 +111,10 @@ OBS_BIN="$OUT_DIR/observation_controller_tests"
   "$ORBIT_CORE/src/core/config_store.cpp" \
   "$ORBIT_CORE/src/core/memory_store.cpp" \
   "$ORBIT_CORE/src/core/game_notes.cpp" \
+  "$ORBIT_CORE/src/core/knowledge_store.cpp" \
+  "$ORBIT_CORE/src/core/knowledge_retriever.cpp" \
+  "$ORBIT_CORE/src/core/knowledge_importer.cpp" \
+  "$ORBIT_CORE/src/core/knowledge_context.cpp" \
   "$ORBIT_CORE/src/core/conversation_manager.cpp" \
   "$ORBIT_CORE/src/core/resource_manager.cpp" \
   "$ORBIT_CORE/src/core/visual_input.cpp" \
@@ -121,6 +137,10 @@ MM_BIN="$OUT_DIR/multimodal_adapter_tests"
   "$ORBIT_CORE/src/core/config_store.cpp" \
   "$ORBIT_CORE/src/core/memory_store.cpp" \
   "$ORBIT_CORE/src/core/game_notes.cpp" \
+  "$ORBIT_CORE/src/core/knowledge_store.cpp" \
+  "$ORBIT_CORE/src/core/knowledge_retriever.cpp" \
+  "$ORBIT_CORE/src/core/knowledge_importer.cpp" \
+  "$ORBIT_CORE/src/core/knowledge_context.cpp" \
   "$ORBIT_CORE/src/core/conversation_manager.cpp" \
   "$ORBIT_CORE/src/core/resource_manager.cpp" \
   "$ORBIT_CORE/src/core/visual_input.cpp" \
@@ -132,6 +152,64 @@ MM_BIN="$OUT_DIR/multimodal_adapter_tests"
   "$ORBIT_CORE/src/providers/multimodal_adapter.cpp" \
   "$ORBIT_CORE/tests/multimodal_adapter_tests.cpp" \
   -o "$MM_BIN"
+
+KB_BIN="$OUT_DIR/knowledge_store_tests"
+
+"$CXX" -std=c++17 -O2 -Wall -Wextra -Wpedantic -pthread \
+  -I"$ORBIT_CORE/src" \
+  "$ORBIT_CORE/src/core/json_min.cpp" \
+  "$ORBIT_CORE/src/core/resource_manager.cpp" \
+  "$ORBIT_CORE/src/core/knowledge_store.cpp" \
+  "$ORBIT_CORE/tests/knowledge_store_tests.cpp" \
+  -o "$KB_BIN"
+
+KR_BIN="$OUT_DIR/knowledge_retriever_tests"
+
+"$CXX" -std=c++17 -O2 -Wall -Wextra -Wpedantic -pthread \
+  -I"$ORBIT_CORE/src" \
+  "$ORBIT_CORE/src/core/json_min.cpp" \
+  "$ORBIT_CORE/src/core/resource_manager.cpp" \
+  "$ORBIT_CORE/src/core/knowledge_store.cpp" \
+  "$ORBIT_CORE/src/core/knowledge_retriever.cpp" \
+  "$ORBIT_CORE/tests/knowledge_retriever_tests.cpp" \
+  -o "$KR_BIN"
+
+KI_BIN="$OUT_DIR/knowledge_importer_tests"
+
+"$CXX" -std=c++17 -O2 -Wall -Wextra -Wpedantic -pthread \
+  -I"$ORBIT_CORE/src" \
+  "$ORBIT_CORE/src/core/json_min.cpp" \
+  "$ORBIT_CORE/src/core/resource_manager.cpp" \
+  "$ORBIT_CORE/src/core/knowledge_store.cpp" \
+  "$ORBIT_CORE/src/core/knowledge_retriever.cpp" \
+  "$ORBIT_CORE/src/core/knowledge_importer.cpp" \
+  "$ORBIT_CORE/tests/knowledge_importer_tests.cpp" \
+  -o "$KI_BIN"
+
+KE_BIN="$OUT_DIR/knowledge_inference_integration_tests"
+
+"$CXX" -std=c++17 -O2 -Wall -Wextra -Wpedantic -pthread \
+  -I"$ORBIT_CORE/src" \
+  "$ORBIT_CORE/src/core/json_min.cpp" \
+  "$ORBIT_CORE/src/core/personality.cpp" \
+  "$ORBIT_CORE/src/core/config_store.cpp" \
+  "$ORBIT_CORE/src/core/memory_store.cpp" \
+  "$ORBIT_CORE/src/core/game_notes.cpp" \
+  "$ORBIT_CORE/src/core/knowledge_store.cpp" \
+  "$ORBIT_CORE/src/core/knowledge_retriever.cpp" \
+  "$ORBIT_CORE/src/core/knowledge_importer.cpp" \
+  "$ORBIT_CORE/src/core/knowledge_context.cpp" \
+  "$ORBIT_CORE/src/core/conversation_manager.cpp" \
+  "$ORBIT_CORE/src/core/resource_manager.cpp" \
+  "$ORBIT_CORE/src/core/visual_input.cpp" \
+  "$ORBIT_CORE/src/core/lan_frame_ingest.cpp" \
+  "$ORBIT_CORE/src/core/inference_scheduler.cpp" \
+  "$ORBIT_CORE/src/core/observation_controller.cpp" \
+  "$ORBIT_CORE/src/providers/posix_http_transport.cpp" \
+  "$ORBIT_CORE/src/providers/openai_http_provider.cpp" \
+  "$ORBIT_CORE/src/providers/multimodal_adapter.cpp" \
+  "$ORBIT_CORE/tests/knowledge_inference_integration_tests.cpp" \
+  -o "$KE_BIN"
 
 # Match dashboard.cpp's C++20 compilation mode for headers it includes.
 printf '#include "orbit_ui_state.hpp"\n' | "$CXX" -std=c++20 -fsyntax-only -Wall -Wextra -Wpedantic \
@@ -145,4 +223,8 @@ printf '#include "orbit_ui_state.hpp"\n' | "$CXX" -std=c++20 -fsyntax-only -Wall
 "$VI_BIN"
 "$OBS_BIN"
 "$MM_BIN"
+"$KB_BIN"
+"$KR_BIN"
+"$KI_BIN"
+"$KE_BIN"
 bash "$REPO_ROOT/scripts/test-version-consistency.sh"

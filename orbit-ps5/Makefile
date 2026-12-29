@@ -27,6 +27,10 @@ CORE_SRCS := \
 	src/core/config_store.cpp \
 	src/core/memory_store.cpp \
 	src/core/game_notes.cpp \
+	src/core/knowledge_store.cpp \
+	src/core/knowledge_retriever.cpp \
+	src/core/knowledge_importer.cpp \
+	src/core/knowledge_context.cpp \
 	src/core/conversation_manager.cpp \
 	src/core/resource_manager.cpp \
 	src/core/visual_input.cpp \
@@ -51,18 +55,26 @@ cli: $(CORE_OBJS) src/app/main_cli.cpp
 	@mkdir -p $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) $(CORE_OBJS) src/app/main_cli.cpp -o $(BUILD_DIR)/orbit_cli $(LDFLAGS)
 
-test: $(CORE_OBJS) tests/orbit_core_tests.cpp tests/resource_manager_tests.cpp tests/visual_input_tests.cpp tests/observation_controller_tests.cpp tests/multimodal_adapter_tests.cpp
+test: $(CORE_OBJS) tests/orbit_core_tests.cpp tests/resource_manager_tests.cpp tests/visual_input_tests.cpp tests/observation_controller_tests.cpp tests/multimodal_adapter_tests.cpp tests/knowledge_store_tests.cpp tests/knowledge_retriever_tests.cpp tests/knowledge_importer_tests.cpp tests/knowledge_inference_integration_tests.cpp
 	@mkdir -p $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) $(CORE_OBJS) tests/orbit_core_tests.cpp -o $(BUILD_DIR)/orbit_tests -pthread $(LDFLAGS)
 	$(CXX) $(CXXFLAGS) $(BUILD_DIR)/src/core/resource_manager.o tests/resource_manager_tests.cpp -o $(BUILD_DIR)/resource_manager_tests -pthread $(LDFLAGS)
 	$(CXX) $(CXXFLAGS) $(CORE_OBJS) tests/visual_input_tests.cpp -o $(BUILD_DIR)/visual_input_tests -pthread $(LDFLAGS)
 	$(CXX) $(CXXFLAGS) $(CORE_OBJS) tests/observation_controller_tests.cpp -o $(BUILD_DIR)/observation_controller_tests -pthread $(LDFLAGS)
 	$(CXX) $(CXXFLAGS) $(CORE_OBJS) tests/multimodal_adapter_tests.cpp -o $(BUILD_DIR)/multimodal_adapter_tests -pthread $(LDFLAGS)
+	$(CXX) $(CXXFLAGS) $(BUILD_DIR)/src/core/json_min.o $(BUILD_DIR)/src/core/resource_manager.o $(BUILD_DIR)/src/core/knowledge_store.o tests/knowledge_store_tests.cpp -o $(BUILD_DIR)/knowledge_store_tests -pthread $(LDFLAGS)
+	$(CXX) $(CXXFLAGS) $(BUILD_DIR)/src/core/json_min.o $(BUILD_DIR)/src/core/resource_manager.o $(BUILD_DIR)/src/core/knowledge_store.o $(BUILD_DIR)/src/core/knowledge_retriever.o tests/knowledge_retriever_tests.cpp -o $(BUILD_DIR)/knowledge_retriever_tests -pthread $(LDFLAGS)
+	$(CXX) $(CXXFLAGS) $(BUILD_DIR)/src/core/json_min.o $(BUILD_DIR)/src/core/resource_manager.o $(BUILD_DIR)/src/core/knowledge_store.o $(BUILD_DIR)/src/core/knowledge_retriever.o $(BUILD_DIR)/src/core/knowledge_importer.o tests/knowledge_importer_tests.cpp -o $(BUILD_DIR)/knowledge_importer_tests -pthread $(LDFLAGS)
+	$(CXX) $(CXXFLAGS) $(CORE_OBJS) tests/knowledge_inference_integration_tests.cpp -o $(BUILD_DIR)/knowledge_inference_integration_tests -pthread $(LDFLAGS)
 	./$(BUILD_DIR)/orbit_tests
 	./$(BUILD_DIR)/resource_manager_tests
 	./$(BUILD_DIR)/visual_input_tests
 	./$(BUILD_DIR)/observation_controller_tests
 	./$(BUILD_DIR)/multimodal_adapter_tests
+	./$(BUILD_DIR)/knowledge_store_tests
+	./$(BUILD_DIR)/knowledge_retriever_tests
+	./$(BUILD_DIR)/knowledge_importer_tests
+	./$(BUILD_DIR)/knowledge_inference_integration_tests
 
 # Cross-compile entry stub using ps5-payload-sdk toolchain when present.
 # Verify exact compiler wrapper & linker flags against your SDK release.

@@ -13,12 +13,16 @@
 namespace orbit {
 
 class IInferenceProvider;
+struct KnowledgeContextResult;
 
 struct SendTurnResult {
   bool ok = false;
   ChatMessage assistant_message;
   std::string error;
   EndpointStatus provider_status;
+  std::size_t knowledge_refs_included = 0;
+  bool knowledge_skipped = false;
+  std::string knowledge_reason;
 };
 
 // Orchestrates ORBIT state transitions, sliding context window, persistent memory,
@@ -54,11 +58,14 @@ class ConversationManager {
 
   // Sends a user turn using the active provider; optionally falls back to offline_fallback
   // with explicit fallback labeling so failures are never silently masked.
+  // Optional knowledge_ctx is appended strictly to the outbound trailing user turn
+  // and is NEVER stored in history_ or injected into build_system_prompt().
   SendTurnResult send_user_message(const std::string& user_text,
                                    IInferenceProvider& primary_provider,
                                    IInferenceProvider* offline_fallback,
                                    bool auto_fallback_offline,
-                                   std::function<void(const std::string&)> on_delta = nullptr);
+                                   std::function<void(const std::string&)> on_delta = nullptr,
+                                   const KnowledgeContextResult* knowledge_ctx = nullptr);
 
   static std::int64_t now_ms();
 

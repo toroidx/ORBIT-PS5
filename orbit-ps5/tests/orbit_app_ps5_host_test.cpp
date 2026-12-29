@@ -196,11 +196,8 @@ std::string make_temp_dir() {
 }
 
 void remove_temp_dir(const std::string& dir) {
-  for (const char* name : { "orbit_config.json", "orbit_memory.json", "orbit_game_notes.json",
-                            "orbit_runtime_status.txt" }) {
-    std::remove((dir + "/" + name).c_str());
-  }
-  ::rmdir(dir.c_str());
+  const std::string rm_cmd = "rm -rf \"" + dir + "\"";
+  (void)std::system(rm_cmd.c_str());
 }
 
 }  // namespace
@@ -321,6 +318,68 @@ int main() {
   assert(mm_status_file.find(secret_key) == std::string::npos);
   assert(read_file(root + "/orbit_memory.json").find("data:image/") == std::string::npos);
   pass("OrbitApp multimodal capability, diagnostics & zero image/secret leak check");
+
+  // Phase 2.5B: verify Ps5StoragePaths::knowledge_root() resolution without changing legacy paths.
+  const auto p_full = orbit::ps5::Ps5StoragePaths::from_root("/data/ORBIT");
+  assert(p_full.knowledge_root() == "/data/ORBIT/knowledge");
+  assert(p_full.memory_file == "/data/ORBIT/orbit_memory.json");
+  assert(p_full.game_notes_file == "/data/ORBIT/orbit_game_notes.json");
+  const auto p_fallback = orbit::ps5::Ps5StoragePaths::from_root("/download0/ORBIT/");
+  assert(p_fallback.knowledge_root() == "/download0/ORBIT/knowledge");
+  pass("Ps5StoragePaths::knowledge_root() resolves cleanly without moving legacy files");
+
+  // Phase 2.5E: active-game offline game knowledge retrieval via OrbitApp + OrbitUiSnapshot.
+  {
+    assert(app.knowledge_store() != nullptr);
+    orbit::GameKnowledgeManifest km;
+    km.game_id = "elden-ring";
+    km.display_name = "Elden Ring";
+    km.platform = "PS5";
+    km.content_version = "1.0.0";
+    km.source = "host-test";
+    km.license = "CC0";
+    km.updated_at_ms = 1000;
+    assert(app.knowledge_store()->register_game(km).ok);
+    orbit::KnowledgeEntry ke;
+    ke.id = "er-test-1";
+    ke.game_id = "elden-ring";
+    ke.title = "Margit Counter";
+    ke.content = "Use heavy jump attacks to stagger Margit cleanly.";
+    ke.category = orbit::KnowledgeCategory::Boss;
+    ke.spoiler_level = orbit::SpoilerLevel::None;
+    ke.source = "test_guide.md";
+    ke.updated_at_ms = 1000;
+    assert(app.knowledge_store()->store_entries("elden-ring", {ke}).ok);
+
+    // Shut down before seeding orbit_game_notes.json so shutdown() does not overwrite it.
+    app.shutdown();
+    orbit::GameNotesManager gnm;
+    assert(gnm.open(root + "/orbit_game_notes.json", err));
+    orbit::GameProfile gp;
+    gp.id = "elden-ring";
+    gp.title = "Elden Ring";
+    gp.platform = "PS5";
+    gp.status = "Playing";
+    gnm.upsert_game(gp);
+    assert(gnm.save(err));
+    // Re-init cleanly so OrbitApp picks up the seeded game profile.
+    assert(app.init(root, server.port(), orbit::ps5::Ps5HostCallbacks{}, err));
+    app.sync_runtime_endpoint(server.port(), "Qwen3.5-0.8B", secret_key, true);
+    assert(app.set_active_game("elden-ring", err));
+
+    const auto before_snap = app.ui_snapshot();
+    assert(before_snap.active_game_knowledge_status == "ready");
+    assert(before_snap.knowledge_entry_count == 1);
+
+    const auto kb_turn = app.ask_sync("How do I stagger Margit?");
+    assert(kb_turn.ok);
+    const auto after_snap = app.ui_snapshot();
+    assert(after_snap.last_retrieved_refs == 1);
+    assert(!after_snap.last_retrieval_skipped);
+    assert(server.last_chat_body().find("test_guide.md") != std::string::npos);
+    assert(read_file(root + "/orbit_memory.json").find("test_guide.md") == std::string::npos);
+    pass("OrbitApp active-game offline knowledge retrieval & clean history/snapshot");
+  }
 
   // Clean shutdown + config secrecy re-check.
   app.shutdown();

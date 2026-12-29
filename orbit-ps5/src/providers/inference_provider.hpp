@@ -17,6 +17,15 @@ struct ImageAttachment {
   std::shared_ptr<const std::vector<std::uint8_t>> encoded_bytes;
 };
 
+struct KnowledgeReferenceExcerpt {
+  std::string id;
+  std::string title;
+  std::string source;
+  std::string category;
+  std::string spoiler_level;
+  std::string excerpt;
+};
+
 struct InferenceRequest {
   std::string system_prompt;
   std::vector<ChatMessage> messages;
@@ -24,6 +33,11 @@ struct InferenceRequest {
   const GameProfile* active_game = nullptr;
   // Attached strictly to the trailing user turn to preserve system/history KV prefix caching.
   std::vector<ImageAttachment> images;
+  // Optional read-only bounded game knowledge reference context for the current turn only.
+  // Never persisted inside ConversationManager history or injected into system_prompt.
+  std::string knowledge_context_block;
+  std::vector<KnowledgeReferenceExcerpt> knowledge_references;
+  std::string knowledge_status_note;
   // Optional cooperative cancellation flag (used to preempt background visual jobs).
   std::shared_ptr<std::atomic<bool>> cancel_flag;
   std::function<void(const std::string& delta)> on_delta;
