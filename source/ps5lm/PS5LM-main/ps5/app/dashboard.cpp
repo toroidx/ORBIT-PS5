@@ -157,6 +157,12 @@ float put(gfx::DrawList & l, const ui::FontRef & f, std::string_view v, float x,
     return ui::text(l, f, v, x, y, size, c, a);
 }
 
+void sheet(gfx::DrawList & l, const Rect & r) {
+    l.rounded_rect({ 0, 0, 1920, 1080 }, 0, kBlack.with_alpha(0.62f));
+    l.shadow({ r.x, r.y + 16, r.w, r.h }, 24, 48, kBlack.with_alpha(0.5f));
+    l.rounded_rect(r, 24, kSurface);
+}
+
 std::string format(const char * fmt, double v) {
     char t[48];
     std::snprintf(t, sizeof(t), fmt, v);
@@ -3221,16 +3227,6 @@ void Dashboard::draw_logs(gfx::DrawList & l, const Rect & a) const {
 }
 
 // ---- drawing: dialogs and the busy sheet -------------------------------------------------
-
-namespace {
-
-void sheet(gfx::DrawList & l, const Rect & r) {
-    l.rounded_rect({ 0, 0, 1920, 1080 }, 0, kBlack.with_alpha(0.62f));
-    l.shadow({ r.x, r.y + 16, r.w, r.h }, 24, 48, kBlack.with_alpha(0.5f));
-    l.rounded_rect(r, 24, kSurface);
-}
-
-}  // namespace
 
 void Dashboard::draw_dialogs(gfx::DrawList & l) const {
     if (storage_dialog_) {
