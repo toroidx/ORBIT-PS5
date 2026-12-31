@@ -30,6 +30,11 @@ set(ORBIT_CORE_SOURCES
     src/core/lan_frame_ingest.cpp
     src/core/inference_scheduler.cpp
     src/core/observation_controller.cpp
+    src/core/voice_core.cpp
+    src/core/pcm_resampler.cpp
+    src/core/whisper_transcriber.cpp
+    src/core/tts_engine.cpp
+    src/core/voice_ui_controller.cpp
     src/providers/posix_http_transport.cpp
     src/providers/openai_http_provider.cpp
     src/providers/multimodal_adapter.cpp
@@ -89,6 +94,15 @@ if(ORBIT_BUILD_TESTS)
     add_executable(episodic_consolidation_tests tests/episodic_consolidation_tests.cpp)
     target_link_libraries(episodic_consolidation_tests PRIVATE orbit_core Threads::Threads)
     add_test(NAME episodic_consolidation_tests COMMAND episodic_consolidation_tests)
+    add_executable(voice_core_tests tests/voice_core_tests.cpp)
+    target_link_libraries(voice_core_tests PRIVATE orbit_core Threads::Threads)
+    add_test(NAME voice_core_tests COMMAND voice_core_tests)
+    add_executable(stt_tests tests/stt_tests.cpp)
+    target_link_libraries(stt_tests PRIVATE orbit_core Threads::Threads)
+    add_test(NAME stt_tests COMMAND stt_tests)
+    add_executable(tts_tests tests/tts_tests.cpp)
+    target_link_libraries(tts_tests PRIVATE orbit_core Threads::Threads)
+    add_test(NAME tts_tests COMMAND tts_tests)
 endif()
 
 if(ORBIT_BUILD_PS5_STUB)

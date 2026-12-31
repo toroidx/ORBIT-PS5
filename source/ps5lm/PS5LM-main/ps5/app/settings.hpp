@@ -18,7 +18,7 @@ struct Settings {
     std::string kv_type   = "auto"; // "auto", "f16", "q8_0", "q8_0/q4_0" or "q4_0"
     std::string disk_cache = "off"; // "off", "auto", or "on"
     uint32_t    disk_cache_mib = 4096; // SSD prompt cache limit (MiB)
-    bool        sounds    = true;
+    bool        sounds    = false;  // optional event cues only (navigation sounds disabled in Phase 2.6E)
     bool        tools     = true;   // file tools in the browser chat, inside the scratch folder
     std::string api_key;             // what every client must send, or empty: no key is asked for
     bool        introspect = false;  // POST /v1/introspect: raw logits and activations (off by default)

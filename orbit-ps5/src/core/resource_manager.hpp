@@ -65,6 +65,11 @@ struct ModelBudget {
   // Explicitly budgeted (NOT measured telemetry) persistent memory allocations.
   std::uint64_t memory_cache_bytes = 0;
   std::uint64_t memory_search_buffer_bytes = 0;
+  // Explicitly budgeted (NOT measured telemetry) portable voice allocations.
+  // STT/TTS fields remain 0 until Phases 2.7D / 2.7E load an engine.
+  std::uint64_t voice_pcm_buffer_bytes = 0;
+  std::uint64_t voice_stt_model_bytes = 0;
+  std::uint64_t voice_tts_model_bytes = 0;
   std::uint32_t ctx_tokens = 0;
   std::uint32_t ubatch = 0;
   std::string kv_type;
@@ -75,7 +80,8 @@ struct ModelBudget {
            ui_overhead_bytes + image_buffer_bytes + temp_inference_bytes +
            background_observation_bytes + knowledge_cache_bytes +
            knowledge_search_buffer_bytes + memory_cache_bytes +
-           memory_search_buffer_bytes;
+           memory_search_buffer_bytes + voice_pcm_buffer_bytes +
+           voice_stt_model_bytes + voice_tts_model_bytes;
   }
 };
 
@@ -213,6 +219,10 @@ class ResourceManager {
   // Records the planner's budgeted model footprint (strictly separate from measured telemetry).
   void set_model_budget(const ModelBudget& budget);
   void clear_model_budget();
+  // Atomically updates only ModelBudget::voice_stt_model_bytes (explicitly budgeted).
+  void set_voice_stt_budget_bytes(std::uint64_t bytes);
+  // Atomically updates only ModelBudget::voice_tts_model_bytes (explicitly budgeted).
+  void set_voice_tts_budget_bytes(std::uint64_t bytes);
 
   // Returns the clamped context limit allowed by policy and current pressure level.
   std::uint32_t recommended_ctx_limit(std::uint32_t requested_ctx) const;
@@ -224,6 +234,8 @@ class ResourceManager {
   // Re-registering the same non-empty name replaces the previous callback.
   void register_cleanup_callback(const std::string& name,
                                  std::function<std::uint64_t(PressureLevel, const std::string&)> cb);
+  // Removes a named cleanup hook (returns true if found and removed).
+  bool unregister_cleanup_callback(const std::string& name);
 
   // Runs all registered cleanup hooks and purges idle vision buffer accounting.
   std::uint32_t run_cleanup(const std::string& reason);

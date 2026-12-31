@@ -1459,10 +1459,14 @@ int main(int, char **) {
     hui::audio::Mixer mixer;
     hui::ps5::AudioOut audio_out;
     hui::audio::SoundBank sounds;
-    if (ui_ok) {  // without a screen, no dashboard to make sounds or steer with USB/CEC input
+    bool audio_ready = false;
+    if (ui_ok) {  // without a screen, no dashboard to steer with USB/CEC input
         usb_input.open();
-        audio_out.start(mixer);
-        sounds.load(sandbox_path(kAssets) + "/audio/sfx");
+        if (models.settings.sounds) {
+            audio_out.start(mixer);
+            sounds.load(sandbox_path(kAssets) + "/audio/sfx");
+            audio_ready = true;
+        }
     }
 
     dash.set_busy("");
@@ -1488,6 +1492,7 @@ int main(int, char **) {
     bool was_serving = false;
     bool rescanning = false;
     uint64_t restart_at = 0;  // the frame to stop the model and restart on, or 0
+    uint64_t exit_at = 0;     // the frame to cleanly exit ORBIT on, or 0
     // The heap trim (heap_info.hpp), on where the heap can; the PC's request
     // file "trim" turns it off and on, and "memory each" adds a memory line
     // after every request and after its trim.
@@ -1693,8 +1698,13 @@ int main(int, char **) {
                                           usb.keyboard_activity || usb.mouse_activity };
             dash.update(in, dt, feedback, usb.text, usb.pointer, activity);
         }
+        if (ui_ok && models.settings.sounds && !audio_ready) {
+            audio_out.start(mixer);
+            sounds.load(sandbox_path(kAssets) + "/audio/sfx");
+            audio_ready = true;
+        }
         for (const auto & cue : feedback.cues) {
-            if (!models.settings.sounds) {
+            if (!models.settings.sounds || !audio_ready) {
                 break;
             }
             sounds.play(mixer, cue.set == hui::audio::SoundSet::count ? hui::audio::SoundSet::glass : cue.set, cue);
@@ -1747,6 +1757,18 @@ int main(int, char **) {
         } else if (rescanning) {
             rescanning = false;
             dash.set_busy("");
+        }
+        // A clean exit confirmed by the user (Home double-Circle dialog).
+        if (exit_at != 0 && n >= exit_at) {
+            ps5lm::log_line("exiting ORBIT cleanly\n");
+            std::fflush(nullptr);
+            models.stop();
+            if (g_orbit_app != nullptr) {
+                g_orbit_app->shutdown();
+                g_orbit_app = nullptr;
+            }
+            log_sink_flush(1000);
+            sceSystemServiceLoadExec("exit", nullptr);
         }
         // A restart asked for a few frames ago, once the busy screen is up.
         if (restart_at != 0 && n >= restart_at) {
@@ -2090,6 +2112,66 @@ int main(int, char **) {
                     notify(("ORBIT: sampling interval " + std::to_string(req.repo) + " ms").c_str());
                 }
                 break;
+            case Dashboard::Request::orbit_voice_ptt_start: {
+                std::string verr;
+                if (!orbit_app.start_voice_ptt(&verr) && !verr.empty()) {
+                    notify(("ORBIT: " + verr).c_str());
+                }
+                dash.set_orbit_snapshot(orbit_app.ui_snapshot());
+                break;
+            }
+            case Dashboard::Request::orbit_voice_ptt_release: {
+                std::string verr;
+                if (!orbit_app.release_voice_ptt(/*async=*/true, &verr) && !verr.empty()) {
+                    notify(("ORBIT: " + verr).c_str());
+                }
+                dash.set_orbit_snapshot(orbit_app.ui_snapshot());
+                break;
+            }
+            case Dashboard::Request::orbit_voice_cancel:
+                orbit_app.cancel_voice();
+                dash.set_orbit_snapshot(orbit_app.ui_snapshot());
+                break;
+            case Dashboard::Request::orbit_voice_reset:
+                orbit_app.reset_voice_state();
+                dash.set_orbit_snapshot(orbit_app.ui_snapshot());
+                break;
+            case Dashboard::Request::orbit_voice_edit: {
+                std::string verr;
+                if (!orbit_app.edit_voice_transcription(req.path, &verr) && !verr.empty()) {
+                    notify(("ORBIT: " + verr).c_str());
+                }
+                dash.set_orbit_snapshot(orbit_app.ui_snapshot());
+                break;
+            }
+            case Dashboard::Request::orbit_voice_submit: {
+                std::string verr;
+                if (!orbit_app.submit_voice_transcription(&verr) && !verr.empty()) {
+                    notify(("ORBIT: " + verr).c_str());
+                }
+                dash.set_orbit_snapshot(orbit_app.ui_snapshot());
+                break;
+            }
+            case Dashboard::Request::orbit_voice_discard:
+                orbit_app.discard_voice_transcription();
+                dash.set_orbit_snapshot(orbit_app.ui_snapshot());
+                break;
+            case Dashboard::Request::orbit_voice_tts_toggle: {
+                const bool next = !orbit_app.is_voice_output_enabled();
+                orbit_app.set_voice_output_enabled(next);
+                const auto vsnap = orbit_app.voice_snapshot();
+                if (next && !vsnap.output_supported) {
+                    notify("ORBIT: voice output enabled (audio output unavailable on PS5)");
+                } else {
+                    notify(next ? "ORBIT: voice output enabled" : "ORBIT: voice output disabled");
+                }
+                dash.set_orbit_snapshot(orbit_app.ui_snapshot());
+                break;
+            }
+            case Dashboard::Request::orbit_voice_tts_stop:
+                orbit_app.stop_voice_output();
+                dash.set_orbit_snapshot(orbit_app.ui_snapshot());
+                break;
             case Dashboard::Request::market_search: market.search(req.path); break;
             case Dashboard::Request::market_open: market.open_repo(req.repo); break;
             case Dashboard::Request::market_plan: market.plan_file(req.repo, req.file); break;
@@ -2132,6 +2214,11 @@ int main(int, char **) {
                 }
                 break;
             }
+            case Dashboard::Request::exit_app:
+                ps5lm::log_line("exit confirmed via Home double-Circle dialog\n");
+                dash.set_busy("Closing ORBIT", "Saving state and returning to the PS5 home screen");
+                exit_at = n + 3;
+                break;
             default: break;
         }
         if (req.kind == Dashboard::Request::clear_scratch) {
@@ -2212,6 +2299,53 @@ int main(int, char **) {
                 std::thread(probe_read, f).detach();
             } else if (!take_request_file(data_path("bench-memory")).empty()) {
                 std::thread(probe_memory, !models.running.empty()).detach();
+            } else if (!take_request_file(data_path("probe-audio-in")).empty()) {
+                std::thread(probe_audio_in).detach();
+            } else if (!take_request_file(data_path("probe-audio-out")).empty()) {
+                if (audio_ready) {
+                    const uint64_t g0 = audio_out.grains();
+                    const uint64_t e0 = audio_out.errors();
+                    const uint64_t u0 = mixer.stream_underruns();
+                    const uint64_t d0 = mixer.dropped_commands();
+                    hui::audio::Tone tone{ hui::audio::Wave::sine, 440.0f, 440.0f, 0.18f, 0.015f, 0.015f };
+                    hui::audio::PlayParams params;
+                    params.bus = hui::audio::Bus::ui;
+                    params.gain = 0.25f;
+                    const bool ok1 = mixer.play_tone(tone, params);
+                    tone.start_hz = 554.37f;
+                    tone.end_hz = 554.37f;
+                    const bool ok2 = mixer.play_tone(tone, params);
+                    ps5lm::log_line("audio-probe[out]: mode=shared_mixer_tone queued=%s/%s grains=%llu errors=%llu underruns=%llu dropped=%llu model_loaded=%s\n",
+                                    ok1 ? "ok" : "full", ok2 ? "ok" : "full",
+                                    (unsigned long long) g0, (unsigned long long) e0,
+                                    (unsigned long long) u0, (unsigned long long) d0,
+                                    models.running.empty() ? "false" : "true");
+                } else {
+                    std::thread(probe_audio_out, !models.running.empty()).detach();
+                }
+            } else if (!take_request_file(data_path("probe-audio")).empty()) {
+                if (audio_ready) {
+                    std::thread(probe_audio_in).detach();
+                    const uint64_t g0 = audio_out.grains();
+                    const uint64_t e0 = audio_out.errors();
+                    const uint64_t u0 = mixer.stream_underruns();
+                    const uint64_t d0 = mixer.dropped_commands();
+                    hui::audio::Tone tone{ hui::audio::Wave::sine, 440.0f, 440.0f, 0.18f, 0.015f, 0.015f };
+                    hui::audio::PlayParams params;
+                    params.bus = hui::audio::Bus::ui;
+                    params.gain = 0.25f;
+                    const bool ok1 = mixer.play_tone(tone, params);
+                    tone.start_hz = 554.37f;
+                    tone.end_hz = 554.37f;
+                    const bool ok2 = mixer.play_tone(tone, params);
+                    ps5lm::log_line("audio-probe[out]: mode=shared_mixer_tone queued=%s/%s grains=%llu errors=%llu underruns=%llu dropped=%llu model_loaded=%s\n",
+                                    ok1 ? "ok" : "full", ok2 ? "ok" : "full",
+                                    (unsigned long long) g0, (unsigned long long) e0,
+                                    (unsigned long long) u0, (unsigned long long) d0,
+                                    models.running.empty() ? "false" : "true");
+                } else {
+                    std::thread(probe_audio, !models.running.empty()).detach();
+                }
             } else if (std::string q = take_request_file(data_path("search")); !q.empty()) {
                 market.search(q == "-" ? std::string() : q);  // a query typed on the PC
             } else if (std::string prompt = take_request_file(data_path("orbit-ask")); !prompt.empty() && prompt != "-") {

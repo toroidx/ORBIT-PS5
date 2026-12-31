@@ -11,7 +11,7 @@ title/
   PPSA94700/                       <-- THE ShadowMountPlus title folder (deploy this!)
     eboot.bin                      (0755, fSELF-signed native ORBIT binary)
     sce_sys/
-      param.json                   (titleId: PPSA94700, contentId: UP9000-PPSA94700_00-ORBITCOMPANION01, titleName: ORBIT, ORBIT v0.2.3, contentVersion: 01.002.003)
+      param.json                   (titleId: PPSA94700, contentId: UP9000-PPSA94700_00-ORBITCOMPANION01, titleName: ORBIT, ORBIT v0.2.4, contentVersion: 01.002.004)
       icon0.png                    (Home screen icon)
       pic0.dds                     (3840x2160 BC7 DX10 background)
       pic1.dds                     (3840x2160 BC7 DX10 background)

@@ -620,6 +620,19 @@ bool OrbitApp::init(const std::string& data_root,
         return false;
       });
 
+  // Phase 2.7F: wire portable VoiceCore, WhisperTranscriber, FliteTtsEngine, and
+  // VoiceUiController strictly to the honest platform audio adapters. Zero model
+  // load and zero audio capture happen at startup; voice output defaults to OFF.
+  voice_core_ = std::make_unique<orbit::voice::VoiceCore>(
+      resources_, orbit::voice::VoiceConfig{}, &platform_.audio_input());
+  voice_stt_ = std::make_unique<orbit::voice::WhisperTranscriber>(
+      resources_, orbit::voice::WhisperConfig{});
+  voice_tts_ = std::make_unique<orbit::voice::FliteTtsEngine>(
+      resources_, orbit::voice::TtsConfig{});
+  voice_ui_ = std::make_unique<orbit::voice::VoiceUiController>(
+      resources_, *voice_core_, *voice_stt_, *voice_tts_,
+      &platform_.audio_input(), &platform_.audio_output());
+
   last_endpoint_status_ = orbit::EndpointStatus{};
   last_endpoint_status_.state = orbit::EndpointState::Disconnected;
   last_endpoint_status_.message = "Waiting for local llama-server runtime";
@@ -922,6 +935,24 @@ orbit::SendTurnResult OrbitApp::ask_sync(const std::string& user_text,
   }
 
   emit_core_state(orbit::CoreState::Idle);
+
+  // Phase 2.7F: opt-in spoken response via ITextToSpeech + IAudioOutput.
+  // Skips immediately with zero TTS init when disabled, unsupported, or unavailable.
+  // Never affects manual text-chat completion or error state.
+  if (result.ok && !shutting_down_.load()) {
+    orbit::voice::VoiceUiController* vui = nullptr;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      vui = voice_ui_.get();
+    }
+    if (vui != nullptr && vui->is_voice_output_enabled()) {
+      std::string tts_err;
+      if (!vui->speak_text(result.assistant_message.content, /*async=*/true, &tts_err) &&
+          !tts_err.empty()) {
+        platform_.log("voice tts skipped: " + tts_err);
+      }
+    }
+  }
 
   if (result.ok) {
     platform_.log("ask ok: provider=" + result.assistant_message.provider_id +
@@ -1280,6 +1311,9 @@ OrbitUiSnapshot OrbitApp::ui_snapshot() const {
   snap.memory_last_action_message = memory_last_action_message_;
   snap.memory_last_action_status = memory_last_action_status_;
   snap.memory_op_in_progress = memory_op_in_progress_.load();
+  if (voice_ui_) {
+    snap.voice = voice_ui_->snapshot();
+  }
   return snap;
 }
 
@@ -1795,6 +1829,10 @@ void OrbitApp::shutdown() {
   scheduler_.cancel_active_background("shutdown");
   lan_ingest_.stop();
   visual_buffer_.disable();
+  if (voice_ui_) voice_ui_->shutdown();
+  if (voice_tts_) voice_tts_->shutdown();
+  if (voice_stt_) voice_stt_->shutdown();
+  if (voice_core_) voice_core_->shutdown();
   join_worker_if_needed();
   join_import_worker_if_needed();
 
@@ -4024,6 +4062,139 @@ MemoryOpResult OrbitApp::consolidate_active_conversation() {
   set_memory_action_message_locked(op.message, op.status);
   refresh_snapshot_locked();
   return op;
+}
+
+// ---- Phase 2.7F: Voice UI & Push-to-Talk façade methods ----
+
+bool OrbitApp::start_voice_ptt(std::string* error_out) {
+  orbit::voice::VoiceUiController* vui = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!initialized_.load() || shutting_down_.load() || !voice_ui_) {
+      if (error_out) *error_out = "ORBIT voice is not initialized";
+      return false;
+    }
+    vui = voice_ui_.get();
+  }
+  const bool ok = vui->start_ptt(/*use_input_adapter=*/true, error_out);
+  if (!ok && error_out && !error_out->empty()) {
+    platform_.log("voice ptt start rejected: " + *error_out);
+  }
+  return ok;
+}
+
+bool OrbitApp::release_voice_ptt(bool async, std::string* error_out) {
+  orbit::voice::VoiceUiController* vui = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!initialized_.load() || shutting_down_.load() || !voice_ui_) {
+      if (error_out) *error_out = "ORBIT voice is not initialized";
+      return false;
+    }
+    vui = voice_ui_.get();
+  }
+  return vui->release_ptt(async, error_out);
+}
+
+void OrbitApp::cancel_voice() {
+  orbit::voice::VoiceUiController* vui = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    vui = voice_ui_.get();
+  }
+  if (vui != nullptr) {
+    vui->cancel("cancelled");
+  }
+}
+
+void OrbitApp::reset_voice_state() {
+  orbit::voice::VoiceUiController* vui = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    vui = voice_ui_.get();
+  }
+  if (vui != nullptr) {
+    vui->reset_to_idle();
+  }
+}
+
+bool OrbitApp::edit_voice_transcription(const std::string& text, std::string* error_out) {
+  orbit::voice::VoiceUiController* vui = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!initialized_.load() || shutting_down_.load() || !voice_ui_) {
+      if (error_out) *error_out = "ORBIT voice is not initialized";
+      return false;
+    }
+    vui = voice_ui_.get();
+  }
+  return vui->update_pending_transcription(text, error_out);
+}
+
+bool OrbitApp::submit_voice_transcription(std::string* error_out) {
+  orbit::voice::VoiceUiController* vui = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!initialized_.load() || shutting_down_.load() || !voice_ui_) {
+      if (error_out) *error_out = "ORBIT voice is not initialized";
+      return false;
+    }
+    vui = voice_ui_.get();
+  }
+  std::string text;
+  if (!vui->take_transcription_for_submit(text, error_out)) {
+    return false;
+  }
+  std::string reject;
+  if (!submit_ask_async(text, &reject)) {
+    if (error_out) *error_out = reject;
+    platform_.log("voice transcript submit rejected: " + reject);
+    return false;
+  }
+  return true;
+}
+
+void OrbitApp::discard_voice_transcription() {
+  orbit::voice::VoiceUiController* vui = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    vui = voice_ui_.get();
+  }
+  if (vui != nullptr) {
+    vui->discard_transcription();
+  }
+}
+
+void OrbitApp::set_voice_output_enabled(bool enabled) {
+  orbit::voice::VoiceUiController* vui = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    vui = voice_ui_.get();
+  }
+  if (vui != nullptr) {
+    vui->set_voice_output_enabled(enabled);
+  }
+}
+
+bool OrbitApp::is_voice_output_enabled() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return voice_ui_ ? voice_ui_->is_voice_output_enabled() : false;
+}
+
+void OrbitApp::stop_voice_output() {
+  orbit::voice::VoiceUiController* vui = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    vui = voice_ui_.get();
+  }
+  if (vui != nullptr) {
+    vui->stop_speaking();
+  }
+}
+
+orbit::voice::VoiceUiSnapshot OrbitApp::voice_snapshot() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return voice_ui_ ? voice_ui_->snapshot() : orbit::voice::VoiceUiSnapshot{};
 }
 
 }  // namespace orbit::ps5

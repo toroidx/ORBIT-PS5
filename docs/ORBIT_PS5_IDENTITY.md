@@ -13,14 +13,14 @@
 | **`conceptId`** | 5-digit numeric string | `99575` | **`94700`** | Provisional |
 | **`contentId`** | 36 chars: `UP9000-<titleId>_00-<16 alnum>` | `UP9000-PPSA99575_00-PS5LMVULKAN00001` | **`UP9000-PPSA94700_00-ORBITCOMPANION01`** (36 chars) | Provisional |
 | **`titleName`** | Display name in `localizedParameters.en-US` | `PS5LM` | **`ORBIT`** | Set |
-| **`contentVersion`** | `XX.YYY.ZZZ` | `01.013.000` | **`01.002.003`** | Aligned with `ORBIT_VERSION "0.2.3"` & `release-app.sh` |
+| **`contentVersion`** | `XX.YYY.ZZZ` | `01.013.000` | **`01.002.004`** | Aligned with `ORBIT_VERSION "0.2.4"` & `release-app.sh` |
 | **`downloadDataSize`** | MiB for `/download0` app storage | `16384` (16 GiB) | **`16384`** (16 GiB) | Preserved |
 | **`kernel.flexibleMemorySize`** | Bytes (no `amm` block!) | `268435456` (256 MiB) | **`268435456`** (256 MiB) | Preserved (re-measure on FW 14.42) |
 | **`requiredSystemSoftwareVersion`** | Hex string | `0x0000000000000000` | **`0x0000000000000000`** | Preserved |
 | **Executable outputs** | Signed `fSELF` | `eboot.bin` (`0x1D3D154F`), `eboot-ppr.bin` (`0xEEF51454`) | `build/app-ps5/title/PPSA94700/eboot.bin`, `eboot-ppr.bin`, `launch-PPSA94700.elf` | Driven dynamically by `build-app.sh:322` |
 | **Runtime data roots** | Writable storage | `/data/PS5LM`, `/download0/PS5LM` | **`/data/ORBIT`**, **`/download0/ORBIT`** | Set |
 | **Log prefix** | `app.log` line tag | `ps5lm-app:` | **`orbit-app:`** | Set |
-| **Version macro** | `version.hpp` | `PS5LM_VERSION "0.13.0"` | **`ORBIT_VERSION "0.2.3"`** *(temporary `PS5LM_VERSION` alias)* | Set |
+| **Version macro** | `version.hpp` | `PS5LM_VERSION "0.13.0"` | **`ORBIT_VERSION "0.2.4"`** *(temporary `PS5LM_VERSION` alias)* | Set |
 | **Env var prefixes** | `env.txt` allowlist | `PS5LM_` | **`ORBIT_`** *(+ `PS5LM_` kept temporarily)* | Set |
 
 ---

@@ -16,11 +16,12 @@ int main() {
     const std::string path = std::string(dir) + "/settings.json";
 
     const ps5lm::Settings defaults;
+    assert(!defaults.sounds);
 
     // 1. Missing file returns defaults cleanly.
     assert(ps5lm::load_settings(path.c_str()) == defaults);
 
-    // 2. Roundtrip including asymmetric q8_0/q4_0 KV setting.
+    // 2. Roundtrip including asymmetric q8_0/q4_0 KV setting and opt-in event sounds.
     ps5lm::Settings custom;
     custom.auto_load         = true;
     custom.default_model     = "/data/PS5LM/models/Qwen3.5-9B.gguf";
@@ -28,7 +29,7 @@ int main() {
     custom.kv_type           = "q8_0/q4_0";
     custom.disk_cache        = "auto";
     custom.disk_cache_mib    = 8192;
-    custom.sounds            = false;
+    custom.sounds            = true;
     custom.tools             = false;
     custom.api_key           = "abcdefghijkmnpqrstuvwxyz";
     custom.introspect        = true;
@@ -171,7 +172,7 @@ int main() {
     odd.default_model   = "/mnt/usb0/mod\xE8le.gguf";
     assert(ps5lm::save_settings(path.c_str(), odd));
     const ps5lm::Settings back = ps5lm::load_settings(path.c_str());
-    assert(back.ctx_cap == custom.ctx_cap && back.kv_type == custom.kv_type && !back.sounds);
+    assert(back.ctx_cap == custom.ctx_cap && back.kv_type == custom.kv_type && back.sounds == custom.sounds);
     assert(back.default_model.find("/mnt/usb0/mod") == 0);
 
     // A save that cannot be written keeps the settings there were: the new file's

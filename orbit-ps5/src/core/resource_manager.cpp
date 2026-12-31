@@ -200,6 +200,16 @@ void ResourceManager::clear_model_budget() {
   budget_ = ModelBudget{};
 }
 
+void ResourceManager::set_voice_stt_budget_bytes(std::uint64_t bytes) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  budget_.voice_stt_model_bytes = bytes;
+}
+
+void ResourceManager::set_voice_tts_budget_bytes(std::uint64_t bytes) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  budget_.voice_tts_model_bytes = bytes;
+}
+
 std::uint32_t ResourceManager::recommended_ctx_limit(std::uint32_t requested_ctx) const {
   std::lock_guard<std::mutex> lock(mutex_);
   std::uint32_t cap = kv_policy_.max_ctx_tokens;
@@ -235,6 +245,20 @@ void ResourceManager::register_cleanup_callback(
     }
   }
   cleanups_.push_back(CleanupRegistration{name, std::move(cb)});
+}
+
+bool ResourceManager::unregister_cleanup_callback(const std::string& name) {
+  if (name.empty()) {
+    return false;
+  }
+  std::lock_guard<std::mutex> lock(mutex_);
+  const auto it = std::remove_if(cleanups_.begin(), cleanups_.end(),
+                                 [&](const CleanupRegistration& reg) { return reg.name == name; });
+  if (it == cleanups_.end()) {
+    return false;
+  }
+  cleanups_.erase(it, cleanups_.end());
+  return true;
 }
 
 std::vector<CleanupRegistration> ResourceManager::prepare_cleanup_locked(
@@ -538,6 +562,9 @@ std::string ResourceManager::diagnostics_report() const {
         << "model_budget_knowledge_search_buffer: " << format_budget_bytes(s.budget.knowledge_search_buffer_bytes) << "\n"
         << "model_budget_memory_cache: " << format_budget_bytes(s.budget.memory_cache_bytes) << "\n"
         << "model_budget_memory_search_buffer: " << format_budget_bytes(s.budget.memory_search_buffer_bytes) << "\n"
+        << "model_budget_voice_pcm_buffer: " << format_budget_bytes(s.budget.voice_pcm_buffer_bytes) << "\n"
+        << "model_budget_voice_stt_model: " << format_budget_bytes(s.budget.voice_stt_model_bytes) << "\n"
+        << "model_budget_voice_tts_model: " << format_budget_bytes(s.budget.voice_tts_model_bytes) << "\n"
         << "model_budget_total: " << format_budget_bytes(s.budget.total_planned_bytes()) << "\n"
         << "model_budget_ctx: " << s.budget.ctx_tokens << " (" << s.budget.kv_type
         << ", ub=" << s.budget.ubatch << ", mtp=" << (s.budget.mtp_enabled ? "on" : "off") << ")\n";

@@ -1,12 +1,8 @@
-// ORBIT's native screen on the TV, eight pages along a dock, switched with L1/R1:
-//   - Home: central ORBIT core emblem, honest runtime/model status, quick nav.
-//   - Chat: conversation backed directly by OrbitApp with live streaming deltas.
-//   - Library: offline Game Library, active game, inbox import & knowledge management.
-//   - Models: local models, suggested models, Hugging Face search, downloads.
-//   - Memory: persistent JSON memories backed by OrbitApp.
-//   - Settings: ORBIT tone, spoiler filter & runtime info, model/chat/storage settings, logs.
-//   - Console: temperature, power and load over the last minutes or hour.
-//   - API: the endpoints the loaded model answers, and how to call them.
+// ORBIT's native screen on the TV, four primary tabs along a dock (L1/R1):
+//   - Home: restrained companion hub, model/observation/game status, quick nav.
+//   - Chat: conversation backed directly by OrbitApp, with Memory as a secondary screen.
+//   - Models: local models, suggested models, Hugging Face search, downloads, and Game Library.
+//   - Settings: General, Observation, Model, Storage, Connectivity (API ref), Advanced (Console & Logs).
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
@@ -28,6 +24,7 @@
 #include "ui/glyphs.hpp"
 #include "ui/motion.hpp"
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -43,12 +40,14 @@ struct DashboardFrame {
 
 class Dashboard {
   public:
-    static constexpr int kPages = 8;
-    static constexpr int kHomePage = 0, kChatPage = 1, kLibraryPage = 2, kModelsPage = 3,
-                         kMemoryPage = 4, kSettingsPage = 5, kConsolePage = 6, kApiPage = 7;
-    // The Models page's sections.
-    static constexpr int kSections = 4;
-    static constexpr int kLocal = 0, kSuggested = 1, kSearch = 2, kDownloads = 3;
+    static constexpr int kPages = orbit::ps5::ui_state::kPrimaryTabCount;  // 4 primary tabs
+    static constexpr int kHomePage = static_cast<int>(orbit::ps5::ui_state::PrimaryTab::Home),
+                         kChatPage = static_cast<int>(orbit::ps5::ui_state::PrimaryTab::Chat),
+                         kModelsPage = static_cast<int>(orbit::ps5::ui_state::PrimaryTab::Models),
+                         kSettingsPage = static_cast<int>(orbit::ps5::ui_state::PrimaryTab::Settings);
+    // The Models page's sections (including relocated Game Library).
+    static constexpr int kSections = orbit::ps5::ui_state::kModelsSectionCount;  // 5 sections
+    static constexpr int kLocal = 0, kSuggested = 1, kSearch = 2, kDownloads = 3, kGameLibrary = 4;
 
     explicit Dashboard(const hui::ui::Fonts & fonts);
 
@@ -83,7 +82,9 @@ class Dashboard {
         busy_text_ = std::move(text);
     }
     bool busy() const { return !busy_title_.empty(); }
-    void open_library();  // the models on this console, cursor on the loaded one
+    void open_library();       // the models on this console, cursor on the loaded one
+    void open_game_library();  // Models -> Game Library secondary section
+    void open_memory_view();   // Chat -> Memory secondary screen
     void show_downloads();
     void set_settings(const Settings & s) { settings_ = s; }
     const Settings & settings() const { return settings_; }
@@ -127,7 +128,10 @@ class Dashboard {
                     orbit_mem_refresh, orbit_mem_edit, orbit_mem_pin, orbit_mem_delete_record,
                     orbit_mem_delete_summary, orbit_mem_delete_message, orbit_mem_search,
                     orbit_mem_consolidate, orbit_mem_delete_conversation_unavailable,
-                    debug_report, storage_app, restart } kind = none;
+                    orbit_voice_ptt_start, orbit_voice_ptt_release, orbit_voice_cancel,
+                    orbit_voice_reset, orbit_voice_edit, orbit_voice_submit,
+                    orbit_voice_discard, orbit_voice_tts_toggle, orbit_voice_tts_stop,
+                    debug_report, storage_app, restart, exit_app } kind = none;
         std::string path;   // a model, query, prompt text, memory text/ID, game ID, filename, tone preset, or download dir
         int repo = -1, file = -1;  // market file, download/suggestion index, interval ms, scope/tab/offset, or flag
         std::string extra;  // secondary payload (e.g., expected game_id / conversation_id / edit target id)
@@ -139,9 +143,12 @@ class Dashboard {
     }
 
   private:
-    enum class PromptTarget { none, chat, memory, memory_edit, memory_search };
+    enum class PromptTarget { none, chat, memory, memory_edit, memory_search, voice_review };
 
     void go_to(int page, hui::ui::Feedback * feedback);
+    bool has_nested_context() const;
+    bool handle_circle_action(hui::ui::Feedback & feedback);
+    std::uint64_t age_ms() const { return static_cast<std::uint64_t>(age_ * 1000.0f); }
     void open_prompt(PromptTarget target, hui::ui::Feedback & feedback);
     void submit_prompt_text(const std::string & text);
     void update_home(const hui::InputFrame & input, hui::ui::Feedback & feedback);
@@ -194,6 +201,7 @@ class Dashboard {
     void draw_picker(hui::gfx::DrawList & list) const;
     void draw_logs(hui::gfx::DrawList & list, const hui::gfx::Rect & area) const;
     void draw_dialogs(hui::gfx::DrawList & list) const;
+    void draw_exit_dialog(hui::gfx::DrawList & list) const;
     void draw_report_dialog(hui::gfx::DrawList & list) const;
     void draw_storage_dialog(hui::gfx::DrawList & list) const;
     void update_storage_dialog(const hui::InputFrame & input, hui::ui::Feedback & feedback);
@@ -218,23 +226,27 @@ class Dashboard {
     float age_   = 0;  // seconds since start
     float clock_ = 0;  // idle motion
     std::string busy_title_, busy_text_;
-    hui::ui::InputPrompt prompt_;          // native OSK + USB keyboard input for Chat & Memory
+    hui::ui::InputPrompt prompt_;          // fallback text-entry modal (no verified SceIme SDK in workspace)
+    orbit::ps5::ui_state::KeyboardHostState keyboard_host_;
     PromptTarget prompt_target_ = PromptTarget::none;
     int   demo_ = 0;                       // the next quick prompt to send
     float load_shown_ = 0;                 // the load's share as drawn, eased between samples
-    bool  was_serving_ = false;              // for the sound when a model becomes ready
-    std::vector<std::string> unfinished_;    // downloads not saved yet, for the sound when one is
+    bool  was_serving_ = false;              // for the optional event sound when a model becomes ready
+    std::vector<std::string> unfinished_;    // downloads not saved yet, for the optional completion sound
 
     int   page_ = 0;
     int   page_from_ = 0;
     float page_age_ = 10;           // seconds since the page changed
     hui::tween::Spring dock_x_;     // the current tab's marker
-    hui::tween::Spring rows_y_;     // the focused row's highlight, on the Models, Memory and Settings pages
+    hui::tween::Spring rows_y_;     // the focused row's highlight, on Models, Memory and Settings
+    orbit::ps5::ui_state::CircleBackController circle_back_;
+    bool  exit_dialog_ = false;     // clean confirmation modal after Home double-Circle
 
-    // Home quick-navigation focus (0=Chat, 1=Models, 2=Memory, 3=Settings).
+    // Home quick-navigation focus (0=Chat, 1=Models, 2=Memory, 3=Game Library).
     int   home_tile_ = 0;
 
-    // Chat.
+    // Chat (with secondary Memory view).
+    orbit::ps5::ui_state::ChatSubView chat_view_ = orbit::ps5::ui_state::ChatSubView::Conversation;
     int   chat_scroll_ = 0;         // lines scrolled up from bottom
 
     // Game Library (Phase 2.5F).
@@ -272,10 +284,11 @@ class Dashboard {
     int   dl_confirm_ = -1;         // the row Square was pressed on once (a second press deletes)
     MarketView market_;
 
-    // Settings.
+    // Settings (6 categories + secondary Console / API / Diagnostics views).
     Settings settings_;
     int   setting_category_ = 0;
     int   setting_row_ = 0;
+    orbit::ps5::ui_state::SettingsSubView settings_view_ = orbit::ps5::ui_state::SettingsSubView::None;
     bool  in_rows_ = false;         // the focus is on the rows, not the categories
     bool  picker_ = false;          // a row's choices are open in a list under it
     int   picker_cursor_ = 0;

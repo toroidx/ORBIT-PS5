@@ -53,7 +53,7 @@ const Color kBlack   = Color::rgb(0x000000);
 constexpr float kLeft = 96.0f, kRight = 1824.0f;
 constexpr float kTitleY = 182.0f;                 // page titles' baseline
 constexpr float kDockY = 966.0f;                  // the dock's top edge
-constexpr float kDockPitch = 114.0f;              // fits 8 tabs clear of bottom-right hints
+constexpr float kDockPitch = 156.0f;              // spacious 4-tab dock clear of bottom-right hints
 constexpr float kRailW = 330.0f, kRailPitch = 76.0f, kRailH = 64.0f;
 constexpr float kListX = 486.0f, kListY = 236.0f, kRowPitch = 92.0f, kRowH = 80.0f;
 constexpr int   kVisibleRows = 7;
@@ -61,9 +61,11 @@ constexpr float kTau = 6.2831853f;
 constexpr const char * kDash = "\xE2\x80\x93";  // an en dash: nothing to show
 
 constexpr const char * kPageNames[Dashboard::kPages] = {
-    "Home", "Chat", "Library", "Models", "Memory", "Settings", "Console", "API"
+    "Home", "Chat", "Models", "Settings"
 };
-constexpr const char * kSectionNames[Dashboard::kSections] = { "On this PS5", "Suggested", "Search", "Downloads" };
+constexpr const char * kSectionNames[Dashboard::kSections] = {
+    "On this PS5", "Suggested", "Search", "Downloads", "Game Library"
+};
 
 // The market's searches, switched with L2/R2: Hugging Face's most downloaded
 // GGUF repositories, then the families the presets know.
@@ -72,11 +74,12 @@ constexpr int          kMarketChipCount = 7;
 
 // ---- Settings -------------------------------------------------------------------
 
-enum class Setting : int { orbit_tone, orbit_spoiler, orbit_endpoint, orbit_storage,
+enum class Setting : int { orbit_tone, orbit_spoiler, sounds, exit_hint,
                            obs_status, obs_frames, obs_timestamps, obs_interval, obs_start, obs_pause_resume, obs_stop,
                            auto_load, default_model, ctx_cap, kv_type, disk_cache, disk_cache_mib,
-                           sounds, tools, introspect, scratch_limit, clear_scratch, download_dir, api_key,
-                           storage, debug_report, report_kernel_log };
+                           tools, scratch_limit, clear_scratch, download_dir, storage, orbit_storage,
+                           orbit_endpoint, api_key, open_api,
+                           introspect, debug_report, report_kernel_log, open_console, open_diagnostics };
 
 struct SettingRow {
     Setting      id;
@@ -91,11 +94,11 @@ struct SettingCategory {
 };
 
 constexpr SettingCategory kCategories[] = {
-    { "ORBIT",
+    { "General",
       { { Setting::orbit_tone, "Personality tone", "Applies to ORBIT replies and saves to orbit_config.json" },
         { Setting::orbit_spoiler, "Spoiler filter", "Depends on pack spoiler metadata; applies to subsequent queries" },
-        { Setting::orbit_endpoint, "Loopback runtime", "Internal llama-server endpoint owned by this application" },
-        { Setting::orbit_storage, "Memory backend", "Persistent local JSON storage for chat and memories" } },
+        { Setting::sounds, "Event sounds", "Off by default. Navigation sounds are disabled; enables ready/complete cues only" },
+        { Setting::exit_hint, "Exit shortcut", "Double-press Circle on Home to open the close ORBIT confirmation dialog" } },
       4 },
     { "Observation",
       { { Setting::obs_status, "Status", "Signal-only observation controller (no retail framebuffer capture)" },
@@ -106,39 +109,37 @@ constexpr SettingCategory kCategories[] = {
         { Setting::obs_pause_resume, "Pause / Resume", "Pauses or resumes without dropping existing chat" },
         { Setting::obs_stop, "Stop observation", "Stops background jobs and releases observation buffers" } },
       7 },
-    { "Startup",
-      { { Setting::auto_load, "Load a model at launch", "Off: the app opens and waits for a choice" },
-        { Setting::default_model, "Model to load", "One of the models on this PS5" } },
-      2 },
     { "Model",
-      { { Setting::ctx_cap, "Longest context", "The longest that fits, up to this; applies at the next load" },
+      { { Setting::auto_load, "Load a model at launch", "Off: the app opens and waits for a choice" },
+        { Setting::default_model, "Model to load", "One of the models on this PS5" },
+        { Setting::ctx_cap, "Longest context", "The longest that fits, up to this; applies at the next load" },
         { Setting::kv_type, "Context cache", "Auto picks the best that fits; a fixed type trades length for quality" },
         { Setting::disk_cache, "Disk cache spillover", "Spill prompt cache to SSD and expand context when VRAM is tight" },
         { Setting::disk_cache_mib, "Disk cache limit", "SSD space reserved for saved prompt cache files (2 GB - 32 GB)" } },
-      4 },
-    { "Chat",
+      6 },
+    { "Storage",
       { { Setting::tools, "File tools", "The browser chat may read and write files in /data/ORBIT/scratch" },
         { Setting::scratch_limit, "Warn above", "A notification when that folder grows past this" },
         { Setting::clear_scratch, "Clear the scratch folder", "Deletes everything the chat's tools wrote" },
-        { Setting::api_key, "API key", "The chat page and every client must send it. A change restarts the model" } },
-      4 },
-    { "Sound and storage",
-      { { Setting::sounds, "Sounds", "Interface sounds on the TV" },
         { Setting::download_dir, "Save downloads to", "Internal storage, or ORBIT/models on an M.2 or USB drive" },
-        { Setting::storage, "Where ORBIT keeps its files", "Full storage, or its own while the HEN keeps /data closed" } },
+        { Setting::storage, "Where ORBIT keeps its files", "Full storage, or its own while the HEN keeps /data closed" },
+        { Setting::orbit_storage, "Memory backend", "Persistent local JSON storage for chat and memories" } },
+      6 },
+    { "Connectivity",
+      { { Setting::orbit_endpoint, "Loopback runtime", "Internal llama-server endpoint owned by this application" },
+        { Setting::api_key, "API key", "The chat page and every client must send it. A change restarts the model" },
+        { Setting::open_api, "API endpoints & examples", "Open the full local API reference and curl examples" } },
       3 },
-    { "Developer",
+    { "Advanced",
       { { Setting::introspect, "Logits and activations API",
-          "Off: /v1/introspect is closed. On: the raw numbers. A change restarts the model" } },
-      1 },
-    { "Debug report",
-      { { Setting::debug_report, "Create a debug report", "One file to attach to a GitHub issue, with no keys or tokens in it" },
-        { Setting::report_kernel_log, "Include the kernel log", "Its last 1 MiB, read from klogsrv; off unless you switch it on" } },
-      2 },
-    { "Diagnostics", {}, 0 },
+          "Off: /v1/introspect is closed. On: the raw numbers. A change restarts the model" },
+        { Setting::debug_report, "Create a debug report", "One file to attach to a GitHub issue, with no keys or tokens in it" },
+        { Setting::report_kernel_log, "Include the kernel log", "Its last 1 MiB, read from klogsrv; off unless you switch it on" },
+        { Setting::open_console, "Console monitoring", "Open live temperature, power, GPU and CPU charts" },
+        { Setting::open_diagnostics, "Diagnostics & logs", "Open app and llama-server logs with error filtering" } },
+      5 },
 };
-constexpr int kCategoryCount = 9;
-constexpr int kDiagnostics = 8;
+constexpr int kCategoryCount = orbit_ui::kSettingsCategoryCount;  // 6 categories
 
 constexpr uint32_t     kObsIntervalSteps[] = { 500, 1000, 2000, 5000 };
 constexpr uint32_t     kCtxSteps[] = { 4096, 8192, 12288, 16384, 24576, 32768, 49152, 65536, 98304, 131072, 196608, 262144 };
@@ -308,15 +309,16 @@ Color severity_color(orbit_ui::RuntimeSeverity s) {
     }
 }
 
+enum class HomeDest : int { chat, models, memory, library };
 struct HomeTileSpec {
     const char * title;
-    int          page;
+    HomeDest     dest;
 };
 constexpr HomeTileSpec kHomeTiles[4] = {
-    { "Chat",     Dashboard::kChatPage },
-    { "Models",   Dashboard::kModelsPage },
-    { "Memory",   Dashboard::kMemoryPage },
-    { "Settings", Dashboard::kSettingsPage },
+    { "Chat",         HomeDest::chat },
+    { "Models",       HomeDest::models },
+    { "Memory",       HomeDest::memory },
+    { "Game Library", HomeDest::library },
 };
 
 Rect home_tile_rect(int idx) {
@@ -329,7 +331,20 @@ Rect home_tile_rect(int idx) {
     return { x0 + (tw + gap) * (float) col, y0 + (th + gap) * (float) row, tw, th };
 }
 
-// The dock's line icons, 32 px, drawn with strokes like the rest.
+void icon_memory(gfx::DrawList & l, float cx, float cy, Color c) {
+    for (int i = 0; i < 3; ++i) {
+        const float y = cy - 9 + 9.0f * (float) i;
+        l.bordered_rect({ cx - 14, y - 3.5f, 28, 7 }, 3.5f, Color::rgb(0).with_alpha(0), 2.0f, c);
+    }
+}
+
+void icon_library(gfx::DrawList & l, float cx, float cy, Color c) {
+    l.bordered_rect({ cx - 14, cy - 13, 12, 26 }, 2.5f, Color::rgb(0).with_alpha(0), 2.2f, c);
+    l.bordered_rect({ cx + 2, cy - 13, 12, 26 }, 2.5f, Color::rgb(0).with_alpha(0), 2.2f, c);
+    l.line(cx - 2, cy - 9, cx + 2, cy - 9, 2.0f, c);
+}
+
+// The dock's line icons for the 4 primary tabs, drawn with clean strokes.
 void icon(gfx::DrawList & l, int page, float cx, float cy, Color c) {
     const float w = 2.5f;
     switch (page) {
@@ -343,11 +358,6 @@ void icon(gfx::DrawList & l, int page, float cx, float cy, Color c) {
             l.line(cx - 8, cy + 8, cx - 12, cy + 14, w, c);
             l.line(cx - 12, cy + 14, cx - 1, cy + 8, w, c);
             break;
-        case Dashboard::kLibraryPage:
-            l.bordered_rect({ cx - 14, cy - 13, 12, 26 }, 2.5f, Color::rgb(0).with_alpha(0), 2.2f, c);
-            l.bordered_rect({ cx + 2, cy - 13, 12, 26 }, 2.5f, Color::rgb(0).with_alpha(0), 2.2f, c);
-            l.line(cx - 2, cy - 9, cx + 2, cy - 9, 2.0f, c);
-            break;
         case Dashboard::kModelsPage: {
             const float r = 15, h = 13;
             const float px[] = { cx, cx + h, cx + h, cx, cx - h, cx - h };
@@ -358,27 +368,6 @@ void icon(gfx::DrawList & l, int page, float cx, float cy, Color c) {
             l.line(cx, cy, cx - h, cy - r / 2, w, c);
             l.line(cx, cy, cx + h, cy - r / 2, w, c);
             l.line(cx, cy, cx, cy + r, w, c);
-            break;
-        }
-        case Dashboard::kMemoryPage:
-            for (int i = 0; i < 3; ++i) {
-                const float y = cy - 9 + 9.0f * (float) i;
-                l.bordered_rect({ cx - 14, y - 3.5f, 28, 7 }, 3.5f, Color::rgb(0).with_alpha(0), 2.0f, c);
-            }
-            break;
-        case Dashboard::kApiPage:
-            l.line(cx - 7, cy - 10, cx - 16, cy, w, c);
-            l.line(cx - 16, cy, cx - 7, cy + 10, w, c);
-            l.line(cx + 7, cy - 10, cx + 16, cy, w, c);
-            l.line(cx + 16, cy, cx + 7, cy + 10, w, c);
-            l.line(cx + 3, cy - 13, cx - 3, cy + 13, w, c);
-            break;
-        case Dashboard::kConsolePage: {
-            const float px[] = { cx - 17, cx - 8, cx - 3, cx + 3, cx + 8, cx + 17 };
-            const float py[] = { cy + 2, cy + 2, cy - 12, cy + 13, cy, cy };
-            for (int i = 0; i < 5; ++i) {
-                l.line(px[i], py[i], px[i + 1], py[i + 1], w, c);
-            }
             break;
         }
         default: {
@@ -631,13 +620,15 @@ bool toggle_value(const Settings & s, Setting id) {
 // A row that does something when pressed, with no value of its own.
 bool is_action(Setting id) {
     return id == Setting::clear_scratch || id == Setting::debug_report ||
-           id == Setting::obs_start || id == Setting::obs_pause_resume || id == Setting::obs_stop;
+           id == Setting::obs_start || id == Setting::obs_pause_resume || id == Setting::obs_stop ||
+           id == Setting::open_api || id == Setting::open_console || id == Setting::open_diagnostics;
 }
 
-// Read-only status rows under ORBIT Settings and Observation.
+// Read-only status rows under Settings.
 bool is_info(Setting id) {
     return id == Setting::orbit_endpoint || id == Setting::orbit_storage ||
-           id == Setting::obs_status || id == Setting::obs_frames || id == Setting::obs_timestamps;
+           id == Setting::obs_status || id == Setting::obs_frames || id == Setting::obs_timestamps ||
+           id == Setting::exit_hint;
 }
 
 // Used and whole size of the app's storage, from its drive, as the row shows it.
@@ -788,8 +779,8 @@ constexpr int kOrbitQuickCount = 4;
 // ---- state ------------------------------------------------------------------------
 
 Dashboard::Dashboard(const ui::Fonts & fonts) : fonts_(fonts) {
-    // The message prompt in the dashboard's own colours, with Turkish letters
-    // over the space bar.
+    // Fallback text-entry modal styling (no custom keyboard layout overrides;
+    // native PS5 SceIme SDK headers are not present in this workspace).
     ui::Theme & t = prompt_.style.theme;
     t.page = kBase;
     t.surface = kSurface;
@@ -807,19 +798,6 @@ Dashboard::Dashboard(const ui::Fonts & fonts) : fonts_(fonts) {
     prompt_.style.frosted = false;
     prompt_.style.width = 1100;
     prompt_.style.max_length = 400;
-    prompt_.keyboard.style.bindings = ui::KeyboardBindings::standard();
-    prompt_.keyboard.style.pitch_by_column = false;
-    prompt_.keyboard.style.erase = Cue::type;
-    ui::KeyboardLayout letters = ui::KeyboardLayout::letters();
-    const char * tr[][2] = { { "\xC3\xA7", "\xC3\x87" }, { "\xC4\x9F", "\xC4\x9E" }, { "\xC4\xB1", "I" },
-                             { "\xC4\xB0", "\xC4\xB0" }, { "\xC3\xB6", "\xC3\x96" }, { "\xC5\x9F", "\xC5\x9E" },
-                             { "\xC3\xBC", "\xC3\x9C" } };
-    std::vector<ui::KeyboardKey> row;
-    for (const auto & k : tr) {
-        row.push_back({ ui::KeyKind::character, k[0], k[1] });
-    }
-    letters.rows.insert(letters.rows.end() - 1, row);
-    prompt_.keyboard.set_layouts({ letters, ui::KeyboardLayout::symbols() });
 }
 
 void Dashboard::open_library() {
@@ -829,11 +807,37 @@ void Dashboard::open_library() {
     section_ = kLocal;
     in_list_ = true;
     local_cursor_ = 0;
+    circle_back_.clear_pending();
     for (int i = 0; i < (int) live_.models.size(); ++i) {
         if (live_.models[(size_t) i].current) {
             local_cursor_ = i;
         }
     }
+}
+
+void Dashboard::open_game_library() {
+    page_from_ = page_;
+    page_ = kModelsPage;
+    page_age_ = 0;
+    section_ = kGameLibrary;
+    in_list_ = false;
+    lib_.confirm_delete = false;
+    lib_.confirm_import = false;
+    lib_.confirm_update = false;
+    lib_.detail_open = false;
+    circle_back_.clear_pending();
+    request_ = { Request::orbit_lib_refresh, "" };
+}
+
+void Dashboard::open_memory_view() {
+    page_from_ = page_;
+    page_ = kChatPage;
+    page_age_ = 0;
+    chat_view_ = orbit_ui::ChatSubView::Memory;
+    mem_.clear_confirm();
+    mem_.detail_open = false;
+    circle_back_.clear_pending();
+    request_memory_refresh();
 }
 
 void Dashboard::show_downloads() {
@@ -842,27 +846,73 @@ void Dashboard::show_downloads() {
     in_list_ = true;
 }
 
-bool Dashboard::wants_logs() const { return page_ == kSettingsPage && setting_category_ == kDiagnostics; }
+bool Dashboard::wants_logs() const {
+    return page_ == kSettingsPage && settings_view_ == orbit_ui::SettingsSubView::Diagnostics;
+}
 
 void Dashboard::go_to(int page, ui::Feedback * feedback) {
+    (void) feedback;  // Phase 2.6E: navigation sounds disabled
+    const int clamped = std::clamp(page, 0, kPages - 1);
     page_from_ = page_;
-    page_ = page;
+    page_ = clamped;
     page_age_ = 0;
+    exit_dialog_ = false;
+    circle_back_.clear_pending();
     lib_.confirm_delete = false;
     lib_.confirm_import = false;
     lib_.confirm_update = false;
     mem_.clear_confirm();
-    if (page == kLibraryPage) {
-        request_ = { Request::orbit_lib_refresh, "" };
-    } else if (page == kMemoryPage) {
-        request_memory_refresh();
-    }
-    if (feedback) {
-        feedback->play(Cue::tab);
+    if (clamped == kChatPage) {
+        chat_view_ = orbit_ui::ChatSubView::Conversation;
+    } else if (clamped == kSettingsPage) {
+        settings_view_ = orbit_ui::SettingsSubView::None;
     }
 }
 
+bool Dashboard::has_nested_context() const {
+    if (exit_dialog_ || storage_dialog_ || report_dialog_ || picker_ || market_confirm_ || market_space_) {
+        return true;
+    }
+    if (page_ == kChatPage && chat_view_ == orbit_ui::ChatSubView::Memory) {
+        return true;
+    }
+    if (page_ == kChatPage && chat_view_ == orbit_ui::ChatSubView::Conversation &&
+        orbit_ui::has_voice_nested_context(orbit_.voice)) {
+        return true;
+    }
+    if (page_ == kModelsPage) {
+        return in_list_ || lib_.confirm_delete || lib_.confirm_import || lib_.confirm_update || lib_.detail_open;
+    }
+    if (page_ == kSettingsPage) {
+        return settings_view_ != orbit_ui::SettingsSubView::None || in_rows_;
+    }
+    return false;
+}
+
+bool Dashboard::handle_circle_action(ui::Feedback & feedback) {
+    (void) feedback;
+    orbit_ui::CircleContext ctx;
+    ctx.primary_tab = page_;
+    ctx.keyboard_active = prompt_.is_open() || keyboard_host_.owns_circle_input();
+    ctx.busy = busy();
+    ctx.has_nested_context = has_nested_context();
+    const auto action = circle_back_.on_circle_press(ctx, age_ms());
+    if (action == orbit_ui::CircleAction::GoHome) {
+        go_to(kHomePage, nullptr);
+        return true;
+    }
+    if (action == orbit_ui::CircleAction::RequestExit) {
+        exit_dialog_ = true;
+        return true;
+    }
+    return action == orbit_ui::CircleAction::ConsumedByKeyboard || action == orbit_ui::CircleAction::ArmDoublePress;
+}
+
 void Dashboard::open_prompt(PromptTarget target, ui::Feedback & feedback) {
+    if (prompt_.is_open() || !keyboard_host_.begin(static_cast<int>(target), 400, false)) {
+        return;  // Prevent duplicate concurrent keyboard prompts.
+    }
+    circle_back_.clear_pending();
     prompt_target_ = target;
     if (target == PromptTarget::memory) {
         const bool is_game = (mem_.section == (int) orbit_ui::MemorySection::Personal &&
@@ -877,6 +927,11 @@ void Dashboard::open_prompt(PromptTarget target, ui::Feedback & feedback) {
     } else if (target == PromptTarget::memory_search) {
         prompt_.set_title("Search local memory");
         prompt_.field.set_placeholder("Search General, active Game, and current conversation");
+    } else if (target == PromptTarget::voice_review) {
+        prompt_.set_title("Edit recognized transcription");
+        prompt_.field.set_placeholder(orbit_.voice.pending_transcription.empty()
+                                          ? "Enter corrected text before sending"
+                                          : orbit_.voice.pending_transcription);
     } else {
         prompt_.set_title("Message ORBIT");
         prompt_.field.set_placeholder(orbit_.server_serving
@@ -887,6 +942,7 @@ void Dashboard::open_prompt(PromptTarget target, ui::Feedback & feedback) {
 }
 
 void Dashboard::submit_prompt_text(const std::string & text) {
+    keyboard_host_.cancel();
     if (prompt_target_ == PromptTarget::memory) {
         const bool is_game = (mem_.section == (int) orbit_ui::MemorySection::Personal &&
                               mem_.personal_tab == (int) orbit_ui::PersonalSubTab::Game &&
@@ -903,6 +959,8 @@ void Dashboard::submit_prompt_text(const std::string & text) {
         mem_.in_list = true;
         request_ = { Request::orbit_mem_search, text, mem_.summary_filter_idx, -1,
                      orbit_ui::summary_category_filter_key(mem_.summary_filter_idx) };
+    } else if (prompt_target_ == PromptTarget::voice_review) {
+        request_ = { Request::orbit_voice_edit, text };
     } else {
         request_ = { Request::orbit_ask, text };
         chat_scroll_ = 0;
@@ -940,23 +998,24 @@ void Dashboard::update(const hui::InputFrame & raw, float dt, ui::Feedback & fee
     } else if (!activity.pad_connected && activity.usb_connected) {
         input_mode_ = InputMode::keyboard_mouse;
     }
-    prompt_.keyboard.style.binding_glyphs = (input_mode_ == InputMode::controller);
+    // Phase 2.6E: custom keyboard binding glyph styling removed.
 
     const hui::InputFrame none{};
-    const bool dialog = market_confirm_ || market_space_ || picker_ || report_dialog_ || storage_dialog_ ||
+    const bool dialog = exit_dialog_ || market_confirm_ || market_space_ || picker_ || report_dialog_ || storage_dialog_ ||
                         lib_.confirm_delete || lib_.confirm_import || lib_.confirm_update || mem_.confirm_delete;
     hui::InputFrame input = busy() ? none : raw;  // busy: the screen says so, buttons wait
     age_ += dt;
     clock_ += dt;
     page_age_ += dt;
+    circle_back_.tick(age_ms());
 
     // The load's share moves on every frame, not once a second as it is measured.
     const float load = live_.state == ServerState::loading ? std::max(0.0f, live_.load_progress) : 0.0f;
     load_shown_ = load < load_shown_ ? load : load_shown_ + (load - load_shown_) * std::min(1.0f, dt * 2.5f);
 
-    // Two sounds come from events, not buttons: a model ready, a download saved.
+    // Optional non-navigation event cues (gated behind Settings::sounds, OFF by default).
     const bool serving = live_.state == ServerState::ready || live_.state == ServerState::generating;
-    if (serving && !was_serving_) {
+    if (serving && !was_serving_ && orbit_ui::SoundPolicy::allow_event_cue(settings_.sounds)) {
         feedback.play(Cue::notify);
     }
     was_serving_ = serving;
@@ -964,7 +1023,8 @@ void Dashboard::update(const hui::InputFrame & raw, float dt, ui::Feedback & fee
     for (const auto & d : market_.downloads) {
         if (d.state != DownloadState::done) {
             unfinished.push_back(d.file);
-        } else if (std::find(unfinished_.begin(), unfinished_.end(), d.file) != unfinished_.end()) {
+        } else if (std::find(unfinished_.begin(), unfinished_.end(), d.file) != unfinished_.end() &&
+                   orbit_ui::SoundPolicy::allow_event_cue(settings_.sounds)) {
             feedback.play(Cue::complete);
         }
     }
@@ -977,17 +1037,30 @@ void Dashboard::update(const hui::InputFrame & raw, float dt, ui::Feedback & fee
         handle_pointer(pointer, &input, feedback);
     }
 
-    // L1/R1 walk the dock, unless a question is open. A message being typed
-    // takes every button until it is sent or dropped.
+    // L1/R1 walk the 4 primary tabs when no modal/keyboard owns input.
     const int step = input.is_pressed(Action::page_next) ? 1 : input.is_pressed(Action::page_prev) ? -1 : 0;
-    if (storage_dialog_) {
+    const bool circle_pressed = input.is_pressed(Action::back);
+    if (exit_dialog_) {
+        if (input.is_pressed(Action::confirm)) {
+            exit_dialog_ = false;
+            circle_back_.clear_pending();
+            request_ = { Request::exit_app, "" };
+        } else if (circle_pressed) {
+            exit_dialog_ = false;
+            circle_back_.clear_pending();
+        }
+    } else if (storage_dialog_) {
         update_storage_dialog(input, feedback);
     } else if (prompt_.is_open()) {
+        // Keyboard owns input (Circle cancels prompt, never navigates/exits app).
         if (prompt_.handle(input, feedback) == ui::Event::activated) {
             submit_prompt_text(prompt_.text());
         } else if (!prompt_.is_open()) {
             prompt_target_ = PromptTarget::none;
+            keyboard_host_.cancel();
         }
+    } else if (circle_pressed && !has_nested_context() && handle_circle_action(feedback)) {
+        // Handled by CircleBackController (armed double-press, returned Home, or opened exit dialog).
     } else if (step != 0 && !dialog) {
         if (input_mode_ == InputMode::keyboard_mouse) {
             go_to((page_ + step + kPages) % kPages, &feedback);
@@ -995,69 +1068,105 @@ void Dashboard::update(const hui::InputFrame & raw, float dt, ui::Feedback & fee
             const int next = page_ + step;
             if (next >= 0 && next < kPages) {
                 go_to(next, &feedback);
-            } else {
-                feedback.play(Cue::error);
             }
         }
-    } else if (page_ == kHomePage) {
+    } else {
+        if (input.nav != Direction::none || input.is_pressed(Action::confirm) ||
+            input.is_pressed(Action::west) || input.is_pressed(Action::north)) {
+            circle_back_.clear_pending();
+        }
+        if (page_ == kHomePage) {
         update_home(input, feedback);
     } else if (page_ == kChatPage) {
-        update_chat(input, feedback);
-    } else if (page_ == kLibraryPage) {
-        update_library(input, feedback);
+        if (chat_view_ == orbit_ui::ChatSubView::Memory) {
+            if (!mem_.confirm_delete && !mem_.detail_open && !mem_.search_active && !mem_.in_list &&
+                input.is_pressed(Action::back)) {
+                chat_view_ = orbit_ui::ChatSubView::Conversation;
+                circle_back_.clear_pending();
+            } else {
+                update_memory(input, feedback);
+            }
+        } else {
+            update_chat(input, feedback);
+        }
     } else if (page_ == kModelsPage) {
-        update_models(input, feedback);
-    } else if (page_ == kMemoryPage) {
-        update_memory(input, feedback);
-    } else if (page_ == kConsolePage) {
-        // L2 the last two minutes, R2 the last hour.
-        const int to = input.is_pressed(Action::jump_next) ? 1 : input.is_pressed(Action::jump_prev) ? 0 : -1;
-        if (to >= 0 && (to == 1) != console_hour_) {
-            console_hour_ = to == 1;
-            feedback.play(Cue::tab);
-        } else if (to >= 0) {
-            feedback.play(Cue::error);
+        if (section_ == kGameLibrary && in_list_) {
+            if (!lib_.confirm_delete && !lib_.confirm_import && !lib_.confirm_update && !lib_.detail_open &&
+                !lib_.in_list && (input.is_pressed(Action::back) || input.nav == Direction::left)) {
+                in_list_ = false;
+                circle_back_.clear_pending();
+            } else {
+                update_library(input, feedback);
+            }
+        } else {
+            update_models(input, feedback);
         }
     } else if (page_ == kSettingsPage) {
-        update_settings(input, feedback);
+        if (settings_view_ == orbit_ui::SettingsSubView::Diagnostics) {
+            if (input.is_pressed(Action::back)) {
+                settings_view_ = orbit_ui::SettingsSubView::None;
+                circle_back_.clear_pending();
+            } else {
+                update_logs(input, feedback);
+            }
+        } else if (settings_view_ == orbit_ui::SettingsSubView::ConsoleMonitor) {
+            if (input.is_pressed(Action::back)) {
+                settings_view_ = orbit_ui::SettingsSubView::None;
+                circle_back_.clear_pending();
+            } else {
+                const int to = input.is_pressed(Action::jump_next) ? 1 : input.is_pressed(Action::jump_prev) ? 0 : -1;
+                if (to >= 0) {
+                    console_hour_ = (to == 1);
+                }
+            }
+        } else if (settings_view_ == orbit_ui::SettingsSubView::ApiReference) {
+            if (input.is_pressed(Action::back)) {
+                settings_view_ = orbit_ui::SettingsSubView::None;
+                circle_back_.clear_pending();
+            }
+        } else {
+            update_settings(input, feedback);
+        }
+        }
     }
     if (prompt_.is_open()) {
         prompt_.field.set_helper(
             input_mode_ == InputMode::keyboard_mouse
-                ? "Type on your keyboard or click keys  \xC2\xB7  Enter to send  \xC2\xB7  Esc to cancel"
+                ? "Type on your USB keyboard  \xC2\xB7  Enter to send  \xC2\xB7  Esc to cancel"
                 : "");
     }
     prompt_.update(dt);
 
-    // Where the highlight goes: a section or a row on Models, a row on Memory,
-    // a category or a row on Settings.
+    // Highlight position for Models, Memory (under Chat), and Settings rails/lists.
     float target = kListY;
     if (page_ == kModelsPage) {
-        int row = section_;
-        if (in_list_) {
-            const int cursor = section_ == kLocal ? local_cursor_ : section_ == kSuggested ? suggested_cursor_
-                             : section_ == kDownloads ? dl_cursor_ : market_files_ ? market_file_ : market_repo_;
-            const int count = section_ == kLocal ? (int) live_.models.size() : section_ == kSuggested ? kSuggestionCount
-                            : section_ == kDownloads ? (int) market_.downloads.size()
-                            : market_files_ && market_.open >= 0 && market_.open < (int) market_.repos.size()
-                                ? (int) market_.repos[(size_t) market_.open].files.size() : (int) market_.repos.size();
-            row = cursor - first_visible(cursor, count);
-            target = kListY + (section_ == kSearch ? 72.0f : 0.0f) + (float) row * kRowPitch;
+        if (section_ == kGameLibrary && in_list_) {
+            if (lib_.in_list && !lib_.detail_open) {
+                const int count = lib_.section == 0 ? (int) orbit_.library_games.size() : (int) orbit_.inbox_packs.size();
+                const int cursor = lib_.section == 0 ? lib_.game_cursor : lib_.inbox_cursor;
+                const int first = orbit_ui::LibraryCursorState::first_visible(cursor, count, kVisibleRows);
+                target = kListY + (lib_.section == 1 ? 64.0f : 0.0f) + (float) std::max(0, cursor - first) * kRowPitch;
+            } else if (lib_.detail_open) {
+                target = kListY + 356.0f + (float) lib_detail_action_ * 64.0f;
+            } else {
+                target = kListY + (float) lib_.section * kRailPitch;
+            }
         } else {
-            target = kListY + (float) row * kRailPitch;
+            int row = section_;
+            if (in_list_) {
+                const int cursor = section_ == kLocal ? local_cursor_ : section_ == kSuggested ? suggested_cursor_
+                                 : section_ == kDownloads ? dl_cursor_ : market_files_ ? market_file_ : market_repo_;
+                const int count = section_ == kLocal ? (int) live_.models.size() : section_ == kSuggested ? kSuggestionCount
+                                : section_ == kDownloads ? (int) market_.downloads.size()
+                                : market_files_ && market_.open >= 0 && market_.open < (int) market_.repos.size()
+                                    ? (int) market_.repos[(size_t) market_.open].files.size() : (int) market_.repos.size();
+                row = cursor - first_visible(cursor, count);
+                target = kListY + (section_ == kSearch ? 72.0f : 0.0f) + (float) row * kRowPitch;
+            } else {
+                target = kListY + (float) row * kRailPitch;
+            }
         }
-    } else if (page_ == kLibraryPage) {
-        if (lib_.in_list && !lib_.detail_open) {
-            const int count = lib_.section == 0 ? (int) orbit_.library_games.size() : (int) orbit_.inbox_packs.size();
-            const int cursor = lib_.section == 0 ? lib_.game_cursor : lib_.inbox_cursor;
-            const int first = orbit_ui::LibraryCursorState::first_visible(cursor, count, kVisibleRows);
-            target = kListY + (lib_.section == 1 ? 64.0f : 0.0f) + (float) std::max(0, cursor - first) * kRowPitch;
-        } else if (lib_.detail_open) {
-            target = kListY + 356.0f + (float) lib_detail_action_ * 64.0f;
-        } else {
-            target = kListY + (float) lib_.section * kRailPitch;
-        }
-    } else if (page_ == kMemoryPage) {
+    } else if (page_ == kChatPage && chat_view_ == orbit_ui::ChatSubView::Memory) {
         if (!mem_.in_list) {
             target = kListY + (float) mem_.section * kRailPitch;
         } else if (mem_.section == (int) orbit_ui::MemorySection::Overview) {
@@ -1074,8 +1183,8 @@ void Dashboard::update(const hui::InputFrame & raw, float dt, ui::Feedback & fee
             target = kListY + header_off + (float) std::max(0, mem_.cursor - first) * kRowPitch;
         }
     } else if (page_ == kSettingsPage) {
-        target = in_rows_ && setting_category_ != kDiagnostics ? kListY + (float) setting_row_ * kRowPitch
-                                                              : kListY + (float) setting_category_ * kRailPitch;
+        target = in_rows_ ? kListY + (float) setting_row_ * kRowPitch
+                          : kListY + (float) setting_category_ * kRailPitch;
     }
     if (age_ <= dt) {
         rows_y_.snap(target);
@@ -1095,61 +1204,98 @@ void Dashboard::update_home(const hui::InputFrame & input, ui::Feedback & feedba
         else if (input.nav == Direction::right) col = std::min(1, col + 1);
         else if (input.nav == Direction::up) row = std::max(0, row - 1);
         else if (input.nav == Direction::down) row = std::min(1, row + 1);
-        const int next = row * 2 + col;
-        if (next != home_tile_) {
-            home_tile_ = next;
-            feedback.play(Cue::focus);
-        } else if (!input.nav_repeat) {
-            feedback.play(Cue::error);
-        }
+        home_tile_ = row * 2 + col;
+        circle_back_.clear_pending();
     }
     if (input.is_pressed(Action::confirm)) {
-        if (kHomeTiles[home_tile_].page == kModelsPage) {
-            open_library();
-            feedback.play(Cue::select);
-        } else {
-            go_to(kHomeTiles[home_tile_].page, &feedback);
+        circle_back_.clear_pending();
+        switch (kHomeTiles[home_tile_].dest) {
+            case HomeDest::chat:    go_to(kChatPage, &feedback); break;
+            case HomeDest::models:  open_library(); break;
+            case HomeDest::memory:  open_memory_view(); break;
+            case HomeDest::library: open_game_library(); break;
         }
     } else if (input.is_pressed(Action::north)) {
         open_prompt(PromptTarget::chat, feedback);
+    } else if (input.is_pressed(Action::west)) {
+        // Quick toggle observation start/stop from Home.
+        if (orbit_.observation_state == orbit::ObservationState::Observing ||
+            orbit_.observation_state == orbit::ObservationState::Processing) {
+            request_ = { Request::orbit_obs_stop, "" };
+        } else {
+            request_ = { Request::orbit_obs_start, "" };
+        }
     }
 }
 
 void Dashboard::update_chat(const hui::InputFrame & input, ui::Feedback & feedback) {
+    const auto vs = orbit_.voice.state;
+    // Active/review voice states consume Circle locally so Back cancels/discards
+    // voice instead of navigating Home or exiting ORBIT.
+    if (vs == orbit::voice::VoiceUiState::ReviewTranscription) {
+        if (input.is_pressed(Action::back)) {
+            request_ = { Request::orbit_voice_discard, "" };
+        } else if (input.is_pressed(Action::confirm)) {
+            request_ = { Request::orbit_voice_submit, "" };
+            chat_scroll_ = 0;
+        } else if (input.is_pressed(Action::west)) {
+            open_prompt(PromptTarget::voice_review, feedback);
+        } else if (input.is_pressed(Action::jump_prev)) {
+            request_ = { Request::orbit_voice_tts_toggle, "" };
+        }
+        return;
+    }
+    if (vs == orbit::voice::VoiceUiState::Listening) {
+        if (input.is_pressed(Action::back)) {
+            request_ = { Request::orbit_voice_cancel, "" };
+        } else if (input.is_pressed(Action::jump_next) || input.is_pressed(Action::confirm)) {
+            request_ = { Request::orbit_voice_ptt_release, "" };
+        }
+        return;
+    }
+    if (vs == orbit::voice::VoiceUiState::Processing) {
+        if (input.is_pressed(Action::back)) {
+            request_ = { Request::orbit_voice_cancel, "" };
+        }
+        return;
+    }
+    if (vs == orbit::voice::VoiceUiState::Speaking) {
+        if (input.is_pressed(Action::back)) {
+            request_ = { Request::orbit_voice_tts_stop, "" };
+        } else if (input.is_pressed(Action::jump_prev)) {
+            request_ = { Request::orbit_voice_tts_toggle, "" };
+        }
+        return;
+    }
+
     if (input.nav == Direction::up) {
         const int max_scroll = std::max(0, (int) orbit_.visible_messages.size() * 4);
-        if (chat_scroll_ < max_scroll) {
-            chat_scroll_ = std::min(max_scroll, chat_scroll_ + 2);
-            feedback.play(Cue::focus);
-        } else if (!input.nav_repeat) {
-            feedback.play(Cue::error);
-        }
+        chat_scroll_ = std::min(max_scroll, chat_scroll_ + 2);
     } else if (input.nav == Direction::down) {
-        if (chat_scroll_ > 0) {
-            chat_scroll_ = std::max(0, chat_scroll_ - 2);
-            feedback.play(Cue::focus);
-        } else if (!input.nav_repeat) {
-            feedback.play(Cue::error);
-        }
+        chat_scroll_ = std::max(0, chat_scroll_ - 2);
     }
-    if (input.is_pressed(Action::confirm) || input.is_pressed(Action::north)) {
-        if (!orbit_.initialized || orbit_.busy) {
-            feedback.play(Cue::error);
-        } else {
+    if (input.is_pressed(Action::jump_next)) {
+        // Explicit Push-to-Talk trigger (edge-based; InputFrame exposes is_pressed only).
+        request_ = { Request::orbit_voice_ptt_start, "" };
+    } else if (input.is_pressed(Action::jump_prev)) {
+        request_ = { Request::orbit_voice_tts_toggle, "" };
+    } else if (input.is_pressed(Action::confirm)) {
+        if (orbit_.initialized && !orbit_.busy) {
             open_prompt(PromptTarget::chat, feedback);
         }
+    } else if (input.is_pressed(Action::north)) {
+        // Open Memory secondary screen directly from Chat.
+        open_memory_view();
     } else if (input.is_pressed(Action::west)) {
-        if (!orbit_.initialized || orbit_.busy) {
-            feedback.play(Cue::error);
-        } else {
+        if (orbit_.initialized && !orbit_.busy) {
             request_ = { Request::orbit_ask, kOrbitQuickPrompts[demo_++ % kOrbitQuickCount] };
             chat_scroll_ = 0;
-            feedback.play(Cue::select);
         }
     }
 }
 
 void Dashboard::update_library(const hui::InputFrame & input, ui::Feedback & feedback) {
+    (void) feedback;
     const int game_count = (int) orbit_.library_games.size();
     const int inbox_count = (int) orbit_.inbox_packs.size();
     lib_.clamp(game_count, inbox_count);
@@ -1165,10 +1311,8 @@ void Dashboard::update_library(const hui::InputFrame & input, ui::Feedback & fee
             request_ = { Request::orbit_lib_remove, g.game_id, 1, -1 };
             lib_.confirm_delete = false;
             lib_.detail_open = false;
-            feedback.play(Cue::select);
         } else if (input.is_pressed(Action::back)) {
             lib_.confirm_delete = false;
-            feedback.play(Cue::modal_close);
         }
         return;
     }
@@ -1181,11 +1325,9 @@ void Dashboard::update_library(const hui::InputFrame & input, ui::Feedback & fee
             request_ = { Request::orbit_lib_import, p.filename, allow_update, -1 };
             lib_.confirm_import = false;
             lib_.confirm_update = false;
-            feedback.play(Cue::select);
         } else if (input.is_pressed(Action::back)) {
             lib_.confirm_import = false;
             lib_.confirm_update = false;
-            feedback.play(Cue::modal_close);
         }
         return;
     }
@@ -1193,7 +1335,6 @@ void Dashboard::update_library(const hui::InputFrame & input, ui::Feedback & fee
     // Cancel active import with Triangle when in Inbox.
     if (import_active && lib_.section == 1 && input.is_pressed(Action::north)) {
         request_ = { Request::orbit_lib_cancel_import, "" };
-        feedback.play(Cue::select);
         return;
     }
 
@@ -1201,16 +1342,12 @@ void Dashboard::update_library(const hui::InputFrame & input, ui::Feedback & fee
     if (lib_.detail_open) {
         if (input.is_pressed(Action::back)) {
             lib_.detail_open = false;
-            feedback.play(Cue::back);
             return;
         }
         if (input.nav == Direction::up || input.nav == Direction::down) {
             const int next = std::clamp(lib_detail_action_ + (input.nav == Direction::down ? 1 : -1), 0, 3);
             if (next != lib_detail_action_) {
                 lib_detail_action_ = next;
-                feedback.play(Cue::focus);
-            } else if (!input.nav_repeat) {
-                feedback.play(Cue::error);
             }
         }
         if (input.is_pressed(Action::confirm) && game_count > 0) {
@@ -1221,16 +1358,12 @@ void Dashboard::update_library(const hui::InputFrame & input, ui::Feedback & fee
                 } else {
                     request_ = { Request::orbit_lib_activate, g.game_id };
                 }
-                feedback.play(Cue::select);
             } else if (lib_detail_action_ == 1) {
                 request_ = { Request::orbit_lib_rebuild_index, g.game_id };
-                feedback.play(Cue::select);
             } else if (lib_detail_action_ == 2) {
                 request_ = { Request::orbit_lib_inspect, g.game_id };
-                feedback.play(Cue::select);
             } else {
                 lib_.confirm_delete = true;
-                feedback.play(Cue::modal_open);
             }
         }
         return;
@@ -1239,40 +1372,28 @@ void Dashboard::update_library(const hui::InputFrame & input, ui::Feedback & fee
     // Refresh library / inbox with Square.
     if (input.is_pressed(Action::west)) {
         request_ = { Request::orbit_lib_refresh, "" };
-        feedback.play(Cue::select);
         return;
     }
 
     // Section rail focus (0 = Games, 1 = Inbox).
     if (!lib_.in_list) {
         if (input.nav == Direction::up || input.nav == Direction::down) {
-            const int prev = lib_.section;
             if (input.nav == Direction::up) lib_.move_up(game_count, inbox_count);
             else lib_.move_down(game_count, inbox_count);
-            feedback.play(lib_.section != prev ? Cue::focus : Cue::error);
         } else if (input.nav == Direction::right || input.is_pressed(Action::confirm)) {
             lib_.in_list = true;
-            feedback.play(Cue::select);
         }
         return;
     }
 
     if (input.is_pressed(Action::back) || input.nav == Direction::left) {
         lib_.go_back();
-        feedback.play(Cue::back);
         return;
     }
 
     if (input.nav == Direction::up || input.nav == Direction::down) {
-        const int prev = lib_.section == 0 ? lib_.game_cursor : lib_.inbox_cursor;
         if (input.nav == Direction::up) lib_.move_up(game_count, inbox_count);
         else lib_.move_down(game_count, inbox_count);
-        const int cur = lib_.section == 0 ? lib_.game_cursor : lib_.inbox_cursor;
-        if (cur != prev) {
-            feedback.play(Cue::focus);
-        } else if (!input.nav_repeat) {
-            feedback.play(Cue::error);
-        }
         return;
     }
 
@@ -1283,42 +1404,35 @@ void Dashboard::update_library(const hui::InputFrame & input, ui::Feedback & fee
             lib_.detail_open = true;
             lib_detail_action_ = 0;
             request_ = { Request::orbit_lib_inspect, g.game_id };
-            feedback.play(Cue::select);
         } else if (input.is_pressed(Action::north)) {
             if (g.is_active) {
                 request_ = { Request::orbit_lib_clear_active, "" };
             } else {
                 request_ = { Request::orbit_lib_activate, g.game_id };
             }
-            feedback.play(Cue::select);
         }
     } else {
         if (inbox_count <= 0) return;
         const auto & p = orbit_.inbox_packs[(size_t) lib_.inbox_cursor];
         if (input.is_pressed(Action::confirm)) {
             if (import_active) {
-                feedback.play(Cue::error);
                 return;
             }
             const auto & v = orbit_.inbox_validation;
             if (v.has_result && v.filename == p.filename) {
                 if (v.status == orbit::ps5::InboxPackStatus::Valid) {
                     lib_.confirm_import = true;
-                    feedback.play(Cue::modal_open);
                     return;
                 }
                 if (v.status == orbit::ps5::InboxPackStatus::UpdateAvailable) {
                     lib_.confirm_update = true;
-                    feedback.play(Cue::modal_open);
                     return;
                 }
                 if (v.status == orbit::ps5::InboxPackStatus::DuplicatePack) {
-                    feedback.play(Cue::error);
                     return;
                 }
             }
             request_ = { Request::orbit_lib_validate, p.filename };
-            feedback.play(Cue::select);
         }
     }
 }
@@ -1359,7 +1473,6 @@ void Dashboard::update_memory(const hui::InputFrame & input, ui::Feedback & feed
     if (mem_.op_in_progress) {
         if (input.is_pressed(Action::confirm) || input.is_pressed(Action::west) ||
             input.is_pressed(Action::north)) {
-            feedback.play(Cue::error);
         }
         return;
     }
@@ -1372,7 +1485,6 @@ void Dashboard::update_memory(const hui::InputFrame & input, ui::Feedback & feed
     if (mem_.confirm_delete) {
         if (input.is_pressed(Action::back)) {
             mem_.clear_confirm();
-            feedback.play(Cue::modal_close);
             return;
         }
         if (input.is_pressed(Action::confirm)) {
@@ -1381,25 +1493,20 @@ void Dashboard::update_memory(const hui::InputFrame & input, ui::Feedback & feed
                 case orbit_ui::MemoryDeleteTargetKind::GameRecord:
                     request_ = { Request::orbit_mem_delete_record, mem_.confirm_target_id,
                                  (int) mem_.confirm_scope, 1, mem_.confirm_game_id };
-                    feedback.play(Cue::select);
                     break;
                 case orbit_ui::MemoryDeleteTargetKind::EpisodicSummary:
                     request_ = { Request::orbit_mem_delete_summary, mem_.confirm_target_id, 1, -1,
                                  mem_.confirm_conversation_id };
-                    feedback.play(Cue::select);
                     break;
                 case orbit_ui::MemoryDeleteTargetKind::EpisodicMessage:
                     request_ = { Request::orbit_mem_delete_message, mem_.confirm_target_id, 1, -1,
                                  mem_.confirm_conversation_id };
-                    feedback.play(Cue::select);
                     break;
                 case orbit_ui::MemoryDeleteTargetKind::ConversationUnsupported:
                     request_ = { Request::orbit_mem_delete_conversation_unavailable,
                                  mem_.confirm_conversation_id, 0, -1, "" };
-                    feedback.play(Cue::error);
                     break;
                 default:
-                    feedback.play(Cue::error);
                     break;
             }
             mem_.clear_confirm();
@@ -1412,7 +1519,6 @@ void Dashboard::update_memory(const hui::InputFrame & input, ui::Feedback & feed
     if (mem_.detail_open) {
         if (input.is_pressed(Action::back)) {
             mem_.detail_open = false;
-            feedback.play(Cue::back);
             return;
         }
         const int max_act =
@@ -1425,9 +1531,6 @@ void Dashboard::update_memory(const hui::InputFrame & input, ui::Feedback & feed
             const int next = std::clamp(mem_detail_action_ + (input.nav == Direction::down ? 1 : -1), 0, max_act);
             if (next != mem_detail_action_) {
                 mem_detail_action_ = next;
-                feedback.play(Cue::focus);
-            } else if (!input.nav_repeat) {
-                feedback.play(Cue::error);
             }
             return;
         }
@@ -1442,7 +1545,6 @@ void Dashboard::update_memory(const hui::InputFrame & input, ui::Feedback & feed
                     open_prompt(PromptTarget::memory_edit, feedback);
                 } else if (mem_detail_action_ == 1) {
                     request_ = { Request::orbit_mem_pin, r.id, (int) r.scope, r.pinned ? 0 : 1, r.game_id };
-                    feedback.play(Cue::select);
                 } else if (mem_detail_action_ == 2) {
                     open_prompt(PromptTarget::memory, feedback);
                 } else {
@@ -1451,7 +1553,6 @@ void Dashboard::update_memory(const hui::InputFrame & input, ui::Feedback & feed
                                           : orbit_ui::MemoryDeleteTargetKind::GeneralRecord;
                     mem_.begin_confirm(kind, r.id, r.scope, r.game_id, r.conversation_id,
                                        orbit_ui::single_line_preview(r.text, 72));
-                    feedback.play(Cue::modal_open);
                 }
             } else if (mem_.section == (int) orbit_ui::MemorySection::Episodic &&
                        mem_.episodic_tab == (int) orbit_ui::EpisodicSubTab::Summaries &&
@@ -1461,16 +1562,13 @@ void Dashboard::update_memory(const hui::InputFrame & input, ui::Feedback & feed
                     mem_.begin_confirm(orbit_ui::MemoryDeleteTargetKind::EpisodicSummary, s.id,
                                        orbit::MemoryScope::Episodic, s.game_id, s.conversation_id,
                                        orbit_ui::single_line_preview(s.text, 72));
-                    feedback.play(Cue::modal_open);
                 } else if (mem_detail_action_ == 1) {
                     if (mem_.cycle_summary_filter(1)) request_memory_refresh();
                     mem_.detail_open = false;
-                    feedback.play(Cue::tab);
                 } else {
                     mem_.begin_confirm(orbit_ui::MemoryDeleteTargetKind::ConversationUnsupported, "",
                                        orbit::MemoryScope::Episodic, "", s.conversation_id,
                                        "Conversation: " + s.conversation_id);
-                    feedback.play(Cue::modal_open);
                 }
             } else if (mem_.section == (int) orbit_ui::MemorySection::Episodic &&
                        mem_.cursor < (int) mem_episodic_page_.items.size()) {
@@ -1479,12 +1577,10 @@ void Dashboard::update_memory(const hui::InputFrame & input, ui::Feedback & feed
                     mem_.begin_confirm(orbit_ui::MemoryDeleteTargetKind::EpisodicMessage, m.message_id,
                                        orbit::MemoryScope::Episodic, m.game_id, m.conversation_id,
                                        orbit_ui::single_line_preview(m.content, 72));
-                    feedback.play(Cue::modal_open);
                 } else {
                     mem_.begin_confirm(orbit_ui::MemoryDeleteTargetKind::ConversationUnsupported, "",
                                        orbit::MemoryScope::Episodic, "", m.conversation_id,
                                        "Conversation: " + m.conversation_id);
-                    feedback.play(Cue::modal_open);
                 }
             }
         }
@@ -1501,20 +1597,14 @@ void Dashboard::update_memory(const hui::InputFrame & input, ui::Feedback & feed
                 mem_.search_active = false;
                 mem_.search_query.clear();
                 request_memory_refresh();
-                feedback.play(Cue::focus);
-            } else if (!input.nav_repeat) {
-                feedback.play(Cue::error);
             }
         } else if (input.nav == Direction::right || input.is_pressed(Action::confirm)) {
             mem_.in_list = true;
             request_memory_refresh();
-            feedback.play(Cue::select);
         } else if (input.is_pressed(Action::west)) {
-            if (!orbit_.initialized) feedback.play(Cue::error);
-            else open_prompt(PromptTarget::memory, feedback);
+            if (orbit_.initialized) open_prompt(PromptTarget::memory, feedback);
         } else if (input.is_pressed(Action::north)) {
-            if (!orbit_.initialized) feedback.play(Cue::error);
-            else open_prompt(PromptTarget::memory_search, feedback);
+            if (orbit_.initialized) open_prompt(PromptTarget::memory_search, feedback);
         }
         return;
     }
@@ -1529,9 +1619,6 @@ void Dashboard::update_memory(const hui::InputFrame & input, ui::Feedback & feed
         }
         if (mem_.cycle_subtab(delta)) {
             request_memory_refresh();
-            feedback.play(Cue::tab);
-        } else {
-            feedback.play(Cue::error);
         }
         return;
     }
@@ -1541,7 +1628,6 @@ void Dashboard::update_memory(const hui::InputFrame & input, ui::Feedback & feed
         const bool was_search = mem_.search_active;
         if (mem_.go_back()) {
             if (was_search) request_memory_refresh();
-            feedback.play(Cue::back);
         }
         return;
     }
@@ -1550,20 +1636,16 @@ void Dashboard::update_memory(const hui::InputFrame & input, ui::Feedback & feed
     if (mem_.section == (int) orbit_ui::MemorySection::Overview) {
         if (input.nav == Direction::left) {
             mem_.in_list = false;
-            feedback.play(Cue::back);
         } else if (input.nav == Direction::up || input.nav == Direction::down) {
             mem_overview_action_ = (mem_overview_action_ == 0) ? 1 : 0;
-            feedback.play(Cue::focus);
         } else if (input.is_pressed(Action::confirm)) {
             if (mem_overview_action_ == 0) {
                 request_ = { Request::orbit_mem_consolidate, "" };
             } else {
                 request_memory_refresh();
             }
-            feedback.play(Cue::select);
         } else if (input.is_pressed(Action::west)) {
             request_memory_refresh();
-            feedback.play(Cue::select);
         } else if (input.is_pressed(Action::north)) {
             open_prompt(PromptTarget::memory_search, feedback);
         }
@@ -1574,38 +1656,29 @@ void Dashboard::update_memory(const hui::InputFrame & input, ui::Feedback & feed
     if (mem_.section == (int) orbit_ui::MemorySection::Diagnostics) {
         if (input.nav == Direction::left) {
             mem_.in_list = false;
-            feedback.play(Cue::back);
         } else if (input.is_pressed(Action::west) || input.is_pressed(Action::confirm)) {
             request_memory_refresh();
-            feedback.play(Cue::select);
         }
         return;
     }
 
     // Personal / Episodic / Search list navigation and bounded pagination.
     if (input.nav == Direction::up || input.nav == Direction::down) {
-        const int prev = mem_.cursor;
         if (input.nav == Direction::up) mem_.move_up(count);
         else mem_.move_down(count);
-        feedback.play(mem_.cursor != prev ? Cue::focus : Cue::error);
         return;
     }
     if (input.nav == Direction::left) {
         if (mem_.prev_page()) {
             request_memory_refresh();
-            feedback.play(Cue::tab);
         } else {
             mem_.in_list = false;
-            feedback.play(Cue::back);
         }
         return;
     }
     if (input.nav == Direction::right) {
         if (!mem_.search_active && mem_.next_page(total)) {
             request_memory_refresh();
-            feedback.play(Cue::tab);
-        } else if (!input.nav_repeat) {
-            feedback.play(Cue::error);
         }
         return;
     }
@@ -1617,7 +1690,6 @@ void Dashboard::update_memory(const hui::InputFrame & input, ui::Feedback & feed
             mem_.search_active = false;
             mem_.search_query.clear();
             request_memory_refresh();
-            feedback.play(Cue::back);
         }
         return;
     }
@@ -1626,11 +1698,9 @@ void Dashboard::update_memory(const hui::InputFrame & input, ui::Feedback & feed
         if (input.is_pressed(Action::confirm) && count > 0) {
             mem_.detail_open = true;
             mem_detail_action_ = 0;
-            feedback.play(Cue::select);
         } else if (input.is_pressed(Action::north) && count > 0) {
             const auto & r = mem_personal_page_.items[(size_t) mem_.cursor];
             request_ = { Request::orbit_mem_pin, r.id, (int) r.scope, r.pinned ? 0 : 1, r.game_id };
-            feedback.play(Cue::select);
         } else if (input.is_pressed(Action::west)) {
             if (count > 0) {
                 const auto & r = mem_personal_page_.items[(size_t) mem_.cursor];
@@ -1639,7 +1709,6 @@ void Dashboard::update_memory(const hui::InputFrame & input, ui::Feedback & feed
                                       : orbit_ui::MemoryDeleteTargetKind::GeneralRecord;
                 mem_.begin_confirm(kind, r.id, r.scope, r.game_id, r.conversation_id,
                                    orbit_ui::single_line_preview(r.text, 72));
-                feedback.play(Cue::modal_open);
             } else {
                 open_prompt(PromptTarget::memory, feedback);
             }
@@ -1649,27 +1718,23 @@ void Dashboard::update_memory(const hui::InputFrame & input, ui::Feedback & feed
             mem_.episodic_tab == (int) orbit_ui::EpisodicSubTab::Summaries) {
             if (mem_.cycle_summary_filter(1)) {
                 request_memory_refresh();
-                feedback.play(Cue::tab);
             }
         } else if (input.is_pressed(Action::north)) {
             open_prompt(PromptTarget::memory_search, feedback);
         } else if (input.is_pressed(Action::confirm) && count > 0) {
             mem_.detail_open = true;
             mem_detail_action_ = 0;
-            feedback.play(Cue::select);
         } else if (input.is_pressed(Action::west) && count > 0) {
             if (mem_.episodic_tab == (int) orbit_ui::EpisodicSubTab::Summaries) {
                 const auto & s = mem_summaries_page_.items[(size_t) mem_.cursor];
                 mem_.begin_confirm(orbit_ui::MemoryDeleteTargetKind::EpisodicSummary, s.id,
                                    orbit::MemoryScope::Episodic, s.game_id, s.conversation_id,
                                    orbit_ui::single_line_preview(s.text, 72));
-                feedback.play(Cue::modal_open);
             } else {
                 const auto & m = mem_episodic_page_.items[(size_t) mem_.cursor];
                 mem_.begin_confirm(orbit_ui::MemoryDeleteTargetKind::EpisodicMessage, m.message_id,
                                    orbit::MemoryScope::Episodic, m.game_id, m.conversation_id,
                                    orbit_ui::single_line_preview(m.content, 72));
-                feedback.play(Cue::modal_open);
             }
         }
     }
@@ -1685,33 +1750,35 @@ void Dashboard::update_models(const hui::InputFrame & input, ui::Feedback & feed
             const int next = section_ + (input.nav == Direction::down ? 1 : -1);
             if (next >= 0 && next < kSections) {
                 section_ = next;
-                feedback.play(Cue::focus);
                 if (section_ == kSearch && !market_searched_) {
                     market_searched_ = true;
                     request_ = { Request::market_search, "" };
+                } else if (section_ == kGameLibrary) {
+                    request_ = { Request::orbit_lib_refresh, "" };
                 }
-            } else if (!input.nav_repeat) {
-                feedback.play(Cue::error);
             }
         }
         if (input.nav == Direction::right || input.is_pressed(Action::confirm)) {
             in_list_ = true;
-            feedback.play(Cue::select);
+            if (section_ == kGameLibrary) {
+                lib_.in_list = false;
+                request_ = { Request::orbit_lib_refresh, "" };
+            }
         }
         return;
     }
     // Left from a list's top level, or Circle there, goes back to the sections.
-    const bool top = !(section_ == kSearch && market_files_);
+    const bool top = !(section_ == kSearch && market_files_) && section_ != kGameLibrary;
     if (top && (input.nav == Direction::left || input.is_pressed(Action::back))) {
         in_list_ = false;
         dl_confirm_ = -1;
-        feedback.play(Cue::back);
         return;
     }
     switch (section_) {
         case kLocal: update_local(input, feedback); break;
         case kSuggested: update_suggested(input, feedback); break;
         case kSearch: update_market(input, feedback); break;
+        case kGameLibrary: update_library(input, feedback); break;
         default: update_downloads(input, feedback); break;
     }
 }
@@ -1720,17 +1787,14 @@ namespace {
 
 // Up and down through a list: true when the cursor moved.
 bool walk(const hui::InputFrame & input, int & cursor, int count, ui::Feedback & feedback) {
+    (void) feedback;
     if (input.nav != Direction::up && input.nav != Direction::down) {
         return false;
     }
     const int next = cursor + (input.nav == Direction::down ? 1 : -1);
     if (next >= 0 && next < count) {
         cursor = next;
-        feedback.play(Cue::focus);
         return true;
-    }
-    if (!input.nav_repeat) {
-        feedback.play(Cue::error);
     }
     return false;
 }
@@ -1745,12 +1809,8 @@ void Dashboard::update_local(const hui::InputFrame & input, ui::Feedback & feedb
         const ModelRow & m = live_.models[(size_t) local_cursor_];
         if (m.current) {
             request_ = { Request::unload, m.file };
-            feedback.play(Cue::select);
         } else if (m.fits) {
             request_ = { Request::load, m.file };
-            feedback.play(Cue::launch);
-        } else {
-            feedback.play(Cue::error);
         }
     }
 }
@@ -1763,23 +1823,19 @@ void Dashboard::update_suggested(const hui::InputFrame & input, ui::Feedback & f
         for (const auto & m : live_.models) {
             here = here || m.label + ".gguf" == local_name(s.model);
         }
-        if (here) {
-            feedback.play(Cue::error);
-        } else {
+        if (!here) {
             request_ = { Request::suggested_download, settings_.download_dir, suggested_cursor_ };
-            feedback.play(Cue::select);
         }
     }
 }
 
 // After the space check: ask about a loaded model first, or start.
 void Dashboard::start_download(ui::Feedback & feedback) {
+    (void) feedback;
     if (!live_.model_label.empty() && live_.free_gib < 2.0) {
         market_confirm_ = true;  // a model holds the memory: ask first
-        feedback.play(Cue::modal_open);
     } else {
         request_ = { Request::market_download, market_dir_, market_.open, market_file_ };
-        feedback.play(Cue::select);
     }
 }
 
@@ -1791,7 +1847,6 @@ void Dashboard::update_market(const hui::InputFrame & input, ui::Feedback & feed
             start_download(feedback);
         } else if (input.is_pressed(Action::back)) {
             market_space_ = false;
-            feedback.play(Cue::modal_close);
         }
         return;
     }
@@ -1800,14 +1855,11 @@ void Dashboard::update_market(const hui::InputFrame & input, ui::Feedback & feed
         if (input.is_pressed(Action::north)) {
             request_ = { Request::market_download_unload, market_dir_, market_.open, market_file_ };
             market_confirm_ = false;
-            feedback.play(Cue::select);
         } else if (input.is_pressed(Action::confirm)) {
             request_ = { Request::market_download, market_dir_, market_.open, market_file_ };
             market_confirm_ = false;
-            feedback.play(Cue::select);
         } else if (input.is_pressed(Action::back)) {
             market_confirm_ = false;
-            feedback.play(Cue::modal_close);
         }
         return;
     }
@@ -1819,9 +1871,6 @@ void Dashboard::update_market(const hui::InputFrame & input, ui::Feedback & feed
             market_repo_ = 0;
             market_files_ = false;
             request_ = { Request::market_search, next == 0 ? std::string() : std::string(kMarketChips[next]) };
-            feedback.play(Cue::tab);
-        } else {
-            feedback.play(Cue::error);
         }
         return;
     }
@@ -1837,7 +1886,6 @@ void Dashboard::update_market(const hui::InputFrame & input, ui::Feedback & feed
             request_ = { Request::market_open, "", cursor, -1 };
             market_files_ = true;
             market_file_ = 0;
-            feedback.play(Cue::select);
         } else if (market_files_ && open && cursor < files) {
             const MarketFile & f = open->files[(size_t) cursor];
             const double need = (f.total_bytes ? f.total_bytes : f.bytes) / 1073741824.0 + 1.0;  // and 1 GiB spare, as Market::download wants
@@ -1851,14 +1899,13 @@ void Dashboard::update_market(const hui::InputFrame & input, ui::Feedback & feed
                 }
             }
             market_dir_.clear();
-            if (f.fits == 0) {
-                feedback.play(Cue::error);  // too big
-            } else if (!to || (to->total > 0 && to->free < need)) {  // unknown space (no exporter) does not block
-                market_space_ = true;
-                market_dir_ = other ? other->models : "";
-                feedback.play(Cue::modal_open);
-            } else {
-                start_download(feedback);
+            if (f.fits != 0) {
+                if (!to || (to->total > 0 && to->free < need)) {  // unknown space (no exporter) does not block
+                    market_space_ = true;
+                    market_dir_ = other ? other->models : "";
+                } else {
+                    start_download(feedback);
+                }
             }
         }
     }
@@ -1867,14 +1914,10 @@ void Dashboard::update_market(const hui::InputFrame & input, ui::Feedback & feed
         const MarketFile & f = open->files[(size_t) cursor];
         if (f.fits == -1 || f.fits == -2) {
             request_ = { Request::market_plan, "", market_.open, cursor };
-            feedback.play(Cue::select);
-        } else {
-            feedback.play(Cue::error);  // checked already
         }
     }
     if (input.is_pressed(Action::back) && market_files_) {
         market_files_ = false;
-        feedback.play(Cue::back);
     }
     // The first file of a freshly opened repository gets planned too.
     if (request_.kind == Request::none && market_files_ && files > 0 && market_file_ == 0 && open->files[0].fits == -1 &&
@@ -1896,12 +1939,8 @@ void Dashboard::update_downloads(const hui::InputFrame & input, ui::Feedback & f
     if (input.is_pressed(Action::confirm)) {
         if (d.state == DownloadState::running || d.state == DownloadState::retrying || d.state == DownloadState::queued) {
             request_ = { Request::download_pause, "", dl_cursor_ };
-            feedback.play(Cue::select);
         } else if (d.state == DownloadState::paused || d.state == DownloadState::failed) {
             request_ = { Request::download_resume, "", dl_cursor_ };
-            feedback.play(Cue::select);
-        } else {
-            feedback.play(Cue::error);
         }
     }
     // Square: a finished one leaves the list; any other is cancelled and its
@@ -1910,10 +1949,8 @@ void Dashboard::update_downloads(const hui::InputFrame & input, ui::Feedback & f
         if (d.state == DownloadState::done || dl_confirm_ == dl_cursor_) {
             request_ = { Request::download_remove, "", dl_cursor_ };
             dl_confirm_ = -1;
-            feedback.play(Cue::select);
         } else {
             dl_confirm_ = dl_cursor_;
-            feedback.play(Cue::modal_open);
         }
     }
 }
@@ -1928,10 +1965,8 @@ void Dashboard::update_settings(const hui::InputFrame & input, ui::Feedback & fe
         if (input.is_pressed(Action::confirm)) {
             report_dialog_ = false;
             request_ = { Request::debug_report, "" };
-            feedback.play(Cue::select);
         } else if (input.is_pressed(Action::back)) {
             report_dialog_ = false;
-            feedback.play(Cue::modal_close);
         }
         return;
     }
@@ -1942,24 +1977,15 @@ void Dashboard::update_settings(const hui::InputFrame & input, ui::Feedback & fe
                 setting_category_ = next;
                 setting_row_ = 0;
                 log_scroll_ = 0;
-                feedback.play(Cue::focus);
-            } else if (!input.nav_repeat) {
-                feedback.play(Cue::error);
             }
         }
         if (input.nav == Direction::right || input.is_pressed(Action::confirm)) {
             in_rows_ = true;
-            feedback.play(Cue::select);
         }
         return;
     }
     if (input.is_pressed(Action::back) || input.nav == Direction::left) {
         in_rows_ = false;
-        feedback.play(Cue::back);
-        return;
-    }
-    if (setting_category_ == kDiagnostics) {
-        update_logs(input, feedback);
         return;
     }
     const SettingCategory & c = kCategories[setting_category_];
@@ -1969,52 +1995,48 @@ void Dashboard::update_settings(const hui::InputFrame & input, ui::Feedback & fe
         return;
     }
     if (is_info(id)) {
-        feedback.play(Cue::error);
         return;
     }
-    // Cross does what the row is: clears, flips a switch, or opens its choices.
-    if (id == Setting::obs_start) {
+    // Cross runs secondary screens, clears, flips switches, or opens choices.
+    if (id == Setting::open_api) {
+        settings_view_ = orbit_ui::SettingsSubView::ApiReference;
+        circle_back_.clear_pending();
+    } else if (id == Setting::open_console) {
+        settings_view_ = orbit_ui::SettingsSubView::ConsoleMonitor;
+        circle_back_.clear_pending();
+    } else if (id == Setting::open_diagnostics) {
+        settings_view_ = orbit_ui::SettingsSubView::Diagnostics;
+        log_scroll_ = 0;
+        circle_back_.clear_pending();
+    } else if (id == Setting::obs_start) {
         request_ = { Request::orbit_obs_start, "" };
-        feedback.play(Cue::select);
     } else if (id == Setting::obs_pause_resume) {
         if (orbit_.observation_state == orbit::ObservationState::Paused) {
             request_ = { Request::orbit_obs_resume, "" };
         } else if (orbit_.observation_state != orbit::ObservationState::Disabled) {
             request_ = { Request::orbit_obs_pause, "" };
-        } else {
-            feedback.play(Cue::error);
-            return;
         }
-        feedback.play(Cue::select);
     } else if (id == Setting::obs_stop) {
         request_ = { Request::orbit_obs_stop, "" };
-        feedback.play(Cue::select);
     } else if (id == Setting::clear_scratch) {
         request_ = { Request::clear_scratch, "" };
-        feedback.play(Cue::select);
     } else if (id == Setting::storage) {
-        if (full_storage_) {
-            feedback.play(Cue::error);  // nothing to choose
-        } else {
+        if (!full_storage_) {
             storage_dialog_ = true;
             storage_howto_ = false;
-            feedback.play(Cue::modal_open);
         }
     } else if (id == Setting::debug_report) {
-        if (report_busy_) {
-            feedback.play(Cue::error);  // one is being written
-        } else if (!settings_.report_explained) {
-            report_dialog_ = true;
-            feedback.play(Cue::modal_open);
-        } else {
-            request_ = { Request::debug_report, "" };
-            feedback.play(Cue::select);
+        if (!report_busy_) {
+            if (!settings_.report_explained) {
+                report_dialog_ = true;
+            } else {
+                request_ = { Request::debug_report, "" };
+            }
         }
     } else if (is_toggle(id)) {
         bool & on = toggle_ref(settings_, id);
         on = !on;
         request_ = { Request::settings, "" };
-        feedback.play(Cue::toggle);
     } else {
         const auto all = choices_of(settings_, id, live_.models, live_.drives, orbit_);
         picker_ = true;
@@ -2022,7 +2044,6 @@ void Dashboard::update_settings(const hui::InputFrame & input, ui::Feedback & fe
         for (int i = 0; i < (int) all.size(); ++i) {
             picker_cursor_ = all[(size_t) i].current ? i : picker_cursor_;
         }
-        feedback.play(Cue::modal_open);
     }
 }
 
@@ -2043,38 +2064,28 @@ void Dashboard::update_picker(const hui::InputFrame & input, ui::Feedback & feed
             request_ = { Request::settings, "" };
         }
         picker_ = false;
-        feedback.play(Cue::select);
     } else if (input.is_pressed(Action::back)) {
         picker_ = false;
-        feedback.play(Cue::modal_close);
     }
 }
 
 void Dashboard::update_logs(const hui::InputFrame & input, ui::Feedback & feedback) {
+    (void) feedback;
     const int most = std::max(0, (int) log_view().size() - kLogLines);
     if (input.nav == Direction::up || input.nav == Direction::down) {
-        const int next = std::clamp(log_scroll_ + (input.nav == Direction::up ? 3 : -3), 0, most);
-        if (next != log_scroll_) {
-            log_scroll_ = next;
-            feedback.play(Cue::focus);
-        } else if (!input.nav_repeat) {
-            feedback.play(Cue::error);
-        }
+        log_scroll_ = std::clamp(log_scroll_ + (input.nav == Direction::up ? 3 : -3), 0, most);
     }
     if (input.is_pressed(Action::west)) {
         log_llama_ = !log_llama_;
         log_scroll_ = 0;
-        feedback.play(Cue::tab);
     }
     if (input.is_pressed(Action::north)) {
         log_errors_ = !log_errors_;
         refilter_logs();
         log_scroll_ = 0;
-        feedback.play(Cue::toggle);
     }
     if (input.is_pressed(Action::confirm)) {
         log_scroll_ = 0;  // back to the newest
-        feedback.play(Cue::select);
     }
 }
 
@@ -2093,13 +2104,16 @@ void Dashboard::draw(DashboardFrame & frame) const {
     scene.push_opacity(in);
     switch (page_) {
         case kHomePage: draw_home(scene); break;
-        case kChatPage: draw_chat(scene); break;
-        case kLibraryPage: draw_library(scene); break;
+        case kChatPage:
+            if (chat_view_ == orbit_ui::ChatSubView::Memory) draw_memory(scene);
+            else draw_chat(scene);
+            break;
         case kModelsPage: draw_models(scene); break;
-        case kMemoryPage: draw_memory(scene); break;
-        case kApiPage: draw_api(scene); break;
-        case kConsolePage: draw_console(scene); break;
-        default: draw_settings(scene); break;
+        default:
+            if (settings_view_ == orbit_ui::SettingsSubView::ApiReference) draw_api(scene);
+            else if (settings_view_ == orbit_ui::SettingsSubView::ConsoleMonitor) draw_console(scene);
+            else draw_settings(scene);
+            break;
     }
     scene.pop_opacity();
     scene.pop_transform();
@@ -2174,7 +2188,7 @@ void Dashboard::draw_dock(gfx::DrawList & l) const {
 }
 
 std::vector<Dashboard::ActionHint> Dashboard::current_hints() const {
-    if (market_confirm_ || market_space_ || report_dialog_ || storage_dialog_ ||
+    if (exit_dialog_ || market_confirm_ || market_space_ || report_dialog_ || storage_dialog_ ||
         lib_.confirm_delete || lib_.confirm_import || lib_.confirm_update ||
         mem_.confirm_delete || prompt_.visible()) {
         return {};
@@ -2184,16 +2198,39 @@ std::vector<Dashboard::ActionHint> Dashboard::current_hints() const {
         h = { { { ui::Button::circle, "Cancel" }, Action::back },
               { { ui::Button::cross, "Choose" }, Action::confirm } };
     } else if (page_ == kHomePage) {
-        h = { { { ui::Button::l1, "Pages", ui::Button::r1 }, Action::page_next },
+        h = { { { ui::Button::l1, "Tabs", ui::Button::r1 }, Action::page_next },
               { { ui::Button::dpad, "Select" }, Action::count },
+              { { ui::Button::square,
+                  (orbit_.observation_state == orbit::ObservationState::Observing ||
+                   orbit_.observation_state == orbit::ObservationState::Processing)
+                      ? "Stop obs"
+                      : "Start obs" },
+                Action::west },
               { { ui::Button::triangle, "Ask ORBIT" }, Action::north },
               { { ui::Button::cross, "Open" }, Action::confirm } };
-    } else if (page_ == kChatPage) {
-        h = { { { ui::Button::l1, "Pages", ui::Button::r1 }, Action::page_next },
-              { { ui::Button::dpad, "Scroll" }, Action::count },
-              { { ui::Button::square, "Quick ask" }, Action::west },
-              { { ui::Button::cross, "Message" }, Action::confirm } };
-    } else if (page_ == kLibraryPage) {
+    } else if (page_ == kChatPage && chat_view_ == orbit_ui::ChatSubView::Conversation) {
+        const auto vs = orbit_.voice.state;
+        if (vs == orbit::voice::VoiceUiState::ReviewTranscription) {
+            h = { { { ui::Button::circle, "Discard" }, Action::back },
+                  { { ui::Button::square, "Edit" }, Action::west },
+                  { { ui::Button::cross, "Send" }, Action::confirm } };
+        } else if (vs == orbit::voice::VoiceUiState::Listening) {
+            h = { { { ui::Button::circle, "Cancel" }, Action::back },
+                  { { ui::Button::r2, "Finish" }, Action::jump_next } };
+        } else if (vs == orbit::voice::VoiceUiState::Processing) {
+            h = { { { ui::Button::circle, "Cancel" }, Action::back } };
+        } else if (vs == orbit::voice::VoiceUiState::Speaking) {
+            h = { { { ui::Button::circle, "Stop speech" }, Action::back },
+                  { { ui::Button::l2, "TTS Off" }, Action::jump_prev } };
+        } else {
+            h = { { { ui::Button::l1, "Tabs", ui::Button::r1 }, Action::page_next },
+                  { { ui::Button::l2, orbit_.voice.voice_output_enabled ? "TTS Off" : "TTS On" }, Action::jump_prev },
+                  { { ui::Button::r2, "PTT" }, Action::jump_next },
+                  { { ui::Button::triangle, "Memory" }, Action::north },
+                  { { ui::Button::square, "Quick ask" }, Action::west },
+                  { { ui::Button::cross, "Message" }, Action::confirm } };
+        }
+    } else if (page_ == kModelsPage && section_ == kGameLibrary && in_list_) {
         const bool import_active = orbit_.knowledge_import.phase == orbit::ps5::KnowledgeImportUiPhase::Importing ||
                                    orbit_.knowledge_import.phase == orbit::ps5::KnowledgeImportUiPhase::Validating;
         if (lib_.detail_open) {
@@ -2201,7 +2238,7 @@ std::vector<Dashboard::ActionHint> Dashboard::current_hints() const {
                   { { ui::Button::dpad, "Select" }, Action::count },
                   { { ui::Button::cross, "Run" }, Action::confirm } };
         } else if (!lib_.in_list) {
-            h = { { { ui::Button::l1, "Pages", ui::Button::r1 }, Action::page_next },
+            h = { { { ui::Button::circle, "Back" }, Action::back },
                   { { ui::Button::square, "Refresh" }, Action::west },
                   { { ui::Button::cross, "Open" }, Action::confirm } };
         } else if (lib_.section == 0) {
@@ -2220,7 +2257,7 @@ std::vector<Dashboard::ActionHint> Dashboard::current_hints() const {
                 h.push_back({ { ui::Button::triangle, "Cancel import" }, Action::north });
             } else if (!orbit_.inbox_packs.empty()) {
                 const auto & p = orbit_.inbox_packs[(size_t) std::clamp(lib_.inbox_cursor, 0,
-                                     (int) orbit_.inbox_packs.size() - 1)];
+                                    (int) orbit_.inbox_packs.size() - 1)];
                 const auto & v = orbit_.inbox_validation;
                 const char * lbl = (v.has_result && v.filename == p.filename &&
                                     v.status == orbit::ps5::InboxPackStatus::Valid) ? "Import"
@@ -2230,13 +2267,13 @@ std::vector<Dashboard::ActionHint> Dashboard::current_hints() const {
                 h.push_back({ { ui::Button::cross, lbl }, Action::confirm });
             }
         }
-    } else if (page_ == kMemoryPage) {
+    } else if (page_ == kChatPage && chat_view_ == orbit_ui::ChatSubView::Memory) {
         if (mem_.detail_open) {
             h = { { { ui::Button::circle, "Back" }, Action::back },
                   { { ui::Button::dpad, "Select" }, Action::count },
                   { { ui::Button::cross, "Run" }, Action::confirm } };
         } else if (!mem_.in_list) {
-            h = { { { ui::Button::l1, "Pages", ui::Button::r1 }, Action::page_next },
+            h = { { { ui::Button::circle, "Chat" }, Action::back },
                   { { ui::Button::triangle, "Search" }, Action::north },
                   { { ui::Button::square, "Add" }, Action::west },
                   { { ui::Button::cross, "Open" }, Action::confirm } };
@@ -2273,14 +2310,9 @@ std::vector<Dashboard::ActionHint> Dashboard::current_hints() const {
             h = { { { ui::Button::circle, "Back" }, Action::back },
                   { { ui::Button::square, "Refresh" }, Action::west } };
         }
-    } else if (page_ == kConsolePage) {
-        h = { { { ui::Button::l1, "Pages", ui::Button::r1 }, Action::page_next },
-              { { ui::Button::l2, "Range", ui::Button::r2 }, console_hour_ ? Action::jump_prev : Action::jump_next } };
     } else if (page_ == kModelsPage) {
         if (!in_list_) {
-            if (input_mode_ == InputMode::keyboard_mouse) {
-                h.push_back({ { ui::Button::l1, "Pages", ui::Button::r1 }, Action::page_next });
-            }
+            h.push_back({ { ui::Button::l1, "Tabs", ui::Button::r1 }, Action::page_next });
             h.push_back({ { ui::Button::dpad, "Choose" }, Action::count });
             h.push_back({ { ui::Button::cross, "Open" }, Action::confirm });
         } else if (section_ == kLocal) {
@@ -2322,21 +2354,26 @@ std::vector<Dashboard::ActionHint> Dashboard::current_hints() const {
                 }
             }
         }
-    } else if (page_ == kApiPage) {
-        h = { { { ui::Button::l1, "Pages", ui::Button::r1 }, Action::page_next } };
-    } else if (!in_rows_) {
-        if (input_mode_ == InputMode::keyboard_mouse) {
-            h.push_back({ { ui::Button::l1, "Pages", ui::Button::r1 }, Action::page_next });
-        }
-        h.push_back({ { ui::Button::dpad, "Choose" }, Action::count });
-        h.push_back({ { ui::Button::cross, "Open" }, Action::confirm });
-    } else if (setting_category_ == kDiagnostics) {
-        h = { { { ui::Button::dpad, "Scroll" }, Action::count },
+    } else if (settings_view_ == orbit_ui::SettingsSubView::ApiReference) {
+        h = { { { ui::Button::circle, "Back" }, Action::back } };
+    } else if (settings_view_ == orbit_ui::SettingsSubView::ConsoleMonitor) {
+        h = { { { ui::Button::circle, "Back" }, Action::back },
+              { { ui::Button::l2, "Range", ui::Button::r2 }, console_hour_ ? Action::jump_prev : Action::jump_next } };
+    } else if (settings_view_ == orbit_ui::SettingsSubView::Diagnostics) {
+        h = { { { ui::Button::circle, "Back" }, Action::back },
+              { { ui::Button::dpad, "Scroll" }, Action::count },
               { { ui::Button::square, log_llama_ ? "App log" : "Server log" }, Action::west },
               { { ui::Button::triangle, log_errors_ ? "All lines" : "Errors only" }, Action::north } };
+    } else if (!in_rows_) {
+        h.push_back({ { ui::Button::l1, "Tabs", ui::Button::r1 }, Action::page_next });
+        h.push_back({ { ui::Button::dpad, "Choose" }, Action::count });
+        h.push_back({ { ui::Button::cross, "Open" }, Action::confirm });
     } else {
         const Setting id = kCategories[setting_category_].rows[setting_row_].id;
-        if (id == Setting::obs_start) {
+        if (id == Setting::open_api || id == Setting::open_console || id == Setting::open_diagnostics) {
+            h = { { { ui::Button::circle, "Back" }, Action::back },
+                  { { ui::Button::cross, "Open" }, Action::confirm } };
+        } else if (id == Setting::obs_start) {
             h = { { { ui::Button::circle, "Back" }, Action::back },
                   { { ui::Button::cross, "Start" }, Action::confirm } };
         } else if (id == Setting::obs_pause_resume) {
@@ -2494,35 +2531,42 @@ void Dashboard::draw_home(gfx::DrawList & l) const {
 
     l.line(sx, status_card.y + 228.0f, sx + sw, status_card.y + 228.0f, 1.5f, kHair);
 
-    // Compact live metadata rows (no fabricated stats).
+    // Compact, calm live summary rows (no technical monitoring wall on Home).
     const float ry = status_card.y + 266.0f;
-    put(l, f.regular, "Runtime endpoint", sx, ry, 18, kInk3);
-    put(l, f.mono, orbit_.endpoint_label, sx, ry + 30.0f, 20, kInk);
-    put(l, f.regular, "Personality", sx + 420.0f, ry, 18, kInk3);
-    put(l, f.regular, orbit_ui::tone_display_label(orbit_.tone), sx + 420.0f, ry + 30.0f, 21, kInk);
+    put(l, f.regular, "Active game", sx, ry, 18, kInk3);
+    put(l, f.semibold,
+        f.semibold.font->fit(orbit_.active_game_id.empty() ? "None selected"
+                                                           : (orbit_.active_game_title.empty() ? orbit_.active_game_id
+                                                                                               : orbit_.active_game_title),
+                             21, 380.0f),
+        sx, ry + 30.0f, 21, orbit_.active_game_id.empty() ? kInk2 : kCyan);
+    put(l, f.regular, "Observation", sx + 420.0f, ry, 18, kInk3);
+    const Color obsc = (orbit_.observation_state == orbit::ObservationState::Observing ||
+                        orbit_.observation_state == orbit::ObservationState::Processing)
+                           ? kCyan
+                           : (orbit_.observation_state == orbit::ObservationState::Paused ? kAmber : kInk2);
+    put(l, f.regular, orbit::to_string(orbit_.observation_state), sx + 420.0f, ry + 30.0f, 21, obsc);
 
     const float ry2 = ry + 78.0f;
-    put(l, f.regular, "Memories", sx, ry2, 18, kInk3);
-    put(l, f.regular, std::to_string(orbit_.memories.size()) + " saved (" + orbit_.backend_name + ")",
+    put(l, f.regular, "Saved knowledge", sx, ry2, 18, kInk3);
+    put(l, f.regular,
+        std::to_string(orbit_.games_count) + " games  \xC2\xB7  " + std::to_string(orbit_.memories.size()) + " memories",
         sx, ry2 + 30.0f, 20, kInk);
-    put(l, f.regular, "Generation", sx + 420.0f, ry2, 18, kInk3);
-    const std::string speed = live_.gen_tps > 0 ? format("%.1f tok/s", live_.gen_tps)
-                            : server_serving ? std::string("Ready")
-                                             : std::string("Idle");
-    put(l, f.regular, speed, sx + 420.0f, ry2 + 30.0f, 20, kInk);
+    put(l, f.regular, "Personality", sx + 420.0f, ry2, 18, kInk3);
+    put(l, f.regular, orbit_ui::tone_display_label(orbit_.tone), sx + 420.0f, ry2 + 30.0f, 20, kInk);
 
-    // Right column: 2x2 focusable navigation cards.
+    // Right column: 2x2 focusable navigation cards (Chat, Models, Memory, Game Library).
     const std::string tile_sub[4] = {
         orbit_.busy ? "Responding now..." : std::to_string(orbit_.messages_count) + " messages",
         std::to_string(live_.models.size()) + " local models",
         std::to_string(orbit_.memories.size()) + " saved entries",
-        orbit_ui::tone_display_label(orbit_.tone),
+        std::to_string(orbit_.games_count) + " packs",
     };
     const std::string tile_desc[4] = {
-        "Talk with ORBIT and view live streaming replies",
-        "Load, switch, or download local GGUF models",
-        "Browse, add, or remove persistent local memories",
-        "Tone preset, runtime limits, logs, and storage",
+        "Talk with ORBIT and access Memory",
+        "Load, switch, or download GGUF models",
+        "Manage personal & episodic local memory",
+        "Offline game knowledge packs & inbox",
     };
 
     for (int i = 0; i < 4; ++i) {
@@ -2532,7 +2576,13 @@ void Dashboard::draw_home(gfx::DrawList & l) const {
         if (focus) {
             l.rounded_rect({ r.x + 24.0f, r.y + r.h - 14.0f, 44.0f, 4.0f }, 2.0f, kCyan);
         }
-        icon(l, kHomeTiles[i].page, r.x + 44.0f, r.y + 46.0f, focus ? kCyan : kInk2);
+        const Color ic = focus ? kCyan : kInk2;
+        switch (kHomeTiles[i].dest) {
+            case HomeDest::chat:    icon(l, kChatPage, r.x + 44.0f, r.y + 46.0f, ic); break;
+            case HomeDest::models:  icon(l, kModelsPage, r.x + 44.0f, r.y + 46.0f, ic); break;
+            case HomeDest::memory:  icon_memory(l, r.x + 44.0f, r.y + 46.0f, ic); break;
+            case HomeDest::library: icon_library(l, r.x + 44.0f, r.y + 46.0f, ic); break;
+        }
         put(l, f.semibold, kHomeTiles[i].title, r.x + 76.0f, r.y + 56.0f, 30, kInk);
         put(l, f.regular, tile_sub[i], r.x + r.w - 28.0f, r.y + 54.0f, 18, focus ? kCyan : kInk3, gfx::Align::right);
         const auto lines = wrap(f.regular, tile_desc[i], 20, r.w - 56.0f);
@@ -2601,8 +2651,11 @@ void Dashboard::draw_chat(gfx::DrawList & l) const {
     const float x = panel.x + pad_x;
     const float w = panel.w - pad_x * 2.0f;
     const float top = panel.y + 28.0f;
+    const auto vv = orbit_ui::derive_voice_status(orbit_);
+    const float review_h = vv.can_review ? 88.0f : 0.0f;
+    const float voice_h = 52.0f + review_h;
     const float err_h = orbit_.last_error.empty() ? 0.0f : 56.0f;
-    const float bottom = panel.y + panel.h - 26.0f - err_h;
+    const float bottom = panel.y + panel.h - 26.0f - err_h - voice_h;
     const float max_bubble = w * 0.72f;
 
     struct Bubble {
@@ -2698,6 +2751,30 @@ void Dashboard::draw_chat(gfx::DrawList & l) const {
             y += b.h;
         }
     }
+
+    // Phase 2.7F voice status & Push-to-Talk review strip (honest capability state).
+    const float voice_y = panel.y + panel.h - 20.0f - err_h - voice_h;
+    if (vv.can_review) {
+        const Rect rv_box{ x, voice_y, w, 78.0f };
+        l.bordered_rect(rv_box, 12, kCyan.with_alpha(0.10f), 1.5f, kCyan.with_alpha(0.55f));
+        put(l, f.semibold, "Review recognized text (not sent yet)", rv_box.x + 16.0f, rv_box.y + 24.0f, 16, kCyan);
+        put(l, f.regular,
+            f.regular.font->fit(orbit_.voice.pending_transcription, 20, rv_box.w - 32.0f),
+            rv_box.x + 16.0f, rv_box.y + 56.0f, 20, kInk);
+    }
+    const Rect vr{ x, voice_y + review_h, w, 44.0f };
+    Color vc = kInk2;
+    Color vfill = kRaised;
+    if (vv.tone == orbit_ui::VoiceUiTone::active) { vc = kCyan; vfill = kCyan.with_alpha(0.12f); }
+    else if (vv.tone == orbit_ui::VoiceUiTone::review) { vc = kCyan; vfill = kCyan.with_alpha(0.14f); }
+    else if (vv.tone == orbit_ui::VoiceUiTone::warning) { vc = kAmber; vfill = kAmber.with_alpha(0.10f); }
+    else if (vv.tone == orbit_ui::VoiceUiTone::error) { vc = kRed; vfill = kRed.with_alpha(0.14f); }
+    l.bordered_rect(vr, 10, vfill, 1.0f, kHair);
+    const std::string vleft = "Voice: " + vv.badge + "  \xC2\xB7  " + vv.detail;
+    const float tw = put(l, f.mono, vv.tts_badge, vr.x + vr.w - 16.0f, vr.y + 28.0f, 16,
+                         orbit_.voice.voice_output_enabled ? kCyan : kInk3, gfx::Align::right);
+    put(l, f.regular, f.regular.font->fit(vleft, 18, std::max(80.0f, vr.w - tw - 48.0f)),
+        vr.x + 16.0f, vr.y + 28.0f, 18, vc);
 
     if (!orbit_.last_error.empty()) {
         const Rect er{ x, panel.y + panel.h - 66.0f, w, 46.0f };
@@ -3617,6 +3694,10 @@ void Dashboard::draw_memory_dialog(gfx::DrawList & l) const {
 
 void Dashboard::draw_models(gfx::DrawList & l) const {
     const ui::Fonts & f = fonts_;
+    if (section_ == kGameLibrary && in_list_) {
+        draw_library(l);
+        return;
+    }
     put(l, f.semibold, "Models", kLeft, kTitleY, 44, kInk);
 
     // The highlight: on a section, or on a row of the list.
@@ -3635,6 +3716,8 @@ void Dashboard::draw_models(gfx::DrawList & l) const {
         std::string count;
         if (i == kLocal) {
             count = std::to_string(live_.models.size());
+        } else if (i == kGameLibrary) {
+            count = std::to_string(orbit_.games_count);
         } else if (i == kDownloads && !market_.downloads.empty()) {
             int active = 0;
             for (const auto & d : market_.downloads) {
@@ -3650,6 +3733,19 @@ void Dashboard::draw_models(gfx::DrawList & l) const {
         case kLocal: draw_local(l, area); break;
         case kSuggested: draw_suggested(l, area); break;
         case kSearch: draw_market(l, area); break;
+        case kGameLibrary:
+            put(l, f.semibold, "Game Library", area.x + 24, area.y + 42, 28, kInk);
+            put(l, f.regular,
+                std::to_string(orbit_.games_count) + " installed game pack(s)  \xC2\xB7  " +
+                    std::to_string(orbit_.inbox_packs.size()) + " inbox pack(s)",
+                area.x + 24, area.y + 82, 21, kInk2);
+            put(l, f.regular,
+                orbit_.active_game_id.empty()
+                    ? "No active game selected. Press Cross or Right to manage games and imports."
+                    : ("Active game: " + (orbit_.active_game_title.empty() ? orbit_.active_game_id
+                                                                           : orbit_.active_game_title)),
+                area.x + 24, area.y + 124, 20, orbit_.active_game_id.empty() ? kInk3 : kCyan);
+            break;
         default: draw_downloads(l, area); break;
     }
 }
@@ -3987,10 +4083,16 @@ void Dashboard::draw_console(gfx::DrawList & l) const {
 
 void Dashboard::draw_settings(gfx::DrawList & l) const {
     const ui::Fonts & f = fonts_;
+    if (settings_view_ == orbit_ui::SettingsSubView::Diagnostics) {
+        put(l, f.semibold, "Diagnostics & Logs", kLeft, kTitleY, 44, kInk);
+        put(l, f.regular, "Press Circle to return to Settings", kRight, kTitleY - 6, 20, kInk3, gfx::Align::right);
+        draw_logs(l, { kLeft, kListY, kRight - kLeft, kDockY - 40 - kListY });
+        return;
+    }
     put(l, f.semibold, "Settings", kLeft, kTitleY, 44, kInk);
-    const bool rows = in_rows_ && setting_category_ != kDiagnostics;
+    const bool rows = in_rows_;
     l.rounded_rect({ rows ? kListX : kLeft - 20, rows_y_.value, rows ? kRight - kListX : kRailW, rows ? kRowH : kRailH }, 14,
-                   in_rows_ && setting_category_ == kDiagnostics ? kSurface : kRaised);
+                   kRaised);
     for (int i = 0; i < kCategoryCount; ++i) {
         const float y = kListY + kRailPitch * (float) i;
         const bool on = i == setting_category_;
@@ -3998,10 +4100,6 @@ void Dashboard::draw_settings(gfx::DrawList & l) const {
             l.rounded_rect({ kLeft - 20, y + 16, 4, kRailH - 32 }, 2, kBlue);
         }
         put(l, f.regular, kCategories[i].name, kLeft, y + 42, 26, on ? kInk : kInk2);
-    }
-    if (setting_category_ == kDiagnostics) {
-        draw_logs(l, { kListX, kListY, kRight - kListX, kDockY - 40 - kListY });
-        return;
     }
     const SettingCategory & c = kCategories[setting_category_];
     for (int i = 0; i < c.count; ++i) {
@@ -4049,6 +4147,8 @@ void Dashboard::draw_settings(gfx::DrawList & l) const {
                 gfx::Align::right);
             l.line(kRight - 44, cy - 4, kRight - 36, cy + 4, 2.4f, tc);
             l.line(kRight - 36, cy + 4, kRight - 28, cy - 4, 2.4f, tc);
+        } else if (r.id == Setting::exit_hint) {
+            put(l, f.mono, "2x Circle on Home", kRight - 28, y + 50, 21, kInk2, gfx::Align::right);
         } else if (r.id == Setting::orbit_endpoint) {
             put(l, f.mono, orbit_.endpoint_label, kRight - 28, y + 50, 21,
                 orbit_.server_serving ? kGreen : kAmber, gfx::Align::right);
@@ -4165,6 +4265,10 @@ void Dashboard::draw_logs(gfx::DrawList & l, const Rect & a) const {
 // ---- drawing: dialogs and the busy sheet -------------------------------------------------
 
 void Dashboard::draw_dialogs(gfx::DrawList & l) const {
+    if (exit_dialog_) {
+        draw_exit_dialog(l);
+        return;
+    }
     if (storage_dialog_) {
         draw_storage_dialog(l);
         return;
@@ -4173,11 +4277,12 @@ void Dashboard::draw_dialogs(gfx::DrawList & l) const {
         draw_report_dialog(l);
         return;
     }
-    if (page_ == kLibraryPage && (lib_.confirm_delete || lib_.confirm_import || lib_.confirm_update)) {
+    if (page_ == kModelsPage && section_ == kGameLibrary &&
+        (lib_.confirm_delete || lib_.confirm_import || lib_.confirm_update)) {
         draw_library_dialog(l);
         return;
     }
-    if (page_ == kMemoryPage && mem_.confirm_delete) {
+    if (page_ == kChatPage && chat_view_ == orbit_ui::ChatSubView::Memory && mem_.confirm_delete) {
         draw_memory_dialog(l);
         return;
     }
@@ -4206,29 +4311,41 @@ void Dashboard::draw_dialogs(gfx::DrawList & l) const {
     }
 }
 
+void Dashboard::draw_exit_dialog(gfx::DrawList & l) const {
+    const ui::Fonts & f = fonts_;
+    l.rect({ 0, 0, 1920, 1080 }, Color::rgb(0x000000).with_alpha(0.60f));
+    const Rect r{ 960 - 410, 540 - 160, 820, 320 };
+    sheet(l, r);
+    put(l, f.semibold, "Exit ORBIT?", r.x + 56, r.y + 84, 36, kInk);
+    put(l, f.regular, "ORBIT will save state, stop local services, and return to the PS5 home screen.",
+        r.x + 56, r.y + 136, 21, kInk2);
+    ui::HintLayout layout;
+    layout.size = 32;
+    layout.text_size = 22;
+    layout.cy = r.y + r.h - 56;
+    const ui::Hint h[] = { { ui::Button::circle, "Stay" }, { ui::Button::cross, "Exit ORBIT" } };
+    draw_action_hints(l, h, 2, r.x + r.w - 56, layout);
+}
+
 // Full storage closed: the app's own storage, or how to open /data to it.
 void Dashboard::update_storage_dialog(const hui::InputFrame & input, ui::Feedback & feedback) {
+    (void) feedback;
     if (!storage_howto_) {
         if (input.is_pressed(Action::confirm)) {
             storage_dialog_ = false;
             request_ = { Request::storage_app, "" };
-            feedback.play(Cue::select);
         } else if (input.is_pressed(Action::north)) {
             storage_howto_ = true;
-            feedback.play(Cue::tab);
         } else if (input.is_pressed(Action::back)) {
             storage_dialog_ = false;  // asked again at the next start
-            feedback.play(Cue::modal_close);
         }
         return;
     }
     if (input.is_pressed(Action::confirm)) {
         storage_dialog_ = false;
         request_ = { Request::restart, "" };
-        feedback.play(Cue::launch);
     } else if (input.is_pressed(Action::back)) {
         storage_howto_ = false;
-        feedback.play(Cue::back);
     }
 }
 
@@ -4332,6 +4449,7 @@ void Dashboard::update_prompt_text(const TextInput & text, ui::Feedback & feedba
     }
     if (text.cancel) {
         prompt_target_ = PromptTarget::none;
+        keyboard_host_.cancel();
         prompt_.close(feedback);
         return;
     }
@@ -4349,34 +4467,22 @@ void Dashboard::update_prompt_text(const TextInput & text, ui::Feedback & feedba
         const std::string_view cp(text.typed.data() + at, next - at);
         if (prompt_.field.insert(cp)) {
             edited = true;
-            const float along = prompt_.field.style.max_length > 0
-                                    ? static_cast<float>(prompt_.field.length()) /
-                                          static_cast<float>(prompt_.field.style.max_length)
-                                    : 0.5f;
-            feedback.play(Cue::type, tween::lerp(0.96f, 1.08f, tween::clamp01(along)));
         } else {
-            feedback.play(Cue::error);
             break;
         }
         at = next;
     }
     if (edited) {
         prompt_.field.set_error("");
-        prompt_.keyboard.set_length(prompt_.field.length());
     }
     if (text.submit) {
-        if (prompt_.style.trim) {
-            while (!prompt_.field.text().empty() && prompt_.field.text().back() == ' ') {
-                prompt_.field.backspace();
-            }
-        }
-        if (prompt_.field.text().empty() && !prompt_.style.allow_empty) {
-            prompt_.field.set_error(prompt_.style.empty_error);
-            feedback.play(Cue::error);
+        const auto check = orbit_ui::validate_text_entry(
+            prompt_.field.text(), prompt_.field.style.max_length, prompt_.style.allow_empty, prompt_.style.trim);
+        if (!check.ok) {
+            prompt_.field.set_error(check.error.empty() ? prompt_.style.empty_error : check.error);
             return;
         }
-        submit_prompt_text(prompt_.text());
-        feedback.play(Cue::select);
+        submit_prompt_text(check.text);
         prompt_.dismiss();
     }
 }
@@ -4394,6 +4500,27 @@ void Dashboard::handle_pointer(const PointerInput & pointer, hui::InputFrame * i
         input->connected = true;
         input->pressed |= hui::action_bit(a);
     };
+
+    if (exit_dialog_) {
+        if (!pointer.left_pressed) {
+            return;
+        }
+        // Mirrors draw_exit_dialog() rect and action hints.
+        const Rect r{ 960.0f - 410.0f, 540.0f - 160.0f, 820.0f, 320.0f };
+        if (!in_rect(px, py, r)) {
+            press(Action::back);
+            return;
+        }
+        ui::HintLayout layout;
+        layout.size      = 32.0f;
+        layout.text_size = 22.0f;
+        layout.cy        = r.y + r.h - 56.0f;
+        const ui::Hint h[] = { { ui::Button::circle, "Stay" }, { ui::Button::cross, "Exit ORBIT" } };
+        const int      hit = hit_action_hints(px, py, h, 2, r.x + r.w - 56.0f, layout);
+        if (hit == 0) press(Action::back);
+        else if (hit == 1) press(Action::confirm);
+        return;
+    }
 
     if (storage_dialog_) {
         if (!pointer.left_pressed) {
@@ -4430,6 +4557,7 @@ void Dashboard::handle_pointer(const PointerInput & pointer, hui::InputFrame * i
         const Rect panel = prompt_.panel_rect();
         if (pointer.left_pressed && !in_rect(px, py, panel)) {
             prompt_target_ = PromptTarget::none;
+            keyboard_host_.cancel();
             prompt_.close(feedback);
             return;
         }
@@ -4444,6 +4572,7 @@ void Dashboard::handle_pointer(const PointerInput & pointer, hui::InputFrame * i
             const Rect  done_r{ bx0 + bw + prompt_.style.button_gap, by, bw, prompt_.style.button_height };
             if (in_rect(px, py, cancel_r)) {
                 prompt_target_ = PromptTarget::none;
+                keyboard_host_.cancel();
                 prompt_.close(feedback);
                 return;
             }
@@ -4454,71 +4583,7 @@ void Dashboard::handle_pointer(const PointerInput & pointer, hui::InputFrame * i
                 return;
             }
         }
-        const int    lay     = prompt_.keyboard.layout();
-        const auto & layouts = prompt_.keyboard.layouts();
-        if (lay >= 0 && lay < (int) layouts.size()) {
-            const auto & rows = layouts[(size_t) lay].rows;
-            for (int r = 0; r < (int) rows.size(); ++r) {
-                for (int k = 0; k < (int) rows[(size_t) r].size(); ++k) {
-                    if (!in_rect(px, py, prompt_.keyboard.key_rect(r, k))) {
-                        continue;
-                    }
-                    if (!pointer.left_pressed) {
-                        if (pointer.moved && !prompt_.on_buttons() &&
-                            (prompt_.keyboard.focus_row() != r || prompt_.keyboard.focus_key() != k)) {
-                            prompt_.keyboard.set_focus(r, k, false);
-                            feedback.play(Cue::focus);
-                        }
-                        return;
-                    }
-                    if (!prompt_.on_buttons()) {
-                        prompt_.keyboard.set_focus(r, k, false);
-                        press(Action::confirm);
-                        return;
-                    }
-                    const ui::KeyboardKey & key = rows[(size_t) r][(size_t) k];
-                    switch (key.kind) {
-                        case ui::KeyKind::character: {
-                            const bool          has_shift = !key.shifted.empty() && key.shifted != key.text;
-                            const bool          cap       = has_shift && prompt_.keyboard.shift() != ui::KeyboardShift::off;
-                            const std::string & val       = cap ? key.shifted : key.text;
-                            if (prompt_.field.insert(std::string_view(val))) {
-                                prompt_.field.set_error("");
-                                prompt_.keyboard.set_length(prompt_.field.length());
-                                feedback.play(Cue::type);
-                            } else {
-                                feedback.play(Cue::error);
-                            }
-                            if (has_shift && prompt_.keyboard.shift() == ui::KeyboardShift::once) {
-                                prompt_.keyboard.set_shift(ui::KeyboardShift::off);
-                            }
-                            break;
-                        }
-                        case ui::KeyKind::space:
-                            if (prompt_.field.insert(' ', feedback) == ui::Event::changed) {
-                                prompt_.field.set_error("");
-                                prompt_.keyboard.set_length(prompt_.field.length());
-                            }
-                            break;
-                        case ui::KeyKind::backspace:
-                            if (prompt_.field.backspace(feedback) == ui::Event::changed) {
-                                prompt_.field.set_error("");
-                                prompt_.keyboard.set_length(prompt_.field.length());
-                            }
-                            break;
-                        case ui::KeyKind::shift: prompt_.keyboard.toggle_shift(feedback); break;
-                        case ui::KeyKind::layout: prompt_.keyboard.cycle_layout(feedback); break;
-                        case ui::KeyKind::done: {
-                            TextInput sub;
-                            sub.submit = true;
-                            update_prompt_text(sub, feedback);
-                            break;
-                        }
-                    }
-                    return;
-                }
-            }
-        }
+        // Phase 2.6E: custom on-screen keyboard key-grid pointer handler removed.
         return;
     }
 
@@ -4538,7 +4603,6 @@ void Dashboard::handle_pointer(const PointerInput & pointer, hui::InputFrame * i
             const int next = std::clamp(picker_cursor_ + (pointer.wheel > 0 ? -1 : 1), 0, n - 1);
             if (next != picker_cursor_) {
                 picker_cursor_ = next;
-                feedback.play(Cue::focus);
             }
         }
         if (pointer.left_pressed) {
@@ -4576,7 +4640,6 @@ void Dashboard::handle_pointer(const PointerInput & pointer, hui::InputFrame * i
             if (pointer.moved && picker_cursor_ != i &&
                 std::clamp(i - shown / 2, 0, std::max(0, n - shown)) == first) {
                 picker_cursor_ = i;
-                feedback.play(Cue::focus);
             }
             if (pointer.left_pressed) {
                 picker_cursor_ = i;
@@ -4682,7 +4745,6 @@ void Dashboard::handle_pointer(const PointerInput & pointer, hui::InputFrame * i
             if (in_rect(px, py, home_tile_rect(i))) {
                 if (pointer.moved && home_tile_ != i) {
                     home_tile_ = i;
-                    feedback.play(Cue::focus);
                 }
                 if (pointer.left_pressed) {
                     home_tile_ = i;
@@ -4697,18 +4759,25 @@ void Dashboard::handle_pointer(const PointerInput & pointer, hui::InputFrame * i
         return;
     }
 
-    if (page_ == kChatPage) {
+    if (page_ == kChatPage && chat_view_ == orbit_ui::ChatSubView::Conversation) {
         if (pointer.wheel != 0) {
             const int max_scroll = std::max(0, (int) orbit_.visible_messages.size() * 4);
             chat_scroll_ = std::clamp(chat_scroll_ + (pointer.wheel > 0 ? 2 : -2), 0, max_scroll);
         }
-        if (pointer.left_pressed && in_rect(px, py, { kLeft, 216.0f, kRight - kLeft, 710.0f })) {
-            press(Action::confirm);
+        if (pointer.left_pressed) {
+            const float err_h = orbit_.last_error.empty() ? 0.0f : 56.0f;
+            const float strip_y = 216.0f + 710.0f - 20.0f - err_h - 52.0f;
+            const Rect voice_strip{ kLeft + 42.0f, strip_y, kRight - kLeft - 84.0f, 44.0f };
+            if (in_rect(px, py, voice_strip)) {
+                press(Action::jump_next);
+            } else if (in_rect(px, py, { kLeft, 216.0f, kRight - kLeft, strip_y - 216.0f - 6.0f })) {
+                press(Action::confirm);
+            }
         }
         return;
     }
 
-    if (page_ == kMemoryPage) {
+    if (page_ == kChatPage && chat_view_ == orbit_ui::ChatSubView::Memory) {
         for (int i = 0; i < orbit_ui::kMemorySectionCount; ++i) {
             const Rect sec{ kLeft - 20.0f, kListY + kRailPitch * (float) i, kRailW, kRailH };
             if (pointer.left_pressed && in_rect(px, py, sec)) {
@@ -4717,7 +4786,6 @@ void Dashboard::handle_pointer(const PointerInput & pointer, hui::InputFrame * i
                 mem_.search_active = false;
                 mem_.search_query.clear();
                 request_memory_refresh();
-                feedback.play(Cue::select);
                 return;
             }
         }
@@ -4733,14 +4801,12 @@ void Dashboard::handle_pointer(const PointerInput & pointer, hui::InputFrame * i
                 if (pointer.moved && mem_.cursor != i) {
                     mem_.in_list = true;
                     mem_.cursor = i;
-                    feedback.play(Cue::focus);
                 }
                 if (pointer.left_pressed) {
                     mem_.in_list = true;
                     mem_.cursor = i;
                     mem_.detail_open = true;
                     mem_detail_action_ = 0;
-                    feedback.play(Cue::select);
                 }
                 return;
             }
@@ -4749,6 +4815,9 @@ void Dashboard::handle_pointer(const PointerInput & pointer, hui::InputFrame * i
     }
 
     if (page_ == kModelsPage) {
+        if (section_ == kGameLibrary && in_list_) {
+            return;
+        }
         // Mirrors draw_models() section rail.
         for (int i = 0; i < kSections; ++i) {
             const Rect sec{ kLeft - 20.0f, kListY + kRailPitch * (float) i, kRailW, kRailH };
@@ -4757,10 +4826,12 @@ void Dashboard::handle_pointer(const PointerInput & pointer, hui::InputFrame * i
                 in_list_      = true;
                 dl_confirm_   = -1;
                 market_files_ = false;
-                feedback.play(Cue::select);
                 if (section_ == kSearch && !market_searched_) {
                     market_searched_ = true;
                     request_         = { Request::market_search, "" };
+                } else if (section_ == kGameLibrary) {
+                    lib_.in_list = false;
+                    request_     = { Request::orbit_lib_refresh, "" };
                 }
                 return;
             }
@@ -4778,7 +4849,6 @@ void Dashboard::handle_pointer(const PointerInput & pointer, hui::InputFrame * i
                     market_files_    = false;
                     market_searched_ = true;
                     request_         = { Request::market_search, i == 0 ? std::string() : std::string(kMarketChips[i]) };
-                    feedback.play(Cue::tab);
                     return;
                 }
                 x += w + 36.0f;
@@ -4808,7 +4878,6 @@ void Dashboard::handle_pointer(const PointerInput & pointer, hui::InputFrame * i
                 *cursor     = next;
                 in_list_    = true;
                 dl_confirm_ = -1;
-                feedback.play(Cue::focus);
                 if (section_ == kSearch && market_files_) {
                     request_ = { Request::market_plan, "", market_.open, *cursor };
                 }
@@ -4827,7 +4896,6 @@ void Dashboard::handle_pointer(const PointerInput & pointer, hui::InputFrame * i
                 in_list_    = true;
                 *cursor     = i;
                 dl_confirm_ = -1;
-                feedback.play(Cue::focus);
                 if (section_ == kSearch && market_files_) {
                     request_ = { Request::market_plan, "", market_.open, i };
                 }
@@ -4847,7 +4915,7 @@ void Dashboard::handle_pointer(const PointerInput & pointer, hui::InputFrame * i
         return;
     }
 
-    if (page_ == kConsolePage) {
+    if (page_ == kSettingsPage && settings_view_ == orbit_ui::SettingsSubView::ConsoleMonitor) {
         // Mirrors draw_console() time-range tabs.
         if (pointer.left_pressed && py >= kTitleY - 38.0f && py <= kTitleY + 18.0f) {
             const char * ranges[] = { "Last 2 minutes", "Last hour" };
@@ -4856,10 +4924,7 @@ void Dashboard::handle_pointer(const PointerInput & pointer, hui::InputFrame * i
                 const float w = fonts_.regular.measure(ranges[i], 22.0f);
                 rx -= w;
                 if (px >= rx - 12.0f && px <= rx + w + 12.0f) {
-                    if ((i == 1) != console_hour_) {
-                        console_hour_ = (i == 1);
-                        feedback.play(Cue::tab);
-                    }
+                    console_hour_ = (i == 1);
                     return;
                 }
                 rx -= 40.0f;
@@ -4868,21 +4933,13 @@ void Dashboard::handle_pointer(const PointerInput & pointer, hui::InputFrame * i
         return;
     }
 
+    if (page_ == kSettingsPage && settings_view_ == orbit_ui::SettingsSubView::ApiReference) {
+        return;
+    }
+
     if (page_ == kSettingsPage) {
-        // Mirrors draw_settings() category rail.
-        for (int i = 0; i < kCategoryCount; ++i) {
-            const Rect cat{ kLeft - 20.0f, kListY + kRailPitch * (float) i, kRailW, kRailH };
-            if (pointer.left_pressed && in_rect(px, py, cat)) {
-                setting_category_ = i;
-                setting_row_      = 0;
-                log_scroll_       = 0;
-                in_rows_          = true;
-                feedback.play(Cue::select);
-                return;
-            }
-        }
-        const Rect area{ kListX, kListY, kRight - kListX, kDockY - 40.0f - kListY };
-        if (setting_category_ == kDiagnostics) {
+        const Rect area{ kLeft, kListY, kRight - kLeft, kDockY - 40.0f - kListY };
+        if (settings_view_ == orbit_ui::SettingsSubView::Diagnostics) {
             // Mirrors draw_logs() tab strip and Errors-only toggle.
             if (pointer.left_pressed && py >= area.y + 8.0f && py <= area.y + 62.0f) {
                 const char * tabs[] = { "App", "Server" };
@@ -4894,7 +4951,6 @@ void Dashboard::handle_pointer(const PointerInput & pointer, hui::InputFrame * i
                         if (log_llama_ != (i == 1)) {
                             log_llama_  = (i == 1);
                             log_scroll_ = 0;
-                            feedback.play(Cue::tab);
                         }
                         return;
                     }
@@ -4905,7 +4961,6 @@ void Dashboard::handle_pointer(const PointerInput & pointer, hui::InputFrame * i
                     log_errors_ = !log_errors_;
                     refilter_logs();
                     log_scroll_ = 0;
-                    feedback.play(Cue::toggle);
                     return;
                 }
             }
@@ -4915,10 +4970,21 @@ void Dashboard::handle_pointer(const PointerInput & pointer, hui::InputFrame * i
                 if (next != log_scroll_) {
                     in_rows_    = true;
                     log_scroll_ = next;
-                    feedback.play(Cue::focus);
                 }
             }
             return;
+        }
+
+        // Mirrors draw_settings() category rail.
+        for (int i = 0; i < kCategoryCount; ++i) {
+            const Rect cat{ kLeft - 20.0f, kListY + kRailPitch * (float) i, kRailW, kRailH };
+            if (pointer.left_pressed && in_rect(px, py, cat)) {
+                setting_category_ = i;
+                setting_row_      = 0;
+                log_scroll_       = 0;
+                in_rows_          = true;
+                return;
+            }
         }
 
         // Mirrors draw_settings() row list.
@@ -4931,7 +4997,6 @@ void Dashboard::handle_pointer(const PointerInput & pointer, hui::InputFrame * i
             if (pointer.moved && (!in_rows_ || setting_row_ != i)) {
                 in_rows_     = true;
                 setting_row_ = i;
-                feedback.play(Cue::focus);
             }
             if (pointer.left_pressed) {
                 in_rows_     = true;

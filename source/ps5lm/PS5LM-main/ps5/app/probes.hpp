@@ -35,4 +35,13 @@ void probe_read(std::string path);
 // never takes memory from a running model.
 void probe_memory(bool model_loaded);
 
+// Isolated Phase 2.7B audio probes (metadata-only, never writes audio files).
+// AudioIn reports pinned SDK import absence without inventing stubs.
+void probe_audio_in();
+// AudioOut runs the standalone 48 kHz stereo S16 generated-tone probe (no AJM).
+// Call only when hui::ps5::AudioOut is NOT currently active on MAIN port.
+void probe_audio_out(bool model_loaded);
+// Convenience wrapper running probe_audio_in() followed by probe_audio_out().
+void probe_audio(bool model_loaded);
+
 }  // namespace ps5lm

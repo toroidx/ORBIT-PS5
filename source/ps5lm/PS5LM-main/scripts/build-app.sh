@@ -152,6 +152,7 @@ cxx -std=c++20 -fexceptions -fcxx-exceptions -c "$root/ps5/app/report.cpp" -o "$
 cxx -std=c++20 -fexceptions -fcxx-exceptions -c "$root/ps5/app/storage.cpp" -o "$obj/storage.o"
 cxx -std=c++20 -fexceptions -fcxx-exceptions -c "$root/ps5/app/log_sink.cpp" -o "$obj/log_sink.o"
 cxx -std=c++20 -fexceptions -fcxx-exceptions -c "$root/ps5/app/probes.cpp" -o "$obj/probes.o"
+cxx -std=c++20 -fexceptions -fcxx-exceptions -c "$root/ps5/app/audio_probe.cpp" -o "$obj/audio_probe.o"
 cxx -std=c++20 -fexceptions -fcxx-exceptions -c "$root/ps5/app/fetch.cpp" -o "$obj/fetch.o"
 cxx -std=c++20 -fexceptions -fcxx-exceptions -I "$llama/vendor" -c "$root/ps5/app/market.cpp" -o "$obj/market.o"
 cxx -std=c++20 -fexceptions -fcxx-exceptions -c "$root/ps5/app/ftp_writer.cpp" -o "$obj/ftp_writer.o"
@@ -166,6 +167,114 @@ orbit_objs=()
 orbit_vis_flags=()
 if [ -f "$llama/vendor/stb/stb_image.h" ]; then
     orbit_vis_flags+=(-DORBIT_HAVE_STB_IMAGE -DSTB_IMAGE_STATIC -I "$llama/vendor/stb")
+fi
+# Optional isolated CPU-only whisper.cpp v1.9.6 build (OFF by default so Target A/B
+# CI builds stay fast and unaffected until a whisper.cpp checkout is explicitly enabled).
+whisper_libs=()
+orbit_whisper_flags=()
+if [ "${ORBIT_BUILD_WHISPER:-OFF}" = "ON" ]; then
+    whisper_src="${ORBIT_WHISPER_DIR:-$root/third_party/whisper.cpp}"
+    whisper_expected_commit="96ec4d9823e9d0211944172da35f9f29134af990"
+    if [ ! -f "$whisper_src/include/whisper.h" ]; then
+        echo "build-app: ORBIT_BUILD_WHISPER=ON requires whisper.cpp v1.9.6 ($whisper_expected_commit) at $whisper_src" >&2
+        exit 2
+    fi
+    if [ -d "$whisper_src/.git" ]; then
+        whisper_rev="$(git -C "$whisper_src" rev-parse HEAD)"
+        if [ "$whisper_rev" != "$whisper_expected_commit" ]; then
+            echo "build-app: whisper.cpp commit mismatch (expected $whisper_expected_commit, got $whisper_rev)" >&2
+            exit 2
+        fi
+    fi
+    whisper_out="$out/whisper"
+    cmake -S "$whisper_src" -B "$whisper_out/build" -G Ninja \
+        -DCMAKE_TOOLCHAIN_FILE="$root/ps5/app/toolchain.cmake" \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_C_FLAGS="$flags" -DCMAKE_CXX_FLAGS="$cxxflags" \
+        -DBUILD_SHARED_LIBS=OFF \
+        -DGGML_BACKEND_DL=OFF -DGGML_NATIVE=OFF -DGGML_CPU_ALL_VARIANTS=OFF \
+        -DGGML_SSE42=ON -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_BMI2=ON -DGGML_AVX512=OFF \
+        -DGGML_OPENMP=OFF -DGGML_VULKAN=OFF -DGGML_CCACHE=OFF \
+        -DWHISPER_USE_SYSTEM_GGML=OFF \
+        -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_EXAMPLES=OFF -DWHISPER_BUILD_SERVER=OFF \
+        -DWHISPER_CURL=OFF -DWHISPER_SDL2=OFF > "$out/whisper.configure.log" 2>&1 ||
+        { tail -30 "$out/whisper.configure.log" >&2; exit 1; }
+    cmake --build "$whisper_out/build" --target whisper
+    mapfile -t whisper_raw_libs < <(find "$whisper_out/build" -type f -name '*.a' | sort)
+    if [ "${#whisper_raw_libs[@]}" -eq 0 ]; then
+        echo "build-app: ORBIT_BUILD_WHISPER=ON produced no static archives" >&2
+        exit 2
+    fi
+    # Isolate whisper.cpp's private ggml symbols using the exact gl_api.o pattern:
+    # keep ONLY whisper_* C API symbols global, localize everything else.
+    "$sdk/bin/llvm-nm" --defined-only -g "${whisper_raw_libs[@]}" 2>/dev/null \
+        | awk 'NF>=3 && $2 ~ /^[TWDBR]$/ {print $3}' \
+        | grep -E '^_?whisper_' | sort -u > "$whisper_out/api.txt"
+    w_us=()
+    while read -r wsym; do w_us+=(-u "$wsym"); done < "$whisper_out/api.txt"
+    "$sdk/bin/ld.lld" -r "${w_us[@]}" --start-group "${whisper_raw_libs[@]}" --end-group \
+        -o "$whisper_out/whisper_all.o"
+    "$sdk/bin/llvm-objcopy" --keep-global-symbols="$whisper_out/api.txt" \
+        "$whisper_out/whisper_all.o" "$whisper_out/whisper_api.o"
+    rm -f "$whisper_out/whisper_all.o" "$whisper_out/liborbit_whisper_isolated.a"
+    "$sdk/bin/llvm-ar" rcs "$whisper_out/liborbit_whisper_isolated.a" "$whisper_out/whisper_api.o"
+    bash "$orbit_core/../scripts/verify-whisper-symbols.sh" \
+        --whisper-lib "$whisper_out/liborbit_whisper_isolated.a" \
+        --llama-dir "$out/llama" \
+        --nm "$sdk/bin/llvm-nm"
+    whisper_libs=("$whisper_out/liborbit_whisper_isolated.a")
+    orbit_whisper_flags=(-DORBIT_HAVE_WHISPER_CPP -I "$whisper_src/include" -I "$whisper_src/ggml/include")
+fi
+# Optional isolated offline CMU Flite v2.2 TTS build (OFF by default so Target A/B
+# CI builds stay fast and unaffected until a Flite checkout is explicitly enabled).
+flite_libs=()
+orbit_flite_flags=()
+if [ "${ORBIT_BUILD_FLITE:-OFF}" = "ON" ]; then
+    flite_src="${ORBIT_FLITE_DIR:-$root/third_party/flite}"
+    flite_expected_commit="e9e2e37c329dbe98bfeb27a1828ef9a71fa84f88"
+    if [ ! -f "$flite_src/include/flite.h" ]; then
+        echo "build-app: ORBIT_BUILD_FLITE=ON requires festvox/flite v2.2 ($flite_expected_commit) at $flite_src" >&2
+        exit 2
+    fi
+    if [ -d "$flite_src/.git" ]; then
+        flite_rev="$(git -C "$flite_src" rev-parse HEAD)"
+        if [ "$flite_rev" != "$flite_expected_commit" ]; then
+            echo "build-app: flite commit mismatch (expected $flite_expected_commit, got $flite_rev)" >&2
+            exit 2
+        fi
+    fi
+    flite_out="$out/flite"
+    mkdir -p "$flite_out"
+    (
+        cd "$flite_src"
+        CC="$root/ps5/app/ps5cc" CFLAGS="-O2 -ffunction-sections -fdata-sections" \
+            ./configure --host=x86_64-unknown-freebsd --with-audio=none --with-vox=cmu_us_kal16 \
+            > "$out/flite.configure.log" 2>&1 || { tail -30 "$out/flite.configure.log" >&2; exit 1; }
+        make -j"${CMAKE_BUILD_PARALLEL_LEVEL:-$(nproc)}" > "$out/flite.build.log" 2>&1 ||
+            { tail -30 "$out/flite.build.log" >&2; exit 1; }
+    )
+    mapfile -t flite_raw_libs < <(find "$flite_src/build" -type f -name 'libflite*.a' | sort)
+    if [ "${#flite_raw_libs[@]}" -eq 0 ]; then
+        echo "build-app: ORBIT_BUILD_FLITE=ON produced no libflite*.a archives" >&2
+        exit 2
+    fi
+    "$sdk/bin/llvm-nm" --defined-only -g "${flite_raw_libs[@]}" 2>/dev/null \
+        | awk 'NF>=3 && $2 ~ /^[TWDBR]$/ {print $3}' \
+        | grep -E '^_?(flite_|delete_wave$|register_cmu_us_|unregister_cmu_us_)' | sort -u > "$flite_out/api.txt"
+    f_us=()
+    while read -r fsym; do f_us+=(-u "$fsym"); done < "$flite_out/api.txt"
+    "$sdk/bin/ld.lld" -r "${f_us[@]}" --start-group "${flite_raw_libs[@]}" --end-group \
+        -o "$flite_out/flite_all.o"
+    "$sdk/bin/llvm-objcopy" --keep-global-symbols="$flite_out/api.txt" \
+        "$flite_out/flite_all.o" "$flite_out/flite_api.o"
+    rm -f "$flite_out/flite_all.o" "$flite_out/liborbit_flite_isolated.a"
+    "$sdk/bin/llvm-ar" rcs "$flite_out/liborbit_flite_isolated.a" "$flite_out/flite_api.o"
+    bash "$orbit_core/../scripts/verify-tts-symbols.sh" \
+        --tts-lib "$flite_out/liborbit_flite_isolated.a" \
+        --check-dir "$out/llama" \
+        --nm "$sdk/bin/llvm-nm"
+    flite_libs=("$flite_out/liborbit_flite_isolated.a")
+    orbit_flite_flags=(-DORBIT_HAVE_FLITE -I "$flite_src/include")
 fi
 for rel in \
     src/core/json_min.cpp \
@@ -187,6 +296,11 @@ for rel in \
     src/core/lan_frame_ingest.cpp \
     src/core/inference_scheduler.cpp \
     src/core/observation_controller.cpp \
+    src/core/voice_core.cpp \
+    src/core/pcm_resampler.cpp \
+    src/core/whisper_transcriber.cpp \
+    src/core/tts_engine.cpp \
+    src/core/voice_ui_controller.cpp \
     src/providers/posix_http_transport.cpp \
     src/providers/openai_http_provider.cpp \
     src/providers/multimodal_adapter.cpp; do
@@ -194,6 +308,10 @@ for rel in \
     extra=()
     if [ "$rel" = "src/core/visual_input.cpp" ]; then
         extra=("${orbit_vis_flags[@]}")
+    elif [ "$rel" = "src/core/whisper_transcriber.cpp" ]; then
+        extra=("${orbit_whisper_flags[@]}")
+    elif [ "$rel" = "src/core/tts_engine.cpp" ]; then
+        extra=("${orbit_flite_flags[@]}")
     fi
     cxx -fexceptions -fcxx-exceptions -I "$orbit_core/src" "${extra[@]}" -c "$orbit_core/$rel" -o "$out_o"
     if [ "$rel" = "src/core/visual_input.cpp" ]; then
@@ -353,8 +471,8 @@ mapfile -t libs < <(find "$out/llama" -name '*.a' | sort)
 "$sdk/bin/prospero-lld" "${radv_linker_script[@]}" --eh-frame-hdr "${radv_link_flags[@]}" \
     --version-script "$vk/tooling/native/app-symbols.map" --exclude-libs=ALL "${heap_link[@]}" \
     -e _start -o "$out/llvm-pie.elf" \
-    "$obj/app_crt.o" "$obj/app_cpp_runtime.o" "$obj/main.o" "$obj/display.o" "$obj/model_plan.o" "$obj/fleet_worker.o" "$obj/settings.o" "$obj/report.o" "$obj/storage.o" "$obj/log_sink.o" "$obj/probes.o" "$obj/fetch.o" "$obj/market.o" "$obj/ftp_writer.o" "$obj/rpc_cache_writer.o" "$obj/rpc_park_writer.o" "$obj/prompt_cache_writer.o" "$obj/heap_info.o" "$obj/activity.o" "$obj/sha256.o" "$obj/dashboard.o" "$obj/stats.o" "$obj/usb_input.o" "${orbit_objs[@]}" \
-    --start-group "${libs[@]}" "$obj/libps5lm_kit.a" "$obj/libps5app_compat.a" "${heap_lib[@]}" "$out/gl/libps5lm_gl.a" --end-group \
+    "$obj/app_crt.o" "$obj/app_cpp_runtime.o" "$obj/main.o" "$obj/display.o" "$obj/model_plan.o" "$obj/fleet_worker.o" "$obj/settings.o" "$obj/report.o" "$obj/storage.o" "$obj/log_sink.o" "$obj/probes.o" "$obj/audio_probe.o" "$obj/fetch.o" "$obj/market.o" "$obj/ftp_writer.o" "$obj/rpc_cache_writer.o" "$obj/rpc_park_writer.o" "$obj/prompt_cache_writer.o" "$obj/heap_info.o" "$obj/activity.o" "$obj/sha256.o" "$obj/dashboard.o" "$obj/stats.o" "$obj/usb_input.o" "${orbit_objs[@]}" \
+    --start-group "${libs[@]}" "${whisper_libs[@]}" "${flite_libs[@]}" "$obj/libps5lm_kit.a" "$obj/libps5app_compat.a" "${heap_lib[@]}" "$out/gl/libps5lm_gl.a" --end-group \
     "$out/stubs/libSceAgc.so" "$out/stubs/libSceAgcDriver.so" "$out/stubs/libSceAmpr.so" "$out/stubs/libSceMouse.so" \
     "${radv_link_inputs[@]}" \
     --as-needed "$sdk"/target/lib/*.so

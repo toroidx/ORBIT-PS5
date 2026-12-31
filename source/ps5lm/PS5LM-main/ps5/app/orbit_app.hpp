@@ -32,7 +32,11 @@
 #include "core/memory_store_v2.hpp"
 #include "core/observation_controller.hpp"
 #include "core/resource_manager.hpp"
+#include "core/tts_engine.hpp"
 #include "core/visual_input.hpp"
+#include "core/voice_core.hpp"
+#include "core/voice_ui_controller.hpp"
+#include "core/whisper_transcriber.hpp"
 #include "orbit_ps5_adapter.hpp"
 #include "platform/platform_interfaces.hpp"
 #include "providers/multimodal_adapter.hpp"
@@ -423,6 +427,8 @@ struct OrbitUiSnapshot {
   std::string memory_last_action_message;
   MemoryUiStatus memory_last_action_status = MemoryUiStatus::Loaded;
   bool memory_op_in_progress = false;
+  // Phase 2.7F Push-to-Talk, STT review, and opt-in TTS status (zero raw PCM).
+  orbit::voice::VoiceUiSnapshot voice;
 };
 
 // Single application shell owning ORBIT state, config, memory, game notes,
@@ -686,6 +692,19 @@ class OrbitApp {
   MemoryOpResult delete_conversation_unsupported() const;
   MemoryOpResult consolidate_active_conversation();
 
+  // Phase 2.7F Voice UI & Push-to-Talk integration (reuses 2.7C-2.7E directly).
+  bool start_voice_ptt(std::string* error_out = nullptr);
+  bool release_voice_ptt(bool async = true, std::string* error_out = nullptr);
+  void cancel_voice();
+  void reset_voice_state();
+  bool edit_voice_transcription(const std::string& text, std::string* error_out = nullptr);
+  bool submit_voice_transcription(std::string* error_out = nullptr);
+  void discard_voice_transcription();
+  void set_voice_output_enabled(bool enabled);
+  bool is_voice_output_enabled() const;
+  void stop_voice_output();
+  orbit::voice::VoiceUiSnapshot voice_snapshot() const;
+
   Ps5PlatformBridge& platform() { return platform_; }
   const Ps5PlatformBridge& platform() const { return platform_; }
 
@@ -790,6 +809,10 @@ class OrbitApp {
   orbit::PhotoLibraryProbe photo_probe_{"/user/av_contents/photo"};
   orbit::LanFrameIngestServer lan_ingest_;
   std::atomic<bool> vision_model_capable_{false};
+  std::unique_ptr<orbit::voice::VoiceCore> voice_core_;
+  std::unique_ptr<orbit::voice::WhisperTranscriber> voice_stt_;
+  std::unique_ptr<orbit::voice::FliteTtsEngine> voice_tts_;
+  std::unique_ptr<orbit::voice::VoiceUiController> voice_ui_;
 };
 
 }  // namespace orbit::ps5

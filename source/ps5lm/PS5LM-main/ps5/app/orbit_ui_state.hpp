@@ -796,5 +796,417 @@ struct MemoryUiCursorState {
   }
 };
 
-}  // namespace orbit::ps5::ui_state
+// ---- Phase 2.6E: 4-tab navigation, Circle UX, sound policy, keyboard seam ----
 
+enum class PrimaryTab : int {
+  Home = 0,
+  Chat = 1,
+  Models = 2,
+  Settings = 3,
+};
+
+constexpr int kPrimaryTabCount = 4;
+
+inline const char* primary_tab_label(int tab) {
+  switch (static_cast<PrimaryTab>(tab)) {
+    case PrimaryTab::Home:     return "Home";
+    case PrimaryTab::Chat:     return "Chat";
+    case PrimaryTab::Models:   return "Models";
+    case PrimaryTab::Settings: return "Settings";
+    default:                   return "Home";
+  }
+}
+
+enum class ChatSubView : int {
+  Conversation = 0,
+  Memory = 1,
+};
+
+enum class ModelsSection : int {
+  Local = 0,
+  Suggested = 1,
+  Search = 2,
+  Downloads = 3,
+  GameLibrary = 4,
+};
+
+constexpr int kModelsSectionCount = 5;
+
+enum class SettingsCategoryId : int {
+  General = 0,
+  Observation = 1,
+  Model = 2,
+  Storage = 3,
+  Connectivity = 4,
+  Advanced = 5,
+};
+
+constexpr int kSettingsCategoryCount = 6;
+
+inline const char* settings_category_label(int idx) {
+  switch (static_cast<SettingsCategoryId>(idx)) {
+    case SettingsCategoryId::General:      return "General";
+    case SettingsCategoryId::Observation:  return "Observation";
+    case SettingsCategoryId::Model:        return "Model";
+    case SettingsCategoryId::Storage:      return "Storage";
+    case SettingsCategoryId::Connectivity: return "Connectivity";
+    case SettingsCategoryId::Advanced:     return "Advanced";
+    default:                               return "General";
+  }
+}
+
+enum class SettingsSubView : int {
+  None = 0,
+  Diagnostics = 1,
+  ConsoleMonitor = 2,
+  ApiReference = 3,
+};
+
+// Sound policy (Phase 2.6E): interface/navigation sounds are always disabled.
+// Only non-navigation event cues (model ready, download complete) may play if
+// the user explicitly enables Settings::sounds (OFF by default).
+struct SoundPolicy {
+  static constexpr bool default_sounds_enabled() { return false; }
+  static constexpr bool allow_navigation_cue() { return false; }
+  static constexpr bool allow_event_cue(bool user_sounds_enabled) { return user_sounds_enabled; }
+};
+
+enum class CircleAction : int {
+  None = 0,
+  ConsumedByKeyboard = 1,
+  BackToParent = 2,
+  ArmDoublePress = 3,
+  GoHome = 4,
+  RequestExit = 5,
+};
+
+struct CircleContext {
+  int primary_tab = static_cast<int>(PrimaryTab::Home);
+  bool keyboard_active = false;
+  bool busy = false;
+  bool has_nested_context = false;  // modal, dialog, picker, detail, secondary view, or list focus
+};
+
+// Deterministic Circle-button back / Home / exit state machine.
+// - While keyboard owns input: Circle is ignored (pending state cleared).
+// - While busy: Circle is ignored (pending state cleared).
+// - Nested screen / modal / detail / list: single press returns BackToParent.
+// - Top-level non-Home tab: double press within window returns GoHome.
+// - Top-level Home tab: single press is harmless; double press requests exit.
+class CircleBackController {
+ public:
+  static constexpr std::uint64_t kDefaultDoublePressWindowMs = 350;
+
+  explicit CircleBackController(std::uint64_t window_ms = kDefaultDoublePressWindowMs)
+      : window_ms_(window_ms > 0 ? window_ms : kDefaultDoublePressWindowMs) {}
+
+  std::uint64_t window_ms() const { return window_ms_; }
+  void set_window_ms(std::uint64_t window_ms) {
+    window_ms_ = window_ms > 0 ? window_ms : kDefaultDoublePressWindowMs;
+  }
+
+  bool has_pending() const { return pending_; }
+  int pending_tab() const { return pending_tab_; }
+
+  void clear_pending() {
+    pending_ = false;
+    pending_tab_ = -1;
+    pending_at_ms_ = 0;
+  }
+
+  // Expires stale double-press state if the timing window elapsed.
+  void tick(std::uint64_t now_ms) {
+    if (pending_ && (now_ms < pending_at_ms_ || (now_ms - pending_at_ms_) > window_ms_)) {
+      clear_pending();
+    }
+  }
+
+  CircleAction on_circle_press(const CircleContext& ctx, std::uint64_t now_ms) {
+    if (ctx.keyboard_active) {
+      clear_pending();
+      return CircleAction::ConsumedByKeyboard;
+    }
+    if (ctx.busy) {
+      clear_pending();
+      return CircleAction::None;
+    }
+    if (ctx.has_nested_context) {
+      clear_pending();
+      return CircleAction::BackToParent;
+    }
+    const bool within_window = pending_ &&
+                               pending_tab_ == ctx.primary_tab &&
+                               now_ms >= pending_at_ms_ &&
+                               (now_ms - pending_at_ms_) <= window_ms_;
+    if (within_window) {
+      clear_pending();
+      return (ctx.primary_tab == static_cast<int>(PrimaryTab::Home))
+                 ? CircleAction::RequestExit
+                 : CircleAction::GoHome;
+    }
+    pending_ = true;
+    pending_tab_ = ctx.primary_tab;
+    pending_at_ms_ = now_ms;
+    return CircleAction::ArmDoublePress;
+  }
+
+ private:
+  std::uint64_t window_ms_ = kDefaultDoublePressWindowMs;
+  bool pending_ = false;
+  int pending_tab_ = -1;
+  std::uint64_t pending_at_ms_ = 0;
+};
+
+// Native PS5 IME keyboard status (Phase 2.6E strict SDK honesty).
+// No verified SceIme / SceImeDialog headers or link flags exist in the
+// repository workspace (submodules are fetched only in CI), so ORBIT must not
+// invent unverified SceIme symbols.
+enum class KeyboardBackendStatus : int {
+  NativeImeApiUnavailableInWorkspace = 0,
+  HostFallbackPrompt = 1,
+};
+
+inline bool is_valid_utf8(const std::string& s) {
+  std::size_t i = 0;
+  const std::size_t n = s.size();
+  while (i < n) {
+    const unsigned char c = static_cast<unsigned char>(s[i]);
+    if (c < 0x80) {
+      ++i;
+    } else if ((c & 0xE0) == 0xC0) {
+      if (i + 1 >= n) return false;
+      const unsigned char c1 = static_cast<unsigned char>(s[i + 1]);
+      if ((c1 & 0xC0) != 0x80 || c < 0xC2) return false;
+      i += 2;
+    } else if ((c & 0xF0) == 0xE0) {
+      if (i + 2 >= n) return false;
+      const unsigned char c1 = static_cast<unsigned char>(s[i + 1]);
+      const unsigned char c2 = static_cast<unsigned char>(s[i + 2]);
+      if ((c1 & 0xC0) != 0x80 || (c2 & 0xC0) != 0x80) return false;
+      if (c == 0xE0 && c1 < 0xA0) return false;
+      if (c == 0xED && c1 >= 0xA0) return false;  // UTF-16 surrogates
+      i += 3;
+    } else if ((c & 0xF8) == 0xF0) {
+      if (i + 3 >= n) return false;
+      const unsigned char c1 = static_cast<unsigned char>(s[i + 1]);
+      const unsigned char c2 = static_cast<unsigned char>(s[i + 2]);
+      const unsigned char c3 = static_cast<unsigned char>(s[i + 3]);
+      if ((c1 & 0xC0) != 0x80 || (c2 & 0xC0) != 0x80 || (c3 & 0xC0) != 0x80) return false;
+      if (c == 0xF0 && c1 < 0x90) return false;
+      if (c > 0xF4 || (c == 0xF4 && c1 >= 0x90)) return false;
+      i += 4;
+    } else {
+      return false;
+    }
+  }
+  return true;
+}
+
+inline std::size_t utf8_codepoint_count(const std::string& s) {
+  std::size_t count = 0;
+  for (unsigned char c : s) {
+    if ((c & 0xC0) != 0x80) ++count;
+  }
+  return count;
+}
+
+struct TextValidationResult {
+  bool ok = false;
+  std::string text;
+  std::string error;
+};
+
+inline TextValidationResult validate_text_entry(const std::string& raw,
+                                                std::size_t max_chars = 400,
+                                                bool allow_empty = false,
+                                                bool trim = true) {
+  TextValidationResult res;
+  if (!is_valid_utf8(raw)) {
+    res.error = "Invalid UTF-8 text input";
+    return res;
+  }
+  std::string out = raw;
+  if (trim) {
+    std::size_t start = 0;
+    while (start < out.size() &&
+           (out[start] == ' ' || out[start] == '\t' || out[start] == '\r' || out[start] == '\n')) {
+      ++start;
+    }
+    std::size_t end = out.size();
+    while (end > start &&
+           (out[end - 1] == ' ' || out[end - 1] == '\t' || out[end - 1] == '\r' || out[end - 1] == '\n')) {
+      --end;
+    }
+    out = out.substr(start, end - start);
+  }
+  if (out.empty() && !allow_empty) {
+    res.error = "Text cannot be empty";
+    return res;
+  }
+  if (max_chars > 0 && utf8_codepoint_count(out) > max_chars) {
+    res.error = "Text exceeds maximum length";
+    return res;
+  }
+  res.ok = true;
+  res.text = std::move(out);
+  return res;
+}
+
+// Single-instance keyboard host state tracking ownership across text prompts.
+struct KeyboardHostState {
+  bool open = false;
+  int target = 0;
+  std::size_t max_length = 400;
+  bool allow_empty = false;
+  KeyboardBackendStatus backend = KeyboardBackendStatus::NativeImeApiUnavailableInWorkspace;
+
+  bool owns_circle_input() const { return open; }
+
+  bool begin(int target_id, std::size_t max_len = 400, bool allow_empty_val = false) {
+    if (open) return false;  // Prevent duplicate concurrent keyboard instances.
+    open = true;
+    target = target_id;
+    max_length = max_len;
+    allow_empty = allow_empty_val;
+    return true;
+  }
+
+  TextValidationResult confirm(const std::string& raw) {
+    if (!open) {
+      return { false, "", "No active text prompt" };
+    }
+    const TextValidationResult res = validate_text_entry(raw, max_length, allow_empty, true);
+    if (res.ok) {
+      open = false;
+      target = 0;
+    }
+    return res;
+  }
+
+  void cancel() {
+    open = false;
+    target = 0;
+  }
+};
+
+// ---- Phase 2.7F: Voice UI & Push-to-Talk pure status helpers ----
+
+enum class VoiceUiTone : std::uint8_t {
+  neutral = 0,
+  active,
+  review,
+  warning,
+  error,
+};
+
+struct VoiceStatusView {
+  VoiceUiTone tone = VoiceUiTone::neutral;
+  std::string badge;
+  std::string detail;
+  std::string tts_badge;
+  bool is_active = false;
+  bool can_start_ptt = false;
+  bool can_release_ptt = false;
+  bool can_cancel = false;
+  bool can_review = false;
+  bool can_stop_tts = false;
+};
+
+inline bool has_voice_nested_context(const orbit::voice::VoiceUiSnapshot& v) {
+  return v.state == orbit::voice::VoiceUiState::Listening ||
+         v.state == orbit::voice::VoiceUiState::Processing ||
+         v.state == orbit::voice::VoiceUiState::ReviewTranscription ||
+         v.state == orbit::voice::VoiceUiState::Speaking;
+}
+
+inline VoiceStatusView derive_voice_status(const OrbitUiSnapshot& snap) {
+  const auto& v = snap.voice;
+  VoiceStatusView out;
+
+  if (!v.voice_output_enabled) {
+    out.tts_badge = "TTS: Off";
+  } else if (!v.output_supported) {
+    out.tts_badge = "TTS: On (Output unavailable)";
+  } else if (!v.tts_available) {
+    out.tts_badge = "TTS: On (Engine unavailable)";
+  } else if (v.state == orbit::voice::VoiceUiState::Speaking) {
+    out.tts_badge = "TTS: Speaking";
+  } else {
+    out.tts_badge = "TTS: Ready";
+  }
+
+  switch (v.state) {
+    case orbit::voice::VoiceUiState::Listening:
+      out.tone = VoiceUiTone::active;
+      out.badge = "Listening";
+      out.detail = !v.detail_message.empty() ? v.detail_message
+                                             : "Listening — release to transcribe";
+      out.is_active = true;
+      out.can_release_ptt = true;
+      out.can_cancel = true;
+      return out;
+    case orbit::voice::VoiceUiState::Processing:
+      out.tone = VoiceUiTone::active;
+      out.badge = "Processing";
+      out.detail = !v.detail_message.empty() ? v.detail_message : "Transcribing locally...";
+      out.is_active = true;
+      out.can_cancel = true;
+      return out;
+    case orbit::voice::VoiceUiState::ReviewTranscription:
+      out.tone = VoiceUiTone::review;
+      out.badge = "Review transcription";
+      out.detail = !v.detail_message.empty()
+                       ? v.detail_message
+                       : "Review text before sending";
+      out.can_review = true;
+      out.can_cancel = true;
+      return out;
+    case orbit::voice::VoiceUiState::Speaking:
+      out.tone = VoiceUiTone::active;
+      out.badge = "Speaking";
+      out.detail = !v.detail_message.empty() ? v.detail_message : "Speaking response...";
+      out.is_active = true;
+      out.can_cancel = true;
+      out.can_stop_tts = true;
+      return out;
+    case orbit::voice::VoiceUiState::Cancelled:
+      out.tone = VoiceUiTone::warning;
+      out.badge = "Cancelled";
+      out.detail = !v.detail_message.empty() ? v.detail_message : "Voice cancelled";
+      out.can_start_ptt = true;
+      return out;
+    case orbit::voice::VoiceUiState::Unsupported:
+      out.tone = VoiceUiTone::warning;
+      out.badge = "Unsupported";
+      out.detail = !v.detail_message.empty()
+                       ? v.detail_message
+                       : "PS5 microphone input unsupported (AudioIn unavailable)";
+      out.can_start_ptt = true;
+      return out;
+    case orbit::voice::VoiceUiState::Error:
+      out.tone = VoiceUiTone::error;
+      out.badge = "Error";
+      out.detail = !v.last_error.empty()
+                       ? v.last_error
+                       : (!v.detail_message.empty() ? v.detail_message : "Voice error");
+      out.can_start_ptt = true;
+      return out;
+    case orbit::voice::VoiceUiState::Idle:
+    default:
+      out.tone = v.input_supported ? VoiceUiTone::neutral : VoiceUiTone::warning;
+      out.badge = "Idle";
+      if (!v.input_supported) {
+        out.detail = "Mic unsupported on PS5 (AudioIn unavailable)";
+      } else if (!v.stt_available) {
+        out.detail = "Ready (offline STT engine unavailable)";
+      } else if (v.pressure_limited) {
+        out.detail = "Ready (reduced buffer under memory pressure)";
+      } else {
+        out.detail = "Press R2 for Push-to-Talk";
+      }
+      out.can_start_ptt = true;
+      return out;
+  }
+}
+
+}  // namespace orbit::ps5::ui_state

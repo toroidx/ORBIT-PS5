@@ -2,9 +2,11 @@
 #include "probes.hpp"
 #include "log.hpp"
 
+#include "audio_probe.hpp"
 #include "fetch.hpp"
 #include "ftp_writer.hpp"
 #include "storage.hpp"
+#include "version.hpp"
 
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -370,6 +372,48 @@ void probe_memory(bool model_loaded) {
 #else
     (void) model_loaded;
 #endif
+}
+
+namespace {
+std::atomic<bool> g_audio_probe_busy{false};
+
+std::string orbit_content_version_from_macro() {
+    unsigned maj = 0, min = 0, pat = 0;
+    if (std::sscanf(ORBIT_VERSION, "%u.%u.%u", &maj, &min, &pat) == 3) {
+        char buf[32];
+        std::snprintf(buf, sizeof(buf), "%02u.%03u.%03u", maj + 1u, min, pat);
+        return buf;
+    }
+    return "unknown";
+}
+}  // namespace
+
+void probe_audio_in() {
+    const auto sink = [](const std::string & line) { ps5lm::log_line("%s\n", line.c_str()); };
+    const auto r = orbit::audio_probe::run_audio_in_probe(
+        ORBIT_VERSION, orbit_content_version_from_macro(), "PPSA94700", sink);
+    ps5lm::log_line("%s\n", orbit::audio_probe::format_audio_in_result(r).c_str());
+}
+
+void probe_audio_out(bool model_loaded) {
+    if (g_audio_probe_busy.exchange(true)) {
+        ps5lm::log_line("audio-probe[out]: skipped (another audio probe is running)\n");
+        return;
+    }
+    const auto sink = [](const std::string & line) { ps5lm::log_line("%s\n", line.c_str()); };
+    orbit::audio_probe::AudioOutProbeConfig cfg;
+    cfg.model_loaded = model_loaded;
+    cfg.mode_label = "standalone_direct_pcm";
+    (void) orbit::audio_probe::run_ps5_standalone_audio_out_probe(cfg, sink);
+    g_audio_probe_busy.store(false);
+}
+
+void probe_audio(bool model_loaded) {
+    ps5lm::log_line("audio-probe: start version=%s contentVersion=%s titleId=PPSA94700 model_loaded=%s\n",
+                    ORBIT_VERSION, orbit_content_version_from_macro().c_str(), model_loaded ? "true" : "false");
+    probe_audio_in();
+    probe_audio_out(model_loaded);
+    ps5lm::log_line("audio-probe: done\n");
 }
 
 }  // namespace ps5lm

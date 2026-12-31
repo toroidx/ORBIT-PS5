@@ -41,6 +41,11 @@ CORE_SRCS := \
 	src/core/lan_frame_ingest.cpp \
 	src/core/inference_scheduler.cpp \
 	src/core/observation_controller.cpp \
+	src/core/voice_core.cpp \
+	src/core/pcm_resampler.cpp \
+	src/core/whisper_transcriber.cpp \
+	src/core/tts_engine.cpp \
+	src/core/voice_ui_controller.cpp \
 	src/providers/posix_http_transport.cpp \
 	src/providers/openai_http_provider.cpp \
 	src/providers/multimodal_adapter.cpp
@@ -59,7 +64,7 @@ cli: $(CORE_OBJS) src/app/main_cli.cpp
 	@mkdir -p $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) $(CORE_OBJS) src/app/main_cli.cpp -o $(BUILD_DIR)/orbit_cli $(LDFLAGS)
 
-test: $(CORE_OBJS) tests/orbit_core_tests.cpp tests/resource_manager_tests.cpp tests/visual_input_tests.cpp tests/observation_controller_tests.cpp tests/multimodal_adapter_tests.cpp tests/knowledge_store_tests.cpp tests/knowledge_retriever_tests.cpp tests/knowledge_importer_tests.cpp tests/knowledge_inference_integration_tests.cpp tests/memory_store_v2_tests.cpp tests/memory_retrieval_tests.cpp tests/episodic_lifecycle_tests.cpp tests/episodic_consolidation_tests.cpp
+test: $(CORE_OBJS) tests/orbit_core_tests.cpp tests/resource_manager_tests.cpp tests/visual_input_tests.cpp tests/observation_controller_tests.cpp tests/multimodal_adapter_tests.cpp tests/knowledge_store_tests.cpp tests/knowledge_retriever_tests.cpp tests/knowledge_importer_tests.cpp tests/knowledge_inference_integration_tests.cpp tests/memory_store_v2_tests.cpp tests/memory_retrieval_tests.cpp tests/episodic_lifecycle_tests.cpp tests/episodic_consolidation_tests.cpp tests/voice_core_tests.cpp tests/stt_tests.cpp tests/tts_tests.cpp
 	@mkdir -p $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) $(CORE_OBJS) tests/orbit_core_tests.cpp -o $(BUILD_DIR)/orbit_tests -pthread $(LDFLAGS)
 	$(CXX) $(CXXFLAGS) $(BUILD_DIR)/src/core/resource_manager.o tests/resource_manager_tests.cpp -o $(BUILD_DIR)/resource_manager_tests -pthread $(LDFLAGS)
@@ -74,6 +79,9 @@ test: $(CORE_OBJS) tests/orbit_core_tests.cpp tests/resource_manager_tests.cpp t
 	$(CXX) $(CXXFLAGS) $(CORE_OBJS) tests/memory_retrieval_tests.cpp -o $(BUILD_DIR)/memory_retrieval_tests -pthread $(LDFLAGS)
 	$(CXX) $(CXXFLAGS) -Werror $(CORE_OBJS) tests/episodic_lifecycle_tests.cpp -o $(BUILD_DIR)/episodic_lifecycle_tests -pthread $(LDFLAGS)
 	$(CXX) $(CXXFLAGS) -Werror $(CORE_OBJS) tests/episodic_consolidation_tests.cpp -o $(BUILD_DIR)/episodic_consolidation_tests -pthread $(LDFLAGS)
+	$(CXX) $(CXXFLAGS) -Werror $(BUILD_DIR)/src/core/resource_manager.o $(BUILD_DIR)/src/core/voice_core.o tests/voice_core_tests.cpp -o $(BUILD_DIR)/voice_core_tests -pthread $(LDFLAGS)
+	$(CXX) $(CXXFLAGS) -Werror $(BUILD_DIR)/src/core/resource_manager.o $(BUILD_DIR)/src/core/voice_core.o $(BUILD_DIR)/src/core/pcm_resampler.o $(BUILD_DIR)/src/core/whisper_transcriber.o tests/stt_tests.cpp -o $(BUILD_DIR)/stt_tests -pthread $(LDFLAGS)
+	$(CXX) $(CXXFLAGS) -Werror $(BUILD_DIR)/src/core/resource_manager.o $(BUILD_DIR)/src/core/voice_core.o $(BUILD_DIR)/src/core/pcm_resampler.o $(BUILD_DIR)/src/core/tts_engine.o tests/tts_tests.cpp -o $(BUILD_DIR)/tts_tests -pthread $(LDFLAGS)
 	./$(BUILD_DIR)/orbit_tests
 	./$(BUILD_DIR)/resource_manager_tests
 	./$(BUILD_DIR)/visual_input_tests
@@ -87,6 +95,9 @@ test: $(CORE_OBJS) tests/orbit_core_tests.cpp tests/resource_manager_tests.cpp t
 	./$(BUILD_DIR)/memory_retrieval_tests
 	./$(BUILD_DIR)/episodic_lifecycle_tests
 	./$(BUILD_DIR)/episodic_consolidation_tests
+	./$(BUILD_DIR)/voice_core_tests
+	./$(BUILD_DIR)/stt_tests
+	./$(BUILD_DIR)/tts_tests
 
 # Cross-compile entry stub using ps5-payload-sdk toolchain when present.
 # Verify exact compiler wrapper & linker flags against your SDK release.
