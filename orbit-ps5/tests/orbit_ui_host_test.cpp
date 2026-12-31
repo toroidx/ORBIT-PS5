@@ -13,6 +13,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <iostream>
 #include <sstream>
 #include <string>
@@ -38,8 +39,8 @@ std::string make_temp_dir() {
 }
 
 void remove_temp_dir(const std::string& dir) {
-  const std::string rm_cmd = "rm -rf \"" + dir + "\"";
-  (void)std::system(rm_cmd.c_str());
+  std::error_code ec;
+  std::filesystem::remove_all(dir, ec);
 }
 
 // Loopback SSE mock server that sends chunk 1 immediately, waits for a release

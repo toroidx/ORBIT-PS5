@@ -20,6 +20,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <sstream>
@@ -182,8 +183,8 @@ void write_bytes(const std::string& path, const std::vector<std::uint8_t>& data)
 }
 
 void cleanup_dir(const std::string& dir) {
-  const std::string cmd = "rm -rf '" + dir + "'";
-  (void)std::system(cmd.c_str());
+  std::error_code ec;
+  std::filesystem::remove_all(dir, ec);
 }
 
 bool has_temp_upload_files(const std::string& dir) {

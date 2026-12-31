@@ -14,6 +14,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <mutex>
@@ -41,8 +42,8 @@ std::string make_temp_dir() {
 }
 
 void remove_temp_dir(const std::string& dir) {
-  const std::string cmd = "rm -rf \"" + dir + "\"";
-  (void)std::system(cmd.c_str());
+  std::error_code ec;
+  std::filesystem::remove_all(dir, ec);
 }
 
 void ensure_dir(const std::string& path) {
@@ -298,7 +299,8 @@ int main() {
       write_file(inbox_dir + "/archive.bin", "unsupported binary");
       write_file(inbox_dir + "/.hidden.json", "{}");
       ensure_dir(inbox_dir + "/subdir");
-      (void)::symlink((inbox_dir + "/elden_ring.json").c_str(), (inbox_dir + "/link.json").c_str());
+      assert(::symlink((inbox_dir + "/elden_ring.json").c_str(),
+                       (inbox_dir + "/link.json").c_str()) == 0);
 
       const auto packs = app.scan_knowledge_inbox();
       bool saw_er = false, saw_cp = false, saw_jsonl = false, saw_md = false, saw_txt = false, saw_bin = false;

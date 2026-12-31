@@ -28,6 +28,7 @@
 #include <cassert>
 #include <cstdint>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <sstream>
@@ -62,8 +63,8 @@ std::string make_temp_dir() {
 }
 
 void remove_temp_dir(const std::string& dir) {
-  const std::string cmd = "rm -rf \"" + dir + "\"";
-  (void)std::system(cmd.c_str());
+  std::error_code ec;
+  std::filesystem::remove_all(dir, ec);
 }
 
 void write_file(const std::string& path, const std::string& content) {

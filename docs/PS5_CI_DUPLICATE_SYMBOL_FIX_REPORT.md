@@ -2,7 +2,7 @@
 
 **Repository:** `toroidx/ORBIT-PS5` · **Branch:** `main`  
 **Identity (unchanged):** `ORBIT_VERSION 0.2.3` · `contentVersion 01.002.003` · Title ID `PPSA94700` · Content ID `UP9000-PPSA94700_00-ORBITCOMPANION01`  
-**Status:** Hardened & host-verified (**18/18 suites · 180/180 checks · 0 warnings `-Werror`** + mock `libmtmd.a` symbol-isolation link test) · **Actual GitHub Actions PS5 cross-build NOT YET EXECUTED (required before claiming final CI fix)**
+**Status:** **PS5 Cross-Build PASSED in GitHub Actions Run #16 (`236b97b`, `20m 31s`, 2 artifacts)** · Host-verified (**18/18 suites · 180/180 checks · 0 warnings `-U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3 -Werror`** + mock `libmtmd.a` symbol-isolation link test) · **Desktop Regression CI rerun pending** after fixing `-Werror=unused-result` on `std::system()` in 8 host test files (and `::symlink()` in `game_library_tests.cpp`)
 
 ---
 
@@ -106,8 +106,13 @@ Using a temporary mock `stb_image.h` + `mtmd-helper.cpp` → `libmtmd.a` in `/tm
 
 ---
 
-## 5. Remaining Limitations & Pending Verification
+## 5. CI Verification Results & Remaining Pending Checks
 
-- **GitHub Actions PS5 cross-build:** **NOT RUN** in this container (no `prospero-clang++`, `prospero-lld`, `cmake`, `third_party/llama.cpp/vendor/stb/stb_image.h`, or `libmtmd.a` present locally). Do not mark the CI duplicate-symbol issue fully closed until a manual GitHub Actions cross-build on `main` compiles `core_visual_input.cpp.o` against pinned `llama.cpp` `d2bceda3d`'s real `vendor/stb/stb_image.h` and finishes linking with `libmtmd.a` via `prospero-lld`.
-- **Real `vendor/stb/stb_image.h` audit:** Because `third_party/llama.cpp` is fetched only during CI, inspect the real `llvm-nm` guard output in `logs/target-b-orbit-build.log` on the next CI run to confirm zero global `stbi_*` exports from `core_visual_input.cpp.o`. If any symbol in `vendor/stb/stb_image.h` ignores `STBIDEF`, the hardened `build-app.sh` guard will now print its exact name and stop immediately.
-- **No push to GitHub and no PS5 deployment** were performed.
+- **GitHub Actions Run #16 (`236b97b`, `main`):**
+  - **`PS5 Cross-Build (Stock PS5LM Baseline + ORBIT Foundation)`:** **PASSED** in `20m 31s` (2 artifacts uploaded). This confirms Target A (`PPSA99575`) and Target B (`PPSA94700`) cross-compiled and linked with `libmtmd.a` without the `stbi_zlib_decode_buffer` duplicate-symbol error.
+  - **`ORBIT C++17 Desktop Regression Tests`:** **FAILED** after `1m 7s` (`Build and run orbit-ps5 tests`, `59s`, exit code `2`) on `ubuntu-24.04` due to `-Werror=unused-result` on `(void)std::system(cmd.c_str())` in `orbit-ps5/tests/episodic_lifecycle_tests.cpp:66` (`make: *** [Makefile:75: test] Error 1`).
+- **Local Desktop Regression Fix (applied, CI rerun pending):**
+  - Replaced `(void)std::system("rm -rf ...")` with `std::error_code ec; std::filesystem::remove_all(dir, ec);` across all 8 affected test files (`episodic_lifecycle_tests.cpp`, `memory_ui_tests.cpp`, `memory_cutover_tests.cpp`, `memory_retrieval_tests.cpp`, `game_library_tests.cpp`, `visual_input_tests.cpp`, `orbit_ui_host_test.cpp`, `orbit_app_ps5_host_test.cpp`), matching the existing repository convention.
+  - Changed `(void)::symlink(...)` to `assert(::symlink(...) == 0)` in `game_library_tests.cpp`.
+  - Verified all **18/18** host test suites (`make -C orbit-ps5 all` + remaining 5 PS5 host suites) pass cleanly under `-std=c++17 -O2 -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3 -Wall -Wextra -Wpedantic -Werror`, along with `scripts/test-version-consistency.sh` and `scripts/test-verify-orbit-artifact.sh` (`9/9`).
+- **Remaining:** Push and rerun GitHub Actions to confirm `ORBIT C++17 Desktop Regression Tests` turns green alongside `PS5 Cross-Build`. PS5 FW 14.42 hardware runtime testing for Phase 2.5B–2.5F and Phase 2.6B–2.6D.4 remains **NOT YET VERIFIED**. No push to GitHub or PS5 deployment was performed here.

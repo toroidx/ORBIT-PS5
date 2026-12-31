@@ -23,6 +23,7 @@
 #include <cassert>
 #include <cstdint>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <memory>
@@ -62,8 +63,8 @@ std::string make_temp_dir() {
 }
 
 void remove_temp_dir(const std::string& dir) {
-  const std::string cmd = "rm -rf \"" + dir + "\"";
-  (void)std::system(cmd.c_str());
+  std::error_code ec;
+  std::filesystem::remove_all(dir, ec);
 }
 
 bool file_exists(const std::string& path) {
