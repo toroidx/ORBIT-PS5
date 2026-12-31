@@ -4313,7 +4313,7 @@ void Dashboard::draw_dialogs(gfx::DrawList & l) const {
 
 void Dashboard::draw_exit_dialog(gfx::DrawList & l) const {
     const ui::Fonts & f = fonts_;
-    l.rect({ 0, 0, 1920, 1080 }, Color::rgb(0x000000).with_alpha(0.60f));
+    l.rounded_rect({ 0, 0, 1920, 1080 }, 0, Color::rgb(0x000000).with_alpha(0.60f));
     const Rect r{ 960 - 410, 540 - 160, 820, 320 };
     sheet(l, r);
     put(l, f.semibold, "Exit ORBIT?", r.x + 56, r.y + 84, 36, kInk);

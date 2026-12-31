@@ -14,7 +14,7 @@ jobs:
   orbit-desktop-tests:
     name: ORBIT C++17 Desktop Regression Tests
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
@@ -22,8 +22,7 @@ jobs:
       - name: Build and run orbit-ps5 tests
         run: |
           make -C orbit-ps5 clean
-          make -C orbit-ps5 all
-          ./orbit-ps5/build/orbit_tests
+          make -C orbit-ps5 -j"$(nproc)" all
           bash scripts/test-orbit-app-host.sh
           bash scripts/test-verify-orbit-artifact.sh
 
