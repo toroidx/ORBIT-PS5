@@ -64,7 +64,7 @@ cli: $(CORE_OBJS) src/app/main_cli.cpp
 	@mkdir -p $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) $(CORE_OBJS) src/app/main_cli.cpp -o $(BUILD_DIR)/orbit_cli $(LDFLAGS)
 
-test: $(CORE_OBJS) tests/orbit_core_tests.cpp tests/resource_manager_tests.cpp tests/visual_input_tests.cpp tests/observation_controller_tests.cpp tests/multimodal_adapter_tests.cpp tests/knowledge_store_tests.cpp tests/knowledge_retriever_tests.cpp tests/knowledge_importer_tests.cpp tests/knowledge_inference_integration_tests.cpp tests/memory_store_v2_tests.cpp tests/memory_retrieval_tests.cpp tests/episodic_lifecycle_tests.cpp tests/episodic_consolidation_tests.cpp tests/voice_core_tests.cpp tests/stt_tests.cpp tests/tts_tests.cpp
+test: $(CORE_OBJS) tests/orbit_core_tests.cpp tests/resource_manager_tests.cpp tests/visual_input_tests.cpp tests/observation_controller_tests.cpp tests/multimodal_adapter_tests.cpp tests/knowledge_store_tests.cpp tests/knowledge_retriever_tests.cpp tests/knowledge_importer_tests.cpp tests/knowledge_inference_integration_tests.cpp tests/memory_store_v2_tests.cpp tests/memory_retrieval_tests.cpp tests/episodic_lifecycle_tests.cpp tests/episodic_consolidation_tests.cpp tests/voice_core_tests.cpp tests/stt_tests.cpp tests/tts_tests.cpp tests/android_api_stage3_tests.cpp
 	@mkdir -p $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) $(CORE_OBJS) tests/orbit_core_tests.cpp -o $(BUILD_DIR)/orbit_tests -pthread $(LDFLAGS)
 	$(CXX) $(CXXFLAGS) $(BUILD_DIR)/src/core/resource_manager.o tests/resource_manager_tests.cpp -o $(BUILD_DIR)/resource_manager_tests -pthread $(LDFLAGS)
@@ -82,6 +82,7 @@ test: $(CORE_OBJS) tests/orbit_core_tests.cpp tests/resource_manager_tests.cpp t
 	$(CXX) $(CXXFLAGS) -Werror $(BUILD_DIR)/src/core/resource_manager.o $(BUILD_DIR)/src/core/voice_core.o tests/voice_core_tests.cpp -o $(BUILD_DIR)/voice_core_tests -pthread $(LDFLAGS)
 	$(CXX) $(CXXFLAGS) -Werror $(BUILD_DIR)/src/core/resource_manager.o $(BUILD_DIR)/src/core/voice_core.o $(BUILD_DIR)/src/core/pcm_resampler.o $(BUILD_DIR)/src/core/whisper_transcriber.o tests/stt_tests.cpp -o $(BUILD_DIR)/stt_tests -pthread $(LDFLAGS)
 	$(CXX) $(CXXFLAGS) -Werror $(BUILD_DIR)/src/core/resource_manager.o $(BUILD_DIR)/src/core/voice_core.o $(BUILD_DIR)/src/core/pcm_resampler.o $(BUILD_DIR)/src/core/tts_engine.o tests/tts_tests.cpp -o $(BUILD_DIR)/tts_tests -pthread $(LDFLAGS)
+	$(CXX) $(CXXFLAGS) -Werror $(CORE_OBJS) tests/android_api_stage3_tests.cpp -o $(BUILD_DIR)/android_api_stage3_tests -pthread $(LDFLAGS)
 	./$(BUILD_DIR)/orbit_tests
 	./$(BUILD_DIR)/resource_manager_tests
 	./$(BUILD_DIR)/visual_input_tests
@@ -98,6 +99,7 @@ test: $(CORE_OBJS) tests/orbit_core_tests.cpp tests/resource_manager_tests.cpp t
 	./$(BUILD_DIR)/voice_core_tests
 	./$(BUILD_DIR)/stt_tests
 	./$(BUILD_DIR)/tts_tests
+	./$(BUILD_DIR)/android_api_stage3_tests
 
 # Cross-compile entry stub using ps5-payload-sdk toolchain when present.
 # Verify exact compiler wrapper & linker flags against your SDK release.

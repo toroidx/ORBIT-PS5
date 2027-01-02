@@ -45,9 +45,16 @@ bool set_nonblocking(int fd) {
   return fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0;
 }
 
+int clamp_timeout_ms(int ms, int fallback_ms) {
+  const int v = ms > 0 ? ms : fallback_ms;
+  if (v <= 0) return 1000;
+  return std::clamp(v, 100, 300000);
+}
+
 int connect_with_timeout(const std::string& host,
                          std::uint16_t port,
                          int timeout_ms,
+                         TransportErrorKind& kind_out,
                          std::string& error_out) {
   struct addrinfo hints {};
   hints.ai_family = AF_UNSPEC;
@@ -57,6 +64,7 @@ int connect_with_timeout(const std::string& host,
   struct addrinfo* res = nullptr;
   const int gai = getaddrinfo(host.c_str(), port_str.c_str(), &hints, &res);
   if (gai != 0) {
+    kind_out = TransportErrorKind::NetworkError;
 #if defined(__PROSPERO__)
     error_out = "Host lookup failed (gai=" + std::to_string(gai) + ")";
 #else
@@ -66,6 +74,7 @@ int connect_with_timeout(const std::string& host,
   }
 
   int connected_fd = -1;
+  bool timed_out = false;
   for (struct addrinfo* p = res; p != nullptr; p = p->ai_next) {
     const int fd = socket(p->ai_family, p->ai_socktype, p->ai_protocol);
     if (fd < 0) continue;
@@ -91,8 +100,12 @@ int connect_with_timeout(const std::string& host,
     pfd.events = POLLOUT;
     const int pr = poll(&pfd, 1, timeout_ms);
     if (pr <= 0) {
-      error_out = pr == 0 ? "Connection timed out"
-                          : std::string("Poll failed: ") + std::strerror(errno);
+      if (pr == 0) {
+        timed_out = true;
+        error_out = "Connection timed out";
+      } else {
+        error_out = std::string("Poll failed: ") + std::strerror(errno);
+      }
       close(fd);
       continue;
     }
@@ -111,8 +124,11 @@ int connect_with_timeout(const std::string& host,
   }
 
   freeaddrinfo(res);
-  if (connected_fd < 0 && error_out.empty()) {
-    error_out = "Unable to connect to endpoint";
+  if (connected_fd < 0) {
+    kind_out = timed_out ? TransportErrorKind::ConnectTimeout : TransportErrorKind::NetworkError;
+    if (error_out.empty()) {
+      error_out = "Unable to connect to endpoint";
+    }
   }
   return connected_fd;
 }
@@ -121,16 +137,19 @@ bool send_all(int fd,
               const std::string& data,
               int timeout_ms,
               const std::shared_ptr<std::atomic<bool>>& cancel_flag,
+              TransportErrorKind& kind_out,
               std::string& error_out) {
   std::size_t sent = 0;
   const std::int64_t deadline = monotonic_ms() + timeout_ms;
   while (sent < data.size()) {
     if (cancel_flag && cancel_flag->load()) {
+      kind_out = TransportErrorKind::Cancelled;
       error_out = "Request cancelled";
       return false;
     }
     const int remaining = static_cast<int>(deadline - monotonic_ms());
     if (remaining <= 0) {
+      kind_out = TransportErrorKind::WriteTimeout;
       error_out = "Send timed out";
       return false;
     }
@@ -143,6 +162,7 @@ bool send_all(int fd,
       continue;
     }
     if (pr <= 0) {
+      kind_out = pr == 0 ? TransportErrorKind::WriteTimeout : TransportErrorKind::NetworkError;
       error_out = pr == 0 ? "Send timed out"
                           : std::string("Send poll failed: ") + std::strerror(errno);
       return false;
@@ -150,6 +170,7 @@ bool send_all(int fd,
     const ssize_t n = send(fd, data.data() + sent, data.size() - sent, 0);
     if (n < 0) {
       if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) continue;
+      kind_out = TransportErrorKind::NetworkError;
       error_out = std::string("Send failed: ") + std::strerror(errno);
       return false;
     }
@@ -300,13 +321,28 @@ HttpResponse PosixHttpTransport::execute(const HttpRequest& request) {
   const std::int64_t started = monotonic_ms();
 
   if (request.host.empty() || request.port == 0) {
+    resp.error_kind = TransportErrorKind::InvalidRequest;
     resp.error = "Invalid HTTP host or port";
     return resp;
   }
 
+  const int connect_ms = clamp_timeout_ms(request.connect_timeout_ms, 4000);
+  const int write_ms = clamp_timeout_ms(request.write_timeout_ms, connect_ms);
+  const int header_ms = clamp_timeout_ms(request.header_timeout_ms, request.read_timeout_ms);
+  const int idle_ms = clamp_timeout_ms(request.stream_idle_timeout_ms, request.read_timeout_ms);
+  const int total_read_ms = clamp_timeout_ms(request.read_timeout_ms, 30000);
+
+  if (request.cancel_flag && request.cancel_flag->load()) {
+    resp.error_kind = TransportErrorKind::Cancelled;
+    resp.error = "Request cancelled";
+    return resp;
+  }
+
+  TransportErrorKind err_kind = TransportErrorKind::None;
   std::string err;
-  const int fd = connect_with_timeout(request.host, request.port, request.connect_timeout_ms, err);
+  const int fd = connect_with_timeout(request.host, request.port, connect_ms, err_kind, err);
   if (fd < 0) {
+    resp.error_kind = err_kind;
     resp.error = err;
     return resp;
   }
@@ -329,8 +365,9 @@ HttpResponse PosixHttpTransport::execute(const HttpRequest& request) {
     req_stream << request.body;
   }
 
-  if (!send_all(fd, req_stream.str(), request.connect_timeout_ms, request.cancel_flag, err)) {
+  if (!send_all(fd, req_stream.str(), write_ms, request.cancel_flag, err_kind, err)) {
     close(fd);
+    resp.error_kind = err_kind;
     resp.error = err;
     return resp;
   }
@@ -350,6 +387,7 @@ HttpResponse PosixHttpTransport::execute(const HttpRequest& request) {
     if (is_chunked) {
       chunk_decoder.feed(data, len, decoded);
       if (chunk_decoder.failed()) {
+        resp.error_kind = TransportErrorKind::ProtocolError;
         resp.error = chunk_decoder.error();
         return false;
       }
@@ -368,19 +406,22 @@ HttpResponse PosixHttpTransport::execute(const HttpRequest& request) {
     return true;
   };
 
-  const std::int64_t read_deadline = monotonic_ms() + request.read_timeout_ms;
+  std::int64_t read_deadline = monotonic_ms() + header_ms;
   char chunk[4096];
   bool transport_failed = false;
 
   while (true) {
     if (request.cancel_flag && request.cancel_flag->load()) {
+      resp.error_kind = TransportErrorKind::Cancelled;
       resp.error = "Request cancelled";
       transport_failed = true;
       break;
     }
     const int remaining = static_cast<int>(read_deadline - monotonic_ms());
     if (remaining <= 0) {
-      resp.error = "Read timed out";
+      resp.error_kind =
+          headers_parsed ? TransportErrorKind::ReadTimeout : TransportErrorKind::HeaderTimeout;
+      resp.error = headers_parsed ? "Read timed out" : "Header timed out";
       transport_failed = true;
       break;
     }
@@ -392,13 +433,16 @@ HttpResponse PosixHttpTransport::execute(const HttpRequest& request) {
     const int pr = poll(&pfd, 1, wait_ms);
     if (pr < 0) {
       if (errno == EINTR) continue;
+      resp.error_kind = TransportErrorKind::NetworkError;
       resp.error = std::string("Receive poll failed: ") + std::strerror(errno);
       transport_failed = true;
       break;
     }
     if (pr == 0) {
       if (request.cancel_flag) continue;
-      resp.error = "Read timed out";
+      resp.error_kind =
+          headers_parsed ? TransportErrorKind::ReadTimeout : TransportErrorKind::HeaderTimeout;
+      resp.error = headers_parsed ? "Read timed out" : "Header timed out";
       transport_failed = true;
       break;
     }
@@ -406,11 +450,17 @@ HttpResponse PosixHttpTransport::execute(const HttpRequest& request) {
     const ssize_t n = recv(fd, chunk, sizeof(chunk), 0);
     if (n < 0) {
       if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) continue;
+      resp.error_kind = TransportErrorKind::NetworkError;
       resp.error = std::string("Receive failed: ") + std::strerror(errno);
       transport_failed = true;
       break;
     }
     if (n == 0) break;  // EOF
+
+    if (headers_parsed && request.on_line) {
+      // Refresh streaming idle deadline upon receiving bytes.
+      read_deadline = monotonic_ms() + idle_ms;
+    }
 
     if (!headers_parsed) {
       header_buf.append(chunk, static_cast<std::size_t>(n));
@@ -422,6 +472,7 @@ HttpResponse PosixHttpTransport::execute(const HttpRequest& request) {
       }
       if (hdr_end == std::string::npos) {
         if (header_buf.size() > 65536) {
+          resp.error_kind = TransportErrorKind::ProtocolError;
           resp.error = "HTTP response headers exceeded maximum size";
           transport_failed = true;
           break;
@@ -430,6 +481,7 @@ HttpResponse PosixHttpTransport::execute(const HttpRequest& request) {
       }
 
       headers_parsed = true;
+      read_deadline = monotonic_ms() + (request.on_line ? idle_ms : total_read_ms);
       const std::string header_block = header_buf.substr(0, hdr_end);
       const std::string initial_body = header_buf.substr(hdr_end + sep_len);
       header_buf.clear();
@@ -495,16 +547,19 @@ HttpResponse PosixHttpTransport::execute(const HttpRequest& request) {
   }
 
   if (!headers_parsed) {
+    resp.error_kind = TransportErrorKind::ProtocolError;
     resp.error = "Incomplete HTTP response received";
     return resp;
   }
 
   if (is_chunked && !chunk_decoder.done()) {
+    resp.error_kind = TransportErrorKind::ProtocolError;
     resp.error = "Incomplete chunked HTTP response: EOF before terminating chunk";
     return resp;
   }
 
   if (has_length && resp.body.size() < content_length) {
+    resp.error_kind = TransportErrorKind::ProtocolError;
     resp.error = "Incomplete HTTP response: received " + std::to_string(resp.body.size()) +
                  " of " + std::to_string(content_length) + " bytes";
     return resp;

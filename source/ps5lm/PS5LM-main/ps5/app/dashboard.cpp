@@ -78,7 +78,9 @@ enum class Setting : int { orbit_tone, orbit_spoiler, sounds, exit_hint,
                            obs_status, obs_frames, obs_timestamps, obs_interval, obs_start, obs_pause_resume, obs_stop,
                            auto_load, default_model, ctx_cap, kv_type, disk_cache, disk_cache_mib,
                            tools, scratch_limit, clear_scratch, download_dir, storage, orbit_storage,
-                           orbit_endpoint, api_key, open_api,
+                           orbit_provider_mode, remote_enabled, remote_host, remote_port,
+                           remote_api_key, remote_model, remote_test_conn, remote_discover_models,
+                           remote_status, orbit_endpoint, api_key, open_api,
                            introspect, debug_report, report_kernel_log, open_console, open_diagnostics };
 
 struct SettingRow {
@@ -89,7 +91,7 @@ struct SettingRow {
 
 struct SettingCategory {
     const char * name;
-    SettingRow   rows[7];
+    SettingRow   rows[12];
     int          count;
 };
 
@@ -126,10 +128,19 @@ constexpr SettingCategory kCategories[] = {
         { Setting::orbit_storage, "Memory backend", "Persistent local JSON storage for chat and memories" } },
       6 },
     { "Connectivity",
-      { { Setting::orbit_endpoint, "Loopback runtime", "Internal llama-server endpoint owned by this application" },
+      { { Setting::orbit_provider_mode, "Inference provider", "Select Local PS5 runtime or Android Remote Host (no silent fallback)" },
+        { Setting::remote_enabled, "Remote host enabled", "Must be enabled to send requests to ORBIT-Android-Host" },
+        { Setting::remote_host, "Remote host / IP", "IPv4 or hostname only (no scheme, port, credentials, or path)" },
+        { Setting::remote_port, "Remote port", "TCP port for ORBIT-Android-Host (default 8080)" },
+        { Setting::remote_api_key, "Remote API key", "Stored in 0600 token file (never written to JSON or displayed)" },
+        { Setting::remote_model, "Remote model", "Auto uses discovered model; or pick a specific model ID" },
+        { Setting::remote_test_conn, "Test remote connection", "Checks /health then authenticated /v1/models" },
+        { Setting::remote_discover_models, "Discover remote models", "Queries /v1/models on the configured remote host" },
+        { Setting::remote_status, "Remote diagnostics", "Safe status, latency, tokens, and remote cancel limitation" },
+        { Setting::orbit_endpoint, "Loopback runtime", "Internal llama-server endpoint owned by this application" },
         { Setting::api_key, "API key", "The chat page and every client must send it. A change restarts the model" },
         { Setting::open_api, "API endpoints & examples", "Open the full local API reference and curl examples" } },
-      3 },
+      12 },
     { "Advanced",
       { { Setting::introspect, "Logits and activations API",
           "Off: /v1/introspect is closed. On: the raw numbers. A change restarts the model" },
@@ -621,12 +632,15 @@ bool toggle_value(const Settings & s, Setting id) {
 bool is_action(Setting id) {
     return id == Setting::clear_scratch || id == Setting::debug_report ||
            id == Setting::obs_start || id == Setting::obs_pause_resume || id == Setting::obs_stop ||
+           id == Setting::remote_enabled || id == Setting::remote_host || id == Setting::remote_port ||
+           id == Setting::remote_test_conn || id == Setting::remote_discover_models ||
            id == Setting::open_api || id == Setting::open_console || id == Setting::open_diagnostics;
 }
 
 // Read-only status rows under Settings.
 bool is_info(Setting id) {
     return id == Setting::orbit_endpoint || id == Setting::orbit_storage ||
+           id == Setting::remote_status ||
            id == Setting::obs_status || id == Setting::obs_frames || id == Setting::obs_timestamps ||
            id == Setting::exit_hint;
 }
@@ -649,6 +663,9 @@ struct Choice {
     std::string orbit_tone;
     int         spoiler_level = -1;
     uint32_t    obs_interval_ms = 0;
+    int         provider_mode = -1;
+    int         remote_key_action = 0;  // 1 = set/replace, 2 = clear
+    std::string remote_model_id;
     bool        current = false;
 };
 
@@ -656,14 +673,14 @@ std::vector<Choice> choices_of(const Settings & s, Setting id, const std::vector
                                const std::vector<Drive> & drives, const orbit::ps5::OrbitUiSnapshot & orbit) {
     std::vector<Choice> out;
     const auto add = [&](std::string label, std::string note, bool current, auto set) {
-        Choice c{ std::move(label), std::move(note), s, "", -1, 0, current };
+        Choice c{ std::move(label), std::move(note), s, "", -1, 0, -1, 0, "", current };
         set(c.value);
         out.push_back(std::move(c));
     };
     switch (id) {
         case Setting::orbit_tone:
             for (const char * key : orbit_ui::kOrbitToneKeys) {
-                Choice c{ orbit_ui::tone_display_label(key), orbit_ui::tone_description(key), s, key, -1, 0,
+                Choice c{ orbit_ui::tone_display_label(key), orbit_ui::tone_description(key), s, key, -1, 0, -1, 0, "",
                           orbit.tone == key };
                 out.push_back(std::move(c));
             }
@@ -674,7 +691,7 @@ std::vector<Choice> choices_of(const Settings & s, Setting id, const std::vector
             };
             for (auto lvl : levels) {
                 Choice c{ orbit_ui::spoiler_display_label(lvl), orbit_ui::spoiler_description(lvl), s, "",
-                          static_cast<int>(lvl), 0, orbit.knowledge_spoiler_level == lvl };
+                          static_cast<int>(lvl), 0, -1, 0, "", orbit.knowledge_spoiler_level == lvl };
                 out.push_back(std::move(c));
             }
             break;
@@ -685,11 +702,56 @@ std::vector<Choice> choices_of(const Settings & s, Setting id, const std::vector
                                   : ms == 1000 ? "Experimental 1 FPS default"
                                   : ms == 2000 ? "Lower CPU / memory load (0.5 FPS)"
                                                : "Minimal polling (0.2 FPS)";
-                Choice c{ format("%u ms", ms), note, s, "", -1, ms,
+                Choice c{ format("%u ms", ms), note, s, "", -1, ms, -1, 0, "",
                           orbit.observation_configured_interval_ms == ms };
                 out.push_back(std::move(c));
             }
             break;
+        case Setting::orbit_provider_mode: {
+            Choice local{ orbit_ui::provider_mode_display_label(orbit::ProviderTargetMode::LocalPs5),
+                          "On-console llama-server loopback", s, "", -1, 0,
+                          static_cast<int>(orbit::ProviderTargetMode::LocalPs5), 0, "",
+                          orbit.active_provider_mode == orbit::ProviderTargetMode::LocalPs5 };
+            Choice remote{ orbit_ui::provider_mode_display_label(orbit::ProviderTargetMode::RemoteLanHost),
+                           "ORBIT-Android-Host over LAN (no fallback)", s, "", -1, 0,
+                           static_cast<int>(orbit::ProviderTargetMode::RemoteLanHost), 0, "",
+                           orbit.active_provider_mode == orbit::ProviderTargetMode::RemoteLanHost };
+            out.push_back(std::move(local));
+            out.push_back(std::move(remote));
+            break;
+        }
+        case Setting::remote_api_key: {
+            Choice set_key{ orbit.remote_api_key_configured ? "Replace API key" : "Set API key",
+                            "Saved to 0600 token file (not shown)", s, "", -1, 0, -1, 1, "", false };
+            out.push_back(std::move(set_key));
+            if (orbit.remote_api_key_configured) {
+                Choice clear_key{ "Clear saved API key",
+                                  "Removes token file and in-memory key", s, "", -1, 0, -1, 2, "", false };
+                out.push_back(std::move(clear_key));
+            }
+            break;
+        }
+        case Setting::remote_model: {
+            Choice auto_choice{ "Auto",
+                                orbit.remote_discovered_model.empty()
+                                    ? "Use first discovered model"
+                                    : ("Discovered: " + orbit.remote_discovered_model),
+                                s, "", -1, 0, -1, 0, "", orbit.remote_model.empty() };
+            out.push_back(std::move(auto_choice));
+            bool seen_current = orbit.remote_model.empty();
+            for (const auto & mid : orbit.remote_discovered_models) {
+                const bool cur = (!orbit.remote_model.empty() && orbit.remote_model == mid);
+                if (cur) seen_current = true;
+                Choice c{ mid, "Discovered from /v1/models", s, "", -1, 0, -1, 0, mid, cur };
+                out.push_back(std::move(c));
+            }
+            if (!seen_current && !orbit.remote_model.empty()) {
+                Choice cur_override{ orbit.remote_model, "Configured override", s, "", -1, 0, -1, 0,
+                                     orbit.remote_model, true };
+                out.push_back(std::move(cur_override));
+            }
+            break;
+        }
         case Setting::default_model:
             add("None", "Wait for a choice", s.default_model.empty(), [](Settings & v) { v.default_model.clear(); });
             for (const auto & m : models) {
@@ -932,11 +994,28 @@ void Dashboard::open_prompt(PromptTarget target, ui::Feedback & feedback) {
         prompt_.field.set_placeholder(orbit_.voice.pending_transcription.empty()
                                           ? "Enter corrected text before sending"
                                           : orbit_.voice.pending_transcription);
+    } else if (target == PromptTarget::remote_host) {
+        prompt_.set_title("Android Remote Host / IPv4");
+        prompt_.field.set_placeholder(orbit_.remote_host.empty()
+                                          ? "e.g. 192.168.1.50 (host or IPv4 only)"
+                                          : orbit_.remote_host);
+    } else if (target == PromptTarget::remote_port) {
+        prompt_.set_title("Android Remote Port");
+        prompt_.field.set_placeholder(std::to_string(orbit_.remote_port > 0 ? orbit_.remote_port : 8080));
+    } else if (target == PromptTarget::remote_api_key) {
+        prompt_.set_title("Remote Host Bearer API Key");
+        prompt_.field.set_placeholder("Enter Bearer API key (saved to 0600 token file)");
     } else {
         prompt_.set_title("Message ORBIT");
-        prompt_.field.set_placeholder(orbit_.server_serving
-                                          ? "Ask ORBIT (streams from local model)"
-                                          : "Ask ORBIT (offline fallback active)");
+        const bool is_remote = (orbit_.active_provider_mode == orbit::ProviderTargetMode::RemoteLanHost);
+        const char * ph = is_remote
+                              ? (orbit_.remote_endpoint_state == orbit::EndpointState::Connected
+                                     ? "Ask ORBIT (Android Remote Host)"
+                                     : "Ask ORBIT (Remote Host disconnected - no fallback)")
+                              : (orbit_.server_serving
+                                     ? "Ask ORBIT (streams from local model)"
+                                     : "Ask ORBIT (offline fallback active)");
+        prompt_.field.set_placeholder(ph);
     }
     prompt_.open(feedback);
 }
@@ -961,6 +1040,12 @@ void Dashboard::submit_prompt_text(const std::string & text) {
                      orbit_ui::summary_category_filter_key(mem_.summary_filter_idx) };
     } else if (prompt_target_ == PromptTarget::voice_review) {
         request_ = { Request::orbit_voice_edit, text };
+    } else if (prompt_target_ == PromptTarget::remote_host) {
+        request_ = { Request::orbit_remote_host, text };
+    } else if (prompt_target_ == PromptTarget::remote_port) {
+        request_ = { Request::orbit_remote_port, text };
+    } else if (prompt_target_ == PromptTarget::remote_api_key) {
+        request_ = { Request::orbit_remote_api_key_set, text };
     } else {
         request_ = { Request::orbit_ask, text };
         chat_scroll_ = 0;
@@ -1183,7 +1268,9 @@ void Dashboard::update(const hui::InputFrame & raw, float dt, ui::Feedback & fee
             target = kListY + header_off + (float) std::max(0, mem_.cursor - first) * kRowPitch;
         }
     } else if (page_ == kSettingsPage) {
-        target = in_rows_ ? kListY + (float) setting_row_ * kRowPitch
+        const int ccount = kCategories[setting_category_].count;
+        const int first = first_visible(setting_row_, ccount);
+        target = in_rows_ ? kListY + (float) std::max(0, setting_row_ - first) * kRowPitch
                           : kListY + (float) setting_category_ * kRailPitch;
     }
     if (age_ <= dt) {
@@ -2018,6 +2105,16 @@ void Dashboard::update_settings(const hui::InputFrame & input, ui::Feedback & fe
         }
     } else if (id == Setting::obs_stop) {
         request_ = { Request::orbit_obs_stop, "" };
+    } else if (id == Setting::remote_enabled) {
+        request_ = { Request::orbit_remote_toggle, "" };
+    } else if (id == Setting::remote_host) {
+        open_prompt(PromptTarget::remote_host, feedback);
+    } else if (id == Setting::remote_port) {
+        open_prompt(PromptTarget::remote_port, feedback);
+    } else if (id == Setting::remote_test_conn) {
+        request_ = { Request::orbit_remote_test_conn, "" };
+    } else if (id == Setting::remote_discover_models) {
+        request_ = { Request::orbit_remote_discover_models, "" };
     } else if (id == Setting::clear_scratch) {
         request_ = { Request::clear_scratch, "" };
     } else if (id == Setting::storage) {
@@ -2053,14 +2150,27 @@ void Dashboard::update_picker(const hui::InputFrame & input, ui::Feedback & feed
     picker_cursor_ = std::clamp(picker_cursor_, 0, std::max(0, (int) all.size() - 1));
     walk(input, picker_cursor_, (int) all.size(), feedback);
     if (input.is_pressed(Action::confirm) && !all.empty()) {
+        const Choice & picked = all[(size_t) picker_cursor_];
         if (id == Setting::orbit_tone) {
-            request_ = { Request::orbit_tone, all[(size_t) picker_cursor_].orbit_tone };
+            request_ = { Request::orbit_tone, picked.orbit_tone };
         } else if (id == Setting::orbit_spoiler) {
-            request_ = { Request::orbit_spoiler, "", all[(size_t) picker_cursor_].spoiler_level };
+            request_ = { Request::orbit_spoiler, "", picked.spoiler_level };
         } else if (id == Setting::obs_interval) {
-            request_ = { Request::orbit_obs_interval, "", (int) all[(size_t) picker_cursor_].obs_interval_ms };
+            request_ = { Request::orbit_obs_interval, "", (int) picked.obs_interval_ms };
+        } else if (id == Setting::orbit_provider_mode) {
+            request_ = { Request::orbit_provider_mode, "", picked.provider_mode };
+        } else if (id == Setting::remote_api_key) {
+            picker_ = false;
+            if (picked.remote_key_action == 1) {
+                open_prompt(PromptTarget::remote_api_key, feedback);
+            } else if (picked.remote_key_action == 2) {
+                request_ = { Request::orbit_remote_api_key_clear, "" };
+            }
+            return;
+        } else if (id == Setting::remote_model) {
+            request_ = { Request::orbit_remote_model, picked.remote_model_id };
         } else {
-            settings_ = all[(size_t) picker_cursor_].value;
+            settings_ = picked.value;
             request_ = { Request::settings, "" };
         }
         picker_ = false;
@@ -4102,9 +4212,11 @@ void Dashboard::draw_settings(gfx::DrawList & l) const {
         put(l, f.regular, kCategories[i].name, kLeft, y + 42, 26, on ? kInk : kInk2);
     }
     const SettingCategory & c = kCategories[setting_category_];
-    for (int i = 0; i < c.count; ++i) {
+    const int first = first_visible(setting_row_, c.count);
+    const int end = std::min(c.count, first + kVisibleRows);
+    for (int i = first; i < end; ++i) {
         const SettingRow & r = c.rows[i];
-        const float y = kListY + kRowPitch * (float) i;
+        const float y = kListY + kRowPitch * (float) (i - first);
         std::string row_label = r.label;
         if (r.id == Setting::obs_pause_resume) {
             row_label = orbit_.observation_state == orbit::ObservationState::Paused
@@ -4112,7 +4224,7 @@ void Dashboard::draw_settings(gfx::DrawList & l) const {
                             : "Pause observation";
         }
         put(l, f.regular, row_label, kListX + 28, y + 36, 26, kInk);
-        // Dynamic help line for debug report and Observation rows.
+        // Dynamic help line for debug report, Observation, and Remote Host rows.
         const bool status = r.id == Setting::debug_report && !report_status_.empty();
         std::string help_text = status ? report_status_ : std::string(r.help);
         Color help_color = status && report_status_.rfind("Failed", 0) == 0 ? kRed : status ? kInk2 : kInk3;
@@ -4125,12 +4237,97 @@ void Dashboard::draw_settings(gfx::DrawList & l) const {
             help_text = "Deduplicated " + std::to_string(orbit_.observation_frames_deduplicated) +
                         "  \xC2\xB7  Scene changes " + std::to_string(orbit_.observation_scene_changes) +
                         "  \xC2\xB7  Events " + std::to_string(orbit_.observation_event_candidates) + " (signal only)";
+        } else if (r.id == Setting::remote_status) {
+            std::string diag = orbit_.remote_status_message;
+            if (!orbit_.remote_last_error_category.empty() && orbit_.remote_last_error_category != "none") {
+                diag += "  \xC2\xB7  err: " + orbit_.remote_last_error_category;
+            }
+            if (orbit_.remote_last_http_status > 0) {
+                diag += "  \xC2\xB7  HTTP " + std::to_string(orbit_.remote_last_http_status);
+            }
+            if (orbit_.remote_last_latency_ms >= 0) {
+                diag += "  \xC2\xB7  " + std::to_string(orbit_.remote_last_latency_ms) + " ms";
+            }
+            if (orbit_.remote_last_usage_reported) {
+                diag += "  \xC2\xB7  tok " + std::to_string(orbit_.remote_last_prompt_tokens) + "/" +
+                        std::to_string(orbit_.remote_last_completion_tokens);
+            }
+            diag += "  \xC2\xB7  cancel: off";
+            help_text = diag;
+            if (orbit_.remote_endpoint_state == orbit::EndpointState::AuthFailed ||
+                orbit_.remote_endpoint_state == orbit::EndpointState::ServerError ||
+                orbit_.remote_endpoint_state == orbit::EndpointState::ClientError) {
+                help_color = kRed;
+            } else if (orbit_.remote_endpoint_state == orbit::EndpointState::ModelUnavailable ||
+                       orbit_.remote_endpoint_state == orbit::EndpointState::Busy) {
+                help_color = kAmber;
+            } else if (orbit_.remote_endpoint_state == orbit::EndpointState::Connected) {
+                help_color = kGreen;
+            }
+        } else if (r.id == Setting::remote_api_key && orbit_.remote_api_key_configured) {
+            help_text = "Key configured via " + orbit_.remote_api_key_source + " (never shown or logged)";
+        } else if ((r.id == Setting::remote_test_conn || r.id == Setting::remote_discover_models) &&
+                   orbit_.remote_op_in_flight) {
+            help_text = "Remote request in progress...";
+            help_color = kCyan;
+        } else if (r.id == Setting::remote_host && !orbit_.remote_endpoint_label.empty()) {
+            help_text = "Endpoint: " + orbit_.remote_endpoint_label;
         }
-        put(l, f.regular, f.regular.font->fit(help_text, 20, kRight - kListX - 180),
+        put(l, f.regular, f.regular.font->fit(help_text, 20, kRight - kListX - 240),
              kListX + 28, y + 66, 20, help_color);
         const float cy = y + kRowH * 0.5f;
         if (is_toggle(r.id)) {
             toggle_switch(l, kRight - 28, cy, toggle_value(settings_, r.id));
+        } else if (r.id == Setting::remote_enabled) {
+            toggle_switch(l, kRight - 28, cy, orbit_.remote_enabled);
+        } else if (r.id == Setting::orbit_provider_mode) {
+            const bool focus = in_rows_ && i == setting_row_;
+            const Color tc = focus ? kInk : (orbit_.active_provider_mode == orbit::ProviderTargetMode::RemoteLanHost ? kCyan : kInk2);
+            put(l, f.regular, orbit_ui::provider_mode_display_label(orbit_.active_provider_mode),
+                kRight - 68, y + 50, 24, tc, gfx::Align::right);
+            l.line(kRight - 44, cy - 4, kRight - 36, cy + 4, 2.4f, tc);
+            l.line(kRight - 36, cy + 4, kRight - 28, cy - 4, 2.4f, tc);
+        } else if (r.id == Setting::remote_host) {
+            const std::string hv = orbit_.remote_host.empty() ? "Not set" : orbit_.remote_host;
+            put(l, f.mono, f.mono.font->fit(hv, 21, 360), kRight - 28, y + 50, 21,
+                orbit_.remote_host.empty() ? kAmber : kInk2, gfx::Align::right);
+        } else if (r.id == Setting::remote_port) {
+            put(l, f.mono, std::to_string(orbit_.remote_port), kRight - 28, y + 50, 21, kInk2, gfx::Align::right);
+        } else if (r.id == Setting::remote_api_key) {
+            const bool focus = in_rows_ && i == setting_row_;
+            const Color tc = focus ? kInk : (orbit_.remote_api_key_configured ? kGreen : kAmber);
+            const std::string kv = orbit_.remote_api_key_configured
+                                       ? ("Set (" + orbit_.remote_api_key_source + ")")
+                                       : "Not set";
+            put(l, f.regular, kv, kRight - 68, y + 50, 24, tc, gfx::Align::right);
+            l.line(kRight - 44, cy - 4, kRight - 36, cy + 4, 2.4f, tc);
+            l.line(kRight - 36, cy + 4, kRight - 28, cy - 4, 2.4f, tc);
+        } else if (r.id == Setting::remote_model) {
+            const bool focus = in_rows_ && i == setting_row_;
+            const Color tc = focus ? kInk : kInk2;
+            const std::string mv = orbit_.remote_model.empty()
+                                       ? (orbit_.remote_discovered_model.empty()
+                                              ? "Auto"
+                                              : ("Auto (" + orbit_.remote_discovered_model + ")"))
+                                       : orbit_.remote_model;
+            put(l, f.regular, f.regular.font->fit(mv, 22, 340), kRight - 68, y + 50, 22, tc, gfx::Align::right);
+            l.line(kRight - 44, cy - 4, kRight - 36, cy + 4, 2.4f, tc);
+            l.line(kRight - 36, cy + 4, kRight - 28, cy - 4, 2.4f, tc);
+        } else if (r.id == Setting::remote_status) {
+            const Color sc = orbit_.remote_endpoint_state == orbit::EndpointState::Connected ? kGreen
+                           : orbit_.remote_endpoint_state == orbit::EndpointState::Connecting ? kCyan
+                           : (orbit_.remote_endpoint_state == orbit::EndpointState::AuthFailed ||
+                              orbit_.remote_endpoint_state == orbit::EndpointState::ServerError ||
+                              orbit_.remote_endpoint_state == orbit::EndpointState::ClientError) ? kRed
+                           : (orbit_.remote_endpoint_state == orbit::EndpointState::ModelUnavailable ||
+                              orbit_.remote_endpoint_state == orbit::EndpointState::Busy) ? kAmber
+                           : kInk3;
+            put(l, f.regular, orbit_ui::remote_endpoint_state_label(orbit_.remote_endpoint_state),
+                kRight - 28, y + 50, 23, sc, gfx::Align::right);
+        } else if (r.id == Setting::remote_test_conn || r.id == Setting::remote_discover_models) {
+            const char * label = orbit_.remote_op_in_flight ? "Working..." : "Run";
+            put(l, f.regular, label, kRight - 28, y + 50, 22,
+                orbit_.remote_op_in_flight ? kCyan : kInk2, gfx::Align::right);
         } else if (r.id == Setting::storage) {
             put(l, f.regular, full_storage_ ? "Full storage, /data/ORBIT" : app_storage_text(live_.drives, app_storage_gib_),
                  kRight - 28, y + 50, 24, in_rows_ && i == setting_row_ ? kInk : kInk2, gfx::Align::right);
@@ -4196,16 +4393,25 @@ void Dashboard::draw_settings(gfx::DrawList & l) const {
                  gfx::Align::right);
         }
     }
+    if (c.count > kVisibleRows) {
+        const float track = kVisibleRows * kRowPitch - 12.0f;
+        const float thumb = track * (float) kVisibleRows / (float) c.count;
+        const float frac = (float) first / (float) std::max(1, c.count - kVisibleRows);
+        l.rounded_rect({ kRight + 10, kListY + 4, 4, track }, 2, kHair);
+        l.rounded_rect({ kRight + 10, kListY + 4 + (track - thumb) * frac, 4, thumb }, 2, kInk3);
+    }
 }
 
 // A row's choices in a list that drops from it, the one set now ticked.
 void Dashboard::draw_picker(gfx::DrawList & l) const {
     const ui::Fonts & f = fonts_;
-    const auto all = choices_of(settings_, kCategories[setting_category_].rows[setting_row_].id,
+    const SettingCategory & c = kCategories[setting_category_];
+    const auto all = choices_of(settings_, c.rows[setting_row_].id,
                                 live_.models, live_.drives, orbit_);
     const int   n = (int) all.size(), shown = std::min(n, 7);
     const float pitch = 64, w = 700, h = (float) shown * pitch + 24;
-    const float below = kListY + kRowPitch * (float) setting_row_ + kRowH + 8;
+    const int   row_first = first_visible(setting_row_, c.count);
+    const float below = kListY + kRowPitch * (float) (setting_row_ - row_first) + kRowH + 8;
     const Rect  r{ kRight - w, std::min(below, kDockY - 24 - h), w, h };
     l.shadow({ r.x, r.y + 12, r.w, r.h }, 20, 40, kBlack.with_alpha(0.55f));
     l.rounded_rect({ r.x - 1.5f, r.y - 1.5f, r.w + 3, r.h + 3 }, 21.5f, kHair);
@@ -4987,10 +5193,12 @@ void Dashboard::handle_pointer(const PointerInput & pointer, hui::InputFrame * i
             }
         }
 
-        // Mirrors draw_settings() row list.
+        // Mirrors draw_settings() row list (with scrolling offset).
         const SettingCategory & c = kCategories[setting_category_];
-        for (int i = 0; i < c.count; ++i) {
-            const Rect row{ kListX, kListY + kRowPitch * (float) i, kRight - kListX, kRowH };
+        const int first = first_visible(setting_row_, c.count);
+        const int end = std::min(c.count, first + kVisibleRows);
+        for (int i = first; i < end; ++i) {
+            const Rect row{ kListX, kListY + kRowPitch * (float) (i - first), kRight - kListX, kRowH };
             if (!in_rect(px, py, row)) {
                 continue;
             }

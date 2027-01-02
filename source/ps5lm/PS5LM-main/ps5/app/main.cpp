@@ -2172,6 +2172,133 @@ int main(int, char **) {
                 orbit_app.stop_voice_output();
                 dash.set_orbit_snapshot(orbit_app.ui_snapshot());
                 break;
+            case Dashboard::Request::orbit_provider_mode: {
+                std::string rerr;
+                const auto mode = (req.repo == static_cast<int>(orbit::ProviderTargetMode::RemoteLanHost))
+                                      ? orbit::ProviderTargetMode::RemoteLanHost
+                                      : orbit::ProviderTargetMode::LocalPs5;
+                if (!orbit_app.set_provider_mode(mode, rerr)) {
+                    ps5lm::log_line("orbit-remote mode switch failed: %s\n", rerr.c_str());
+                    notify(("ORBIT: provider switch failed (" + rerr + ")").c_str());
+                } else {
+                    notify(mode == orbit::ProviderTargetMode::RemoteLanHost
+                               ? "ORBIT: provider set to Android Remote Host"
+                               : "ORBIT: provider set to Local PS5");
+                }
+                dash.set_orbit_snapshot(orbit_app.ui_snapshot());
+                break;
+            }
+            case Dashboard::Request::orbit_remote_toggle: {
+                std::string rerr;
+                auto cfg = orbit_app.remote_host_config();
+                cfg.enabled = !cfg.enabled;
+                if (!orbit_app.update_remote_host_config(cfg, rerr)) {
+                    ps5lm::log_line("orbit-remote toggle failed: %s\n", rerr.c_str());
+                    notify(("ORBIT: remote toggle failed (" + rerr + ")").c_str());
+                } else {
+                    notify(cfg.enabled ? "ORBIT: Android Remote Host enabled"
+                                       : "ORBIT: Android Remote Host disabled");
+                }
+                dash.set_orbit_snapshot(orbit_app.ui_snapshot());
+                break;
+            }
+            case Dashboard::Request::orbit_remote_host: {
+                std::string rerr;
+                auto cfg = orbit_app.remote_host_config();
+                cfg.host = req.path;
+                if (!orbit_app.update_remote_host_config(cfg, rerr)) {
+                    ps5lm::log_line("orbit-remote host update failed: %s\n", rerr.c_str());
+                    notify(("ORBIT: invalid remote host (" + rerr + ")").c_str());
+                } else {
+                    notify(("ORBIT: remote host saved (" + orbit_app.remote_host_config().host + ")").c_str());
+                }
+                dash.set_orbit_snapshot(orbit_app.ui_snapshot());
+                break;
+            }
+            case Dashboard::Request::orbit_remote_port: {
+                std::string rerr;
+                int parsed_port = 0;
+                bool ok_port = !req.path.empty();
+                for (unsigned char ch : req.path) {
+                    if (ch < '0' || ch > '9') {
+                        ok_port = false;
+                        break;
+                    }
+                    parsed_port = parsed_port * 10 + (ch - '0');
+                    if (parsed_port > 65535) {
+                        ok_port = false;
+                        break;
+                    }
+                }
+                if (!ok_port || parsed_port <= 0) {
+                    notify("ORBIT: invalid remote port (expected 1-65535)");
+                } else {
+                    auto cfg = orbit_app.remote_host_config();
+                    cfg.port = static_cast<std::uint16_t>(parsed_port);
+                    if (!orbit_app.update_remote_host_config(cfg, rerr)) {
+                        ps5lm::log_line("orbit-remote port update failed: %s\n", rerr.c_str());
+                        notify(("ORBIT: invalid remote port (" + rerr + ")").c_str());
+                    } else {
+                        notify(("ORBIT: remote port set to " + std::to_string(cfg.port)).c_str());
+                    }
+                }
+                dash.set_orbit_snapshot(orbit_app.ui_snapshot());
+                break;
+            }
+            case Dashboard::Request::orbit_remote_api_key_set: {
+                std::string rerr;
+                if (!orbit_app.set_remote_api_key(req.path, /*persist_token_file=*/true, rerr)) {
+                    ps5lm::log_line("orbit-remote api key save failed: %s\n", rerr.c_str());
+                    notify(("ORBIT: remote API key rejected (" + rerr + ")").c_str());
+                } else {
+                    notify(("ORBIT: remote API key saved (" + orbit_app.remote_api_key_source() + ")").c_str());
+                }
+                dash.set_orbit_snapshot(orbit_app.ui_snapshot());
+                break;
+            }
+            case Dashboard::Request::orbit_remote_api_key_clear: {
+                std::string rerr;
+                if (!orbit_app.clear_remote_api_key(rerr)) {
+                    ps5lm::log_line("orbit-remote api key clear failed: %s\n", rerr.c_str());
+                    notify(("ORBIT: remote API key clear failed (" + rerr + ")").c_str());
+                } else {
+                    notify("ORBIT: remote API key cleared");
+                }
+                dash.set_orbit_snapshot(orbit_app.ui_snapshot());
+                break;
+            }
+            case Dashboard::Request::orbit_remote_model: {
+                std::string rerr;
+                if (!orbit_app.set_remote_model(req.path, rerr)) {
+                    ps5lm::log_line("orbit-remote model select failed: %s\n", rerr.c_str());
+                    notify(("ORBIT: remote model update failed (" + rerr + ")").c_str());
+                } else {
+                    notify(req.path.empty() ? "ORBIT: remote model set to Auto"
+                                            : ("ORBIT: remote model set to " + req.path).c_str());
+                }
+                dash.set_orbit_snapshot(orbit_app.ui_snapshot());
+                break;
+            }
+            case Dashboard::Request::orbit_remote_test_conn: {
+                std::string rerr;
+                if (!orbit_app.start_remote_connection_test_async(&rerr)) {
+                    notify(("ORBIT: connection test skipped (" + rerr + ")").c_str());
+                } else {
+                    notify("ORBIT: testing Android Remote Host...");
+                }
+                dash.set_orbit_snapshot(orbit_app.ui_snapshot());
+                break;
+            }
+            case Dashboard::Request::orbit_remote_discover_models: {
+                std::string rerr;
+                if (!orbit_app.start_remote_model_discovery_async(&rerr)) {
+                    notify(("ORBIT: model discovery skipped (" + rerr + ")").c_str());
+                } else {
+                    notify("ORBIT: discovering remote models...");
+                }
+                dash.set_orbit_snapshot(orbit_app.ui_snapshot());
+                break;
+            }
             case Dashboard::Request::market_search: market.search(req.path); break;
             case Dashboard::Request::market_open: market.open_repo(req.repo); break;
             case Dashboard::Request::market_plan: market.plan_file(req.repo, req.file); break;

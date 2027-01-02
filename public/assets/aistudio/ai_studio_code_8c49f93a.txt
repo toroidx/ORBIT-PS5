@@ -1,0 +1,715 @@
+# ORBIT Android Host — Stage 3 API Contract
+
+**Document:** `ORBIT_ANDROID_API_CONTRACT_STAGE_3.md`
+**Repository Inspected:** `toroidx/ORBIT-Android-Host` (`/android-host/`)
+**App Version (from `android-host/app/build.gradle.kts`):** `0.3.0-m3` (`versionCode = 3`)
+**Pinned Runtime:** `ggml-org/llama.cpp` `b13887` (`1eaa3059aaa0c7d61c950bf6a35657cec2582816`), CPU-only (`arm64-v8a`)
+**HTTP Framework:** Ktor `3.0.3` CIO (`android-host/gradle/libs.versions.toml:9`)
+**Inspection Mode:** Strictly read-only — no source, config, test, workflow, or doc files modified.
+
+> **Verification Legend**
+> - **CONFIRMED:** Directly verified in Kotlin/C++/XML source files listed in Section N.
+> - **DOC-ONLY:** Present in `README.md` or `docs/*.md`, not independently confirmed in executable code.
+> - **UNVERIFIED:** Cannot be confirmed from this repository alone (e.g., ORBIT-PS5 Stage 2 internal implementation, Ktor 3.0.3 CIO runtime internals under blocked threads, or physical OnePlus 13R device behavior for `v0.3.0-m3`).
+
+---
+
+## A. Executive Summary
+
+`ORBIT-Android-Host` exposes a local, cleartext **HTTP/1.1** OpenAI-compatible inference API powered by an embedded Ktor `3.0.3` CIO server (`OrbitHttpServer`) backed by a single-slot cooperative coordinator (`SingleSlotInferenceCoordinator`) and a single-context CPU-only `llama.cpp` runtime (`OrbitLlamaEngine`).
+
+Key contract realities confirmed directly from source:
+
+1. **Four endpoints exist:** `GET /health`, `GET /v1/models`, `POST /v1/chat/completions`, and `POST /v1/completions/cancel`.
+2. **Default network posture:** Loopback-only (`127.0.0.1:8080`) with Bearer authentication required. When LAN/hotspot binding is enabled, the server binds to a **single dynamically selected IPv4 interface** (not `0.0.0.0`), refuses to start without an active token, and transmits over **plaintext HTTP** (no TLS).
+3. **Single global inference slot:** Local Android Chat UI and remote PS5 HTTP requests share the same `SingleSlotInferenceCoordinator`. Only one generation runs at a time; concurrent requests immediately receive `429 Too Many Requests` (`error.code = "slot_busy"`).
+4. **No separate reasoning field in SSE or JSON:** `<think>...</think>` blocks are streamed verbatim inside `choices[0].delta.content` (and `choices[0].message.content` when `stream: false`). `ReasoningParser` is used only inside the Android app UI and chat history stripping, never in `OrbitHttpServer`.
+5. **Strict `[DONE]` alignment:** `data: [DONE]\n\n` is emitted **only** on normal completion (`"stop"` or `"length"`). Cancelled streams, client disconnects, and mid-stream engine errors terminate **without** `[DONE]`.
+6. **Zero SSE keepalives + 30s CIO idle timeout:** `OrbitHttpServer` emits no heartbeat/comment frames during prompt evaluation (prefill) or generation, and configures Ktor CIO with `connectionIdleTimeoutSeconds = 30`. Because KV/prefix caching is disabled (`llama_memory_clear` on every request), large prompts or non-streaming requests on CPU (6–9 tok/s) carry a real timeout risk.
+7. **Cooperative global cancellation:** `POST /v1/completions/cancel` sets a lock-free atomic flag and returns `200 OK` immediately without waiting for slot release. No `X-Request-Id` header is returned before the first chunk, so cancelling during prefill requires omitting `request_id` (which cancels the global active slot, including local Android chat).
+
+---
+
+## B. Endpoint Inventory
+
+| Method | Path | Auth Required | Purpose | Status |
+| :--- | :--- | :--- | :--- | :--- |
+| `GET` | `/health` | No (extended `diagnostics` object requires valid Bearer token) | Liveness, model-loaded state, busy flag, engine state, optional measured diagnostics | **CONFIRMED** (`OrbitHttpServer.kt:125-143`) |
+| `GET` | `/v1/models` | Yes (`401` if `authRequired`) | OpenAI-style model discovery (returns 0 or 1 item) | **CONFIRMED** (`OrbitHttpServer.kt:146-156`) |
+| `POST` | `/v1/chat/completions` | Yes (`401` if `authRequired`) | Chat completion (SSE streaming when `stream: true`, JSON when `stream: false` / omitted) | **CONFIRMED** (`OrbitHttpServer.kt:176-461`) |
+| `POST` | `/v1/completions/cancel` | Yes (`401` if `authRequired`) | Cooperative cancellation of active generation (optional `request_id` filter) | **CONFIRMED** (`OrbitHttpServer.kt:159-173`) |
+
+All other routes/methods fall through to Ktor's default routing behavior (`404 Not Found` / `405 Method Not Allowed`). **No** `/v1/completions`, `/v1/embeddings`, `/v1/responses`, `/v1/audio/*`, or WebSocket endpoints exist.
+
+**Global JSON serialization rules (`OrbitJson`, `OrbitHttpServer.kt:78-82`):**
+```kotlin
+val OrbitJson: Json = Json {
+    ignoreUnknownKeys = true
+    encodeDefaults = true
+    explicitNulls = false
+}
+```
+Consequences:
+- Unknown request fields are silently ignored.
+- Fields with default values are always emitted in responses (`object`, `index`, etc.).
+- Nullable fields whose value is `null` are **omitted** from JSON output (not serialized as `null`).
+
+---
+
+## C. Health Endpoint
+
+### Route & Authentication
+- **Route:** `GET /health` (**CONFIRMED**, `OrbitHttpServer.kt:125-143`)
+- **Authentication:** Never rejects unauthenticated callers. However, `AuthVerifier.isAuthorized()` is **always** evaluated against `Authorization` header (even if `requireAuthOnLoopback == false`):
+  - **Without valid Bearer token:** `diagnostics` is `null` → omitted from JSON (`explicitNulls = false`).
+  - **With valid Bearer token:** `diagnostics` object is included if `diagnosticsProvider` is non-null (always wired in `OrbitHostApp.kt:67-75`).
+- **Response headers:** `Cache-Control: no-store`, `Content-Type: application/json` (via Ktor `ContentNegotiation`).
+- **HTTP Status:** `200 OK`.
+
+### Exact JSON Response Schema (`HealthResponseDto`, `ApiDtos.kt:11-31`)
+
+| Field | JSON Type | Always Present | Possible Values / Notes |
+| :--- | :--- | :--- | :--- |
+| `status` | `string` | Yes | Hardcoded `"ok"` (`OrbitHttpServer.kt:135`) |
+| `model_loaded` | `boolean` | Yes | `engineStatus.modelLoaded` (`true` only when model is loaded & `READY`) |
+| `busy` | `boolean` | Yes | `coordinator.busy.value` (`true` during HTTP OR local Android chat inference) |
+| `backend` | `string` | Yes | `EngineBackend.id` (`InferenceModels.kt:6-11`): `"unloaded"`, `"cpu"`, `"opencl"`, `"hexagon"` (actual M3 runtime only sets `"cpu"` or `"unloaded"`) |
+| `engine_state` | `string` | Yes | `EngineState.name.lowercase()` (`InferenceModels.kt:13-18`): `"unloaded"`, `"loading"`, `"ready"`, `"error"` |
+| `diagnostics` | `object` | Auth-only (omitted if unauth) | See `HealthDiagnosticsDto` below |
+
+**Authenticated `diagnostics` object (`HealthDiagnosticsDto`, `ApiDtos.kt:21-31`, `SystemDiagnosticsProvider.kt:34-113`):**
+
+| Field | JSON Type | Omitted When Null? | Source / Possible Values |
+| :--- | :--- | :--- | :--- |
+| `model_id` | `string` | Yes | `engine.status.value.activeModel?.modelId` |
+| `ram_available_bytes` | `integer` (`Long`) | Yes | `ActivityManager.MemoryInfo.availMem` |
+| `ram_total_bytes` | `integer` (`Long`) | Yes | `ActivityManager.MemoryInfo.totalMem` |
+| `process_pss_kb` | `integer` (`Long`) | Yes | `Debug.MemoryInfo.totalPss` (0 on error) |
+| `thermal_status` | `string` | Yes | `"nominal"`, `"light"`, `"moderate"`, `"severe"`, `"critical"`, `"emergency"`, `"shutdown"`, `"unknown"` (API ≥ 29), `"unmeasured"` (API < 29; `minSdk = 29`) |
+| `last_ttft_ms` | `integer` (`Long`) | Yes | Last completed generation's TTFT in ms (shared across HTTP & local chat) |
+| `last_prompt_tps` | `number` (`Double`) | Yes | Last completed prompt eval tok/s |
+| `last_generation_tps` | `number` (`Double`) | Yes | Last completed decode tok/s |
+
+### Example Responses
+
+**Unauthenticated:**
+```json
+{
+  "status": "ok",
+  "model_loaded": true,
+  "busy": false,
+  "backend": "cpu",
+  "engine_state": "ready"
+}
+```
+
+**Authenticated (after at least one inference run):**
+```json
+{
+  "status": "ok",
+  "model_loaded": true,
+  "busy": false,
+  "backend": "cpu",
+  "engine_state": "ready",
+  "diagnostics": {
+    "model_id": "Qwen3.5-4B-Q4_K_M",
+    "ram_available_bytes": 4294967296,
+    "ram_total_bytes": 12884901888,
+    "process_pss_kb": 3145728,
+    "thermal_status": "nominal",
+    "last_ttft_ms": 842,
+    "last_prompt_tps": 120.4,
+    "last_generation_tps": 7.6
+  }
+}
+```
+
+### Error Behaviour
+- `/health` contains no explicit error branches (`OrbitHttpServer.kt:125-143`).
+- If an unexpected exception occurs (e.g., inside `diagnosticsProvider`), Ktor's `StatusPages` (`OrbitHttpServer.kt:105-121`) catches it and returns `500 Internal Server Error` with:
+  ```json
+  {
+    "error": {
+      "message": "Internal server error",
+      "type": "invalid_request_error"
+    }
+  }
+  ```
+  *(Quirk: `StatusPages` hardcodes `type = "invalid_request_error"` even for HTTP 500, and omits `code` because it is `null`.)*
+
+---
+
+## D. Model Discovery
+
+### Route & Authentication
+- **Route:** `GET /v1/models` (**CONFIRMED**, `OrbitHttpServer.kt:146-156`)
+- **Authentication:** `call.enforceAuth(authRequired, tokenProvider())`. Returns `401 Unauthorized` with `error.code = "invalid_api_key"` when auth is required and token is missing/invalid.
+- **Request requirements:** No query parameters or body used.
+- **Response headers:** `Cache-Control: no-store`, `Content-Type: application/json`.
+- **HTTP Status:** `200 OK` (both loaded and unloaded).
+
+### Exact Response Schema (`ModelsListResponseDto` / `ModelItemDto`, `ApiDtos.kt:33-44`)
+
+| Field | JSON Type | Value / Notes |
+| :--- | :--- | :--- |
+| `object` | `string` | Always `"list"` |
+| `data` | `array` | Empty (`[]`) when no model is `READY`; single-element array when loaded |
+| `data[].id` | `string` | `active.modelId` — derived from sanitized filename stripped of `.gguf` / `.GGUF` (`GgufValidator.kt:60-76`) |
+| `data[].object` | `string` | Always `"model"` |
+| `data[].owned_by` | `string` | Always `"orbit-android-host"` |
+
+*(Note: Standard OpenAI fields `created` and `permission` are **not** included.)*
+
+### Example Responses
+
+**Model loaded:**
+```json
+{
+  "object": "list",
+  "data": [
+    {
+      "id": "Qwen3.5-4B-Q4_K_M",
+      "object": "model",
+      "owned_by": "orbit-android-host"
+    }
+  ]
+}
+```
+
+**No model loaded (or while `engine_state` is `"loading"` or `"error"`):**
+```json
+{
+  "object": "list",
+  "data": []
+}
+```
+
+### Error Responses
+- `401 Unauthorized` (`authentication_error` / `invalid_api_key`) if missing or invalid Bearer token.
+- No `404` or `503` is returned by `/v1/models` when unloaded.
+
+---
+
+## E. Chat Completion Request
+
+### Route & Authentication
+- **Route:** `POST /v1/chat/completions` (**CONFIRMED**, `OrbitHttpServer.kt:176-461`)
+- **Authentication:** `call.enforceAuth(authRequired, tokenProvider())`. Returns `401` on failure.
+- **Content-Type:** `application/json` (parsed via `call.receive<ChatCompletionRequestDto>()`).
+
+### Exact Accepted Request Fields (`ChatCompletionRequestDto`, `ApiDtos.kt:46-65`)
+
+| Field | JSON Type | Required? | Default | Validation / Coercion / Native Behavior |
+| :--- | :--- | :--- | :--- | :--- |
+| `messages` | `array` of `ChatMessageRequestDto` | Effectively Yes | `[]` | Empty array → `400 Bad Request`. See role/content rules below. |
+| `model` | `string` or `null` | No | `null` | If null/omitted/blank, uses active loaded model. If non-blank and `!= activeModel.modelId` → `404 Not Found` (`code: "model_not_found"`). |
+| `temperature` | `number` (`Double`) | No | `0.5` | Must be finite and in `0.0..2.0`, else `400 Bad Request`. Values `<= 1e-4` switch C++ sampler to greedy (`orbit_llama_engine.cpp:421-422`). |
+| `top_p` | `number` (`Double`) | No | `0.95` | **Silently coerced** to `0.0..1.0` in Kotlin (`OrbitHttpServer.kt:284`) and `0.05..1.0` in C++ (`orbit_llama_engine.cpp:425`). Ignored when greedy. |
+| `top_k` | `integer` (`Int`) | No | `40` | **Silently coerced** via `.coerceAtLeast(1)` (`OrbitHttpServer.kt:285`). Ignored when greedy. |
+| `max_tokens` | `integer` (`Int`) | No | `512` | Must be `>= 1`, else `400 Bad Request`. **Silently capped** to `maxTokensCap = 4096` (`OrbitHttpServer.kt:48, 286`), and further clamped in C++ to `max(1, max_ctx - prompt_tokens)` (`orbit_llama_engine.cpp:389`). |
+| `repeat_penalty` | `number` (`Double`) or `null` | No | `null` | Precedence **#1** over `repetition_penalty`. Default effective value `1.0`. Non-finite silently reset to `1.0`; finite silently coerced to `0.5..2.0` (`OrbitHttpServer.kt:272, 287`). Applied over a hardcoded **64-token trailing window** when `|repeat_penalty - 1.0| > 1e-4`, in **both greedy and sampled modes** (`orbit_llama_engine.cpp:407-418`). |
+| `repetition_penalty` | `number` (`Double`) or `null` | No | `null` | Precedence **#2** fallback alias if `repeat_penalty` is `null` (`OrbitHttpServer.kt:272`). Same coercion and native behavior. |
+| `enable_thinking` | `boolean` or `null` | No | `null` | Precedence **#1** over `chat_template_kwargs.enable_thinking` (`OrbitHttpServer.kt:273`). |
+| `chat_template_kwargs` | `object` or `null` | No | `null` | Nested field `enable_thinking: boolean?` has precedence **#2** (`ApiDtos.kt:47-49`, `OrbitHttpServer.kt:273`). |
+| `stream` | `boolean` | No | `false` | `true` → SSE response (`text/event-stream; charset=UTF-8`); `false` → single JSON `chat.completion` response. |
+| `stop` | `array` of `string` or `null` | No | `null` | **Array only.** Passing a JSON string (`"stop": "\n"`) fails deserialization with `400 Malformed JSON body`. Substring match stops generation with `finish_reason = "stop"`. |
+
+*(Note: `frequency_penalty` and `presence_penalty` are hardcoded to `0.0f` inside `llama_sampler_init_penalties` at `orbit_llama_engine.cpp:416-417`.)*
+
+### Supported Roles & Message Formats (`OrbitHttpServer.kt:214-236`, `ApiDtos.kt:68-103`)
+
+- **Allowed `role` values** (trimmed and lowercased before comparison): `"system"`, `"user"`, `"assistant"`.
+  - Any other role (including `"tool"`, `"function"`, `"developer"`) → `400 Bad Request` (`"Unsupported message role '<role>'"`).
+- **Allowed `content` formats:**
+  1. **JSON string:** `"content": "Hello"`.
+  2. **JSON array of content parts:**
+     - `{"type": "text", "text": "..."}` → concatenated with `\n` separator when non-empty.
+     - `{"type": "image_url", ...}` → rejected with `400 Bad Request`, `error.code = "vision_unavailable"`.
+     - Any other `type` inside the array → silently skipped.
+  3. **Other JSON elements** (object, null, etc.): `extractText()` returns `""` without error. (If `content` is a JSON primitive such as number/boolean, `contentOrNull` returns its string form; JSON null returns `""`.)
+- **Prompt formatting (`orbit_llama_engine.cpp:281-313`):**
+  1. Tries model-embedded template via `llama_chat_apply_template(..., add_ass=true)`.
+  2. Falls back to `"chatml"` template.
+  3. Falls back to manual `format_chatml()` (`<|im_start|>role\ncontent<|im_end|>\n` + `<|im_start|>assistant\n`).
+
+### Thinking-Mode Configuration & Precedence
+
+1. **Resolution precedence (`OrbitHttpServer.kt:273-278`):**
+   - `enable_thinking` (top-level) → **wins** if non-null.
+   - `chat_template_kwargs.enable_thinking` → used if top-level is null.
+   - Neither supplied (`null`) → `ThinkingMode.AUTO` (`0`).
+2. **Model capability gate (`orbit_chat_helpers.cpp:59-66`):**
+   - `supports_thinking = true` if `general.architecture` starts with `"qwen3"` (case-insensitive) OR the embedded chat template contains `"<think>"` or `"enable_thinking"`.
+   - On non-thinking models, `thinking_mode` is a no-op.
+3. **Prompt-level behavior on thinking models (`orbit_chat_helpers.cpp:68-104`, `orbit_llama_engine.cpp:354-358, 503-511`):**
+   - `AUTO (0)`: Leaves model's formatted prompt untouched.
+   - `ENABLED (1)`: Strips any trailing `<think>` scaffold and appends `<think>\n`. Sets `thinking_prefilled = true`, causing `orbit_llama_engine.cpp:503-511` to **immediately emit `"<think>\n"` as the first `on_delta_bytes` chunk** before entering the decode loop (not counted in `completion_tokens`).
+   - `DISABLED (2)`: Strips any trailing `<think>` scaffold and appends `<think>\n\n</think>\n\n` (Qwen 3/3.5 empty closed block). Sets `thinking_prefilled = false`.
+
+### Unsupported Fields Behavior
+Because `OrbitJson` configures `ignoreUnknownKeys = true`, any extra OpenAI fields are **silently ignored** with no error or warning, including:
+- `stream_options`
+- `frequency_penalty`, `presence_penalty`
+- `n`, `seed` (C++ uses `LLAMA_DEFAULT_SEED`), `logprobs`, `top_logprobs`
+- `tools`, `tool_choice`, `parallel_tool_calls`, `functions`, `function_call`
+- `response_format`
+- `max_completion_tokens` *(only `max_tokens` is read!)*
+- `user`, `logit_bias`, `metadata`, `store`, `service_tier`
+
+### Complete Example Request
+```json
+{
+  "model": "Qwen3.5-4B-Q4_K_M",
+  "messages": [
+    { "role": "system", "content": "You are ORBIT, a concise gaming companion." },
+    { "role": "user", "content": "Give me 3 short tips for dodging delayed boss slams." }
+  ],
+  "temperature": 0.7,
+  "top_p": 0.9,
+  "top_k": 40,
+  "max_tokens": 256,
+  "repeat_penalty": 1.05,
+  "enable_thinking": false,
+  "stream": true,
+  "stop": ["<|im_end|>"]
+}
+```
+
+### Non-Streaming Response (`stream: false`, `200 OK`) (`ApiDtos.kt:110-131`, `OrbitHttpServer.kt:301-329`)
+```json
+{
+  "id": "chatcmpl-4f8a9c12e3d04b7a",
+  "object": "chat.completion",
+  "created": 1798828200,
+  "model": "Qwen3.5-4B-Q4_K_M",
+  "choices": [
+    {
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "content": "Watch the boss weapon apex, roll into the swing late, and punish recovery."
+      },
+      "finish_reason": "stop"
+    }
+  ],
+  "usage": {
+    "prompt_tokens": 42,
+    "completion_tokens": 18,
+    "total_tokens": 60
+  }
+}
+```
+*(Note: `usage` is omitted if `prompt_tokens == 0 && completion_tokens == 0`.)*
+
+---
+
+## F. SSE Response Contract
+
+Source: `OrbitHttpServer.kt:359-460`, `ApiDtos.kt:133-161`, `orbit_llama_engine.cpp:489-628`.
+
+### Response Headers & Transport
+- **HTTP Status:** `200 OK`
+- **Content-Type:** `text/event-stream; charset=UTF-8` (`ContentType.Text.EventStream.withCharset(Charsets.UTF_8)`)
+- **Cache-Control:** `no-cache`
+- **X-Accel-Buffering:** `no`
+- **Transfer Framing:** Ktor CIO chunked transfer encoding via `respondBytesWriter` with `flush()` after every single event.
+
+### Event Format
+Every event is formatted strictly as:
+```
+data: <payload>\n\n
+```
+- **No** `event:` field.
+- **No** `id:` field.
+- **No** `retry:` field.
+- **No** SSE comment keepalives (`: keepalive\n\n` or similar).
+
+### Actual JSON Chunk Structure (`ChatCompletionChunkDto`)
+
+| Field | JSON Type | Content Chunk | Final Chunk |
+| :--- | :--- | :--- | :--- |
+| `id` | `string` | `"chatcmpl-<16 hex chars>"` (same for whole stream) | Same `id` |
+| `object` | `string` | `"chat.completion.chunk"` | `"chat.completion.chunk"` |
+| `created` | `integer` (`Long`) | Unix epoch seconds (`System.currentTimeMillis() / 1000L`) | Same `created` |
+| `model` | `string` | `activeModel.modelId` | `result.modelId` |
+| `choices` | `array` | Single element (`index: 0`) | Single element (`index: 0`) |
+| `choices[0].index` | `integer` | `0` | `0` |
+| `choices[0].delta` | `object` | `{"content": "<utf8-text>"}` | `{}` |
+| `choices[0].finish_reason` | `string` | Omitted (`null`) | `"stop"` or `"length"` |
+| `usage` | `object` | Omitted (`null`) | Included unconditionally whenever `prompt_tokens > 0 || completion_tokens > 0` |
+
+### Role, Content & Reasoning Representation
+- **`delta.role`:** **Never emitted.** `OrbitHttpServer.kt:383` always passes `ChatDeltaDto(content = delta)` where `role = null` (omitted). There is **no** opening `{"delta":{"role":"assistant"}}` chunk.
+- **Reasoning tokens:** **No** `reasoning_content`, `reasoning`, or `thinking` field exists anywhere in `ChatDeltaDto`, `ChatChoiceMessageDto`, or `OrbitHttpServer`. All reasoning text and `<think>` / `</think>` markers are emitted directly inside `delta.content` as raw model output.
+  - When `enable_thinking: true` on a thinking-capable model, the **very first** SSE chunk contains `{"content":"<think>\n"}` emitted directly by `orbit_llama_engine.cpp:503-511`.
+  - UTF-8 multi-byte codepoints are buffered in C++ (`complete_utf8_prefix_len`, `orbit_chat_helpers.cpp:106-146`) and decoded with `CodingErrorAction.REPLACE` in Kotlin (`LlamaCppEngine.kt:280-282`).
+
+### Keepalive Behaviour
+- **NONE.** Zero bytes are written between `respondBytesWriter` starting and the first emitted token chunk (during prompt evaluation / prefill), and zero bytes are written between token chunks.
+
+### Representative SSE Response Examples (Derived Directly from Source)
+
+**Normal completion (`enable_thinking: false`):**
+```
+data: {"id":"chatcmpl-4f8a9c12e3d04b7a","object":"chat.completion.chunk","created":1798828200,"model":"Qwen3.5-4B-Q4_K_M","choices":[{"index":0,"delta":{"content":"Try "}}]}
+
+data: {"id":"chatcmpl-4f8a9c12e3d04b7a","object":"chat.completion.chunk","created":1798828200,"model":"Qwen3.5-4B-Q4_K_M","choices":[{"index":0,"delta":{"content":"dodging late."}}]}
+
+data: {"id":"chatcmpl-4f8a9c12e3d04b7a","object":"chat.completion.chunk","created":1798828200,"model":"Qwen3.5-4B-Q4_K_M","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":42,"completion_tokens":4,"total_tokens":46}}
+
+data: [DONE]
+
+```
+
+**Thinking enabled (`enable_thinking: true`, Qwen 3/3.5 model):**
+```
+data: {"id":"chatcmpl-8c12f4ab90e145cd","object":"chat.completion.chunk","created":1798828210,"model":"Qwen3.5-4B-Q4_K_M","choices":[{"index":0,"delta":{"content":"<think>\n"}}]}
+
+data: {"id":"chatcmpl-8c12f4ab90e145cd","object":"chat.completion.chunk","created":1798828210,"model":"Qwen3.5-4B-Q4_K_M","choices":[{"index":0,"delta":{"content":"Consider stamina first."}}]}
+
+data: {"id":"chatcmpl-8c12f4ab90e145cd","object":"chat.completion.chunk","created":1798828210,"model":"Qwen3.5-4B-Q4_K_M","choices":[{"index":0,"delta":{"content":"</think>\n\nWatch your stamina bar."}}]}
+
+data: {"id":"chatcmpl-8c12f4ab90e145cd","object":"chat.completion.chunk","created":1798828210,"model":"Qwen3.5-4B-Q4_K_M","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":44,"completion_tokens":12,"total_tokens":56}}
+
+data: [DONE]
+
+```
+
+**Mid-stream inference error (e.g., prompt exceeds `max_ctx` or `llama_process` fails):**
+```
+data: {"error":{"message":"Inference engine error","type":"server_error","code":"inference_error"}}
+
+```
+*(Stream closes immediately; **no** `event: error` line, **no** `[DONE]` marker.)*
+
+**Mid-stream model unloaded race (`EngineException.ModelNotLoaded`):**
+```
+data: {"error":{"message":"Model not loaded","type":"server_error","code":"model_not_loaded"}}
+
+```
+*(Stream closes immediately; **no** `[DONE]` marker.)*
+
+### `[DONE]`, Disconnect, Cancellation & Failure Termination
+
+| Outcome | Emits `finalChunk`? | Emits Error JSON? | Emits `data: [DONE]`? | Releases Slot? |
+| :--- | :--- | :--- | :--- | :--- |
+| Normal (`"stop"` / `"length"`) | Yes | No | **Yes** | Yes (`finally`) |
+| Client TCP disconnect (`ClosedWriteChannelException` / `IOException`) | No | No | **No** | Yes (`finally`) |
+| Coroutine `CancellationException` | No | No | **No** | Yes (`finally`) |
+| Explicit cancel (`EngineException.Cancelled`) | No | No | **No** | Yes (`finally`) |
+| Mid-stream `EngineException.ModelNotLoaded` | No | Yes (`model_not_loaded`) | **No** | Yes (`finally`) |
+| Mid-stream `EngineException.InferenceFailed` | No | Yes (`inference_error`) | **No** | Yes (`finally`) |
+
+**Answer: NO, the stream does NOT always terminate with `[DONE]`.** It terminates with `[DONE]` **only** when `engine.generate(...)` completes cleanly without cancellation or error.
+
+**Stop sequence edge case (`orbit_llama_engine.cpp:548-569`):** Stop-sequence checking runs on `emitted_tail` inside C++ after UTF-8 assembly. A partial prefix of a multi-token stop sequence that has not yet completed the full stop string **can** already have been emitted in an earlier SSE chunk before the match is detected.
+
+**Disconnect detection delay during prefill:** Because Ktor CIO triggers disconnect detection when `writeFully`/`flush` fails, if a client drops the TCP socket during prompt evaluation (before the first token is generated), the server will not notice via `writeFully` until the first token is ready to flush (unless `POST /v1/completions/cancel` is also called).
+
+---
+
+## G. Error and Busy-State Contract
+
+All HTTP errors use the OpenAI error envelope (`OpenAiErrorEnvelopeDto`, `ApiDtos.kt:174-184`):
+```json
+{
+  "error": {
+    "message": "<human-readable message>",
+    "type": "<error-type>",
+    "code": "<optional-code>"
+  }
+}
+```
+(`code` is omitted when `null` due to `explicitNulls = false`.)
+
+### Validation & Pre-Stream Check Order in `POST /v1/chat/completions`
+
+Every check below runs **before** SSE headers (`respondBytesWriter`) are committed (`OrbitHttpServer.kt:177-269`):
+
+| Order | Condition | HTTP Status | `error.type` | `error.code` | Exact `error.message` |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| 1 | Missing/invalid Bearer token (when `authRequired`) | `401 Unauthorized` | `authentication_error` | `invalid_api_key` | `"Missing or invalid Bearer pairing token"` |
+| 2 | Malformed JSON body (or `"stop"` as string) | `400 Bad Request` | `invalid_request_error` | *(omitted)* | `"Malformed JSON body for /v1/chat/completions"` |
+| 3 | `messages` is empty | `400 Bad Request` | `invalid_request_error` | *(omitted)* | `"Field 'messages' must contain at least one message"` |
+| 4 | `temperature` not finite or `< 0.0` or `> 2.0` | `400 Bad Request` | `invalid_request_error` | *(omitted)* | `"Field 'temperature' must be between 0.0 and 2.0"` |
+| 5 | `max_tokens < 1` | `400 Bad Request` | `invalid_request_error` | *(omitted)* | `"Field 'max_tokens' must be >= 1"` |
+| 6 | Message role not in `{system, user, assistant}` | `400 Bad Request` | `invalid_request_error` | *(omitted)* | `"Unsupported message role '<role>'"` |
+| 7 | Message content array contains `image_url` part | `400 Bad Request` | `invalid_request_error` | `vision_unavailable` | `"Multimodal image input is not supported: no vision projector (mmproj) is loaded"` |
+| 8 | `activeModel == null \|\| !engine.isModelLoaded()` (includes `LOADING` & `ERROR`) | `503 Service Unavailable` | `server_error` | `model_not_loaded` | `"Model not loaded: load a GGUF model on the Android host before sending chat requests"` |
+| 9 | `dto.model` non-blank and `!= activeModel.modelId` | `404 Not Found` | `invalid_request_error` | `model_not_found` | `"Requested model '<model>' is not loaded on this host"` |
+| 10 | `coordinator.tryAcquire(requestId) == null` | `429 Too Many Requests` | `rate_limit_error` | `slot_busy` | `"Inference slot busy: only one active generation is permitted at a time"` |
+
+### Exact Busy Response (`429 Too Many Requests`)
+```json
+{
+  "error": {
+    "message": "Inference slot busy: only one active generation is permitted at a time",
+    "type": "rate_limit_error",
+    "code": "slot_busy"
+  }
+}
+```
+Can this occur after SSE headers are sent? **No** — slot acquisition happens before `respondBytesWriter`.
+
+### Exact Model-Not-Loaded Response (`503 Service Unavailable`)
+```json
+{
+  "error": {
+    "message": "Model not loaded: load a GGUF model on the Android host before sending chat requests",
+    "type": "server_error",
+    "code": "model_not_loaded"
+  }
+}
+```
+Can this occur after SSE headers are sent? **Normally no** — checked at step #8 before SSE starts. **Rare race exception:** if the user unloads the model on the Android UI between step #8 and `engine.generate()` acquiring `lifecycleMutex`, the streaming branch catches `EngineException.ModelNotLoaded` after `200 OK` headers are sent and writes `data: {"error":{"message":"Model not loaded","type":"server_error","code":"model_not_loaded"}}\n\n` without `[DONE]`.
+
+### Additional Non-Streaming (`stream: false`) Post-Acquire Error Responses
+
+| Condition | HTTP Status | `error.type` | `error.code` | Exact `error.message` |
+| :--- | :--- | :--- | :--- | :--- |
+| `EngineException.ModelNotLoaded` (race) | `503 Service Unavailable` | `server_error` | `model_not_loaded` | `"Model not loaded"` |
+| `EngineException.Cancelled` | `408 Request Timeout` | `server_error` | `cancelled` | `"Generation cancelled"` |
+| `EngineException.InferenceFailed` (includes prompt exceeding `max_ctx`) | `500 Internal Server Error` | `server_error` | `inference_error` | `"Inference engine error"` |
+| Unhandled exception via `StatusPages` | `500 Internal Server Error` | `invalid_request_error` | *(omitted)* | `"Internal server error"` |
+
+*(Important: When `n_prompt >= max_ctx` at `orbit_llama_engine.cpp:370-375`, the native engine returns `ok=false, finish_reason="error"`, which `OrbitHttpServer` surfaces as `500 inference_error` rather than `400`.)*
+
+### Shared Slot Contention
+`OrbitSessionController` (local Android Chat tab) acquires slots from the exact same `SingleSlotInferenceCoordinator` instance (`OrbitHostApp.kt:50-61`). Therefore, an active local chat message on the phone **causes PS5 requests to receive `429 slot_busy`**, and an active PS5 request blocks local phone chat.
+
+---
+
+## H. Cancellation Contract
+
+Source: `OrbitHttpServer.kt:159-173`, `SingleSlotInferenceCoordinator.kt:63-68`, `LlamaCppEngine.kt:253-254, 286-309`, `orbit_llama_engine.cpp:118-121, 160-170, 236-237, 439-446, 514-519`.
+
+### Route & Authentication
+- **Route:** `POST /v1/completions/cancel`
+- **Authentication:** `call.enforceAuth(authRequired, tokenProvider())`. Returns `401 invalid_api_key` when `authRequired == true` and credentials are missing/invalid.
+
+### Request Body
+- **Optional.** Parsed via `val req = runCatching { call.receive<CancelRequestDto>() }.getOrNull()` (`OrbitHttpServer.kt:161`).
+- Empty body, `{}`, invalid JSON, or `{"request_id": null}` all parse to `req?.requestId == null`.
+- Optional schema (`CancelRequestDto`, `ApiDtos.kt:163-166`):
+  ```json
+  {
+    "request_id": "chatcmpl-4f8a9c12e3d04b7a"
+  }
+  ```
+- **Empty string quirk:** Sending `{"request_id": ""}` passes a non-null `requestId`, which fails `current.requestId != requestId` (`SingleSlotInferenceCoordinator.kt:65`) and returns `cancelled: false`.
+
+### Response (Always `200 OK` when authorized)
+`CancelResponseDto` (`ApiDtos.kt:168-172`):
+
+When an active request exists and matches (or `request_id` was omitted/null):
+```json
+{
+  "cancelled": true,
+  "reason": "cancellation_requested"
+}
+```
+When no inference is running, or `request_id` does not match the active slot:
+```json
+{
+  "cancelled": false,
+  "reason": "no_matching_active_request"
+}
+```
+
+### Semantics Confirmed from Implementation
+- **Scope:** **Global single inference slot** (`SingleSlotInferenceCoordinator.activeRef`). Not session-scoped. Omitting `request_id` cancels whichever request currently holds the slot — **including a local Android Chat UI generation** (`requestId = "chat-..."`).
+- **Immediacy:** **Cooperative, non-blocking.** `cancelActive()` flips a lock-free `std::atomic<bool> cancel_requested_` via `NativeBridge.requestCancel()` and returns `200 OK` **immediately**, without waiting for `llama_process` to exit or `coordinator.release(slot)` to run.
+- **Native abort checkpoints:**
+  1. `cparams.abort_callback = &OrbitLlamaEngine::abort_callback` checked by `llama.cpp` inside `llama_process`.
+  2. Before each prompt evaluation batch chunk (`orbit_llama_engine.cpp:439`).
+  3. Before each generated token sampling step (`orbit_llama_engine.cpp:514`).
+  4. Inside `TokenCallback.onTokenUtf8` (`LlamaCppEngine.kt:288`).
+- **Post-cancel slot release race:** Because `POST /v1/completions/cancel` does not block until release, an immediate follow-up `POST /v1/chat/completions` can briefly hit `429 slot_busy` until the native call exits and `finally { coordinator.release(slot) }` executes.
+- **Effect on active SSE stream:** `EngineException.Cancelled` is caught at `OrbitHttpServer.kt:421-423`; the server exits `respondBytesWriter` without emitting an error payload and **without** emitting `data: [DONE]`.
+- **Effect on active non-streaming request:** Returns `408 Request Timeout` with `code: "cancelled"`.
+- **No `request_id` header during prefill:** `OrbitHttpServer` never sends an `X-Request-Id` response header. The `request_id` only appears inside the first SSE chunk's `id` field. Therefore, to cancel a streaming request while it is still in prompt evaluation (before chunk 1 arrives), the client **must** omit `request_id`.
+
+---
+
+## I. Authentication and Security
+
+Source: `PairingTokenManager.kt`, `KeystoreTokenCipher.kt`, `AuthVerifier.kt`, `OrbitHttpServer.kt:99, 125-177, 465-483, 523-529`, `AndroidManifest.xml:15-22`, `network_security_config.xml`.
+
+### Token Generation & Storage
+- **Entropy & format:** 24 random bytes from `java.security.SecureRandom`, formatted as 48 lowercase hex characters (192 bits of entropy) (`PairingTokenManager.kt:64-73`). Minimum length enforced on load: 32 chars.
+- **At-rest encryption:** `AndroidKeystoreTokenCipher` (`AES/GCM/NoPadding`, 256-bit key in `AndroidKeyStore`, alias `"orbit_pairing_token_master_v1"`, 128-bit GCM auth tag, randomized IV). Stored as `<base64-iv>:<base64-ciphertext>` in private `SharedPreferences` (`"orbit_pairing_secure"` / `"token_gcm_blob"`).
+- **Backup protection:** `android:allowBackup="false"` and `android:dataExtractionRules="@null"` (`AndroidManifest.xml:17-18`).
+- **Rotation:** `PairingTokenManager.rotateToken()` updates storage and `@Volatile cachedToken` immediately; subsequent requests immediately validate against the new token (in-flight requests already admitted continue).
+
+### Verification & Constant-Time Comparison
+- **Extraction (`AuthVerifier.kt:12-17`):** Expects `Authorization` header starting with `"Bearer "` (case-insensitive); trims the token substring; rejects blank/empty.
+- **Constant-time check (`AuthVerifier.kt:19-29`):** Checks `expectedToken.isEmpty()` (returns `false`), extracts bearer token, compares UTF-8 byte arrays using `java.security.MessageDigest.isEqual(aBytes, bBytes)`.
+- **Error response on auth failure (`OrbitHttpServer.kt:475-480`):**
+  - HTTP `401 Unauthorized`
+  - Body: `{"error":{"message":"Missing or invalid Bearer pairing token","type":"authentication_error","code":"invalid_api_key"}}`
+
+### Per-Endpoint Enforcement
+Enforcement is per-route (not a global middleware plugin):
+- `GET /health`: **Intentionally bypasses auth** for minimal liveness fields (`status`, `model_loaded`, `busy`, `backend`, `engine_state`). Extended `diagnostics` object is **always** gated on valid Bearer auth (`AuthVerifier.isAuthorized`), independent of `requireAuthOnLoopback`.
+- `GET /v1/models`: Enforces auth when `authRequired == true`.
+- `POST /v1/chat/completions`: Enforces auth when `authRequired == true`.
+- `POST /v1/completions/cancel`: Enforces auth when `authRequired == true`.
+- `authRequired` formula (`OrbitHttpServer.kt:99, 524`): `!AuthVerifier.isLoopbackAddress(bindHost) || requireAuthOnLoopback`.
+  - Loopback hosts: `"127.0.0.1"`, `"::1"`, `"localhost"` (trimmed, lowercased).
+  - Non-loopback LAN/hotspot binding **always** enforces auth, and `OrbitHttpServer.start()` refuses to start if `tokenProvider().isBlank()`.
+
+### Transport Security Caveat
+- **Cleartext HTTP only (no TLS/HTTPS).** The Bearer pairing token and all prompt/response payloads travel unencrypted over the local Wi-Fi or hotspot link.
+- `network_security_config.xml` restricts outbound cleartext only to `127.0.0.1`/`localhost`; it does not encrypt or restrict the inbound Ktor CIO server socket.
+
+---
+
+## J. Network and Server Lifecycle
+
+Source: `OrbitHttpServer.kt:44-65, 506-636`, `NetworkAddressDiscovery.kt`, `OrbitInferenceService.kt`, `PowerLockController.kt`, `HostSettings.kt`, `LlamaCppEngine.kt:58-65, 95-242`.
+
+### Ktor CIO Configuration
+- **Engine:** `embeddedServer(factory = CIO, ...)` with Ktor `3.0.3` (`OrbitHttpServer.kt:532-541`).
+- **Configured timeout:** `connectionIdleTimeoutSeconds = 30` (`OrbitHttpServer.kt:539`). No other CIO engine timeouts (`responseWriteTimeout`, etc.) are explicitly overridden.
+- **Stop behavior:** Calls `coordinator.cancelActive(reason = "server_stopping")`, then `server.stop(gracePeriodMillis = 250, timeoutMillis = 1000)` (`OrbitHttpServer.kt:619-625`).
+
+### Binding Address & Port
+- **Default bind:** `127.0.0.1:8080` (`HostSettings.kt:9-10`, `allowLanBinding = false`, `port = 8080`).
+- **Port range:** `1024..65535` (`HostSettings.kt:38`).
+- **LAN discovery (`NetworkAddressDiscovery.kt:20-91`):**
+  - Selects a **single** active, up, non-loopback, non-virtual, site-local IPv4 interface.
+  - Excludes cellular/VPN/dummy prefixes: `rmnet*`, `ccmni*`, `tun*`, `dummy*`.
+  - Priority order: `wifi` (`wlan*`/`wifi*`) > `hotspot` (`ap*`/`swlan*`/`softap*`) > `ethernet` (`eth*`/`en*`) > `usb-tether` (`rndis*`/`usb*`) > `lan`.
+  - Falls back to `127.0.0.1` if no candidate is found.
+  - Does **not** bind to `0.0.0.0`. If DHCP IP changes or hotspot restarts while the server is running, the server must be stopped and restarted to rebind.
+
+### Foreground Service & Power Locks
+- **Service:** `OrbitInferenceService` (`android:exported="false"`, `android:foregroundServiceType="specialUse"` on API 34+, `START_NOT_STICKY`).
+- **Wi-Fi lock (`PowerLockController.kt:44-69`):** Acquires `WIFI_MODE_FULL_LOW_LATENCY` (API ≥ 29) only while bound to a non-loopback address.
+- **CPU WakeLock (`PowerLockController.kt:22-42, 72`):** Acquires `PARTIAL_WAKE_LOCK` (`OrbitHost::ActiveInference`) **only** when a slot is acquired in `SingleSlotInferenceCoordinator`, with a bounded **10-minute** safety timeout (`MAX_INFERENCE_WAKELOCK_MS`). Released on slot release or service stop/destroy.
+- **Background survival note:** Device-level OxygenOS battery optimization must be set to Unrestricted by the user (surfaced in `ServerScreen.kt:278-286`).
+
+### Accessibility During Inference & Model Loading
+- **CONFIRMED (architectural):** All blocking JNI calls (`loadModel`, `unloadModel`, `generate`) run on `Dispatchers.IO` (`LlamaCppEngine.kt:60, 99, 222, 248`), independent of Ktor CIO's coroutine scheduling and `lifecycleMutex`.
+- Therefore, `GET /health`, `GET /v1/models`, `POST /v1/completions/cancel`, and rejecting concurrent `POST /v1/chat/completions` requests with `429 slot_busy` do **not** block on `lifecycleMutex`.
+- **Nuance:** `LlamaCppEngine.loadModel()` calls `backend.requestCancel()` before waiting on `lifecycleMutex` (`LlamaCppEngine.kt:127`). If the user loads a new model in the Android UI during an active PS5 generation, the PS5 request is cancelled.
+- **Nuance:** `GET /health` with Bearer auth invokes `Debug.getMemoryInfo` (PSS) synchronously on the request thread; under heavy memory pressure on Android, PSS reads can add latency.
+- **Nuance:** `cpuThreads` defaults to `6` on Snapdragon 8 Gen 3 (8 cores), leaving 2 cores for OS + Ktor CIO. Higher thread settings (7–8) could introduce slight HTTP scheduling latency under load (UNVERIFIED on device).
+
+### Telemetry Counter Caveat
+In `OrbitHttpServer.kt:592-617`, `ServerState.activeConnections` and `totalRequestsServed` are updated only by `/v1/chat/completions` post-validation/post-slot-acquire (not by `/health`, `/v1/models`, `/v1/completions/cancel`, or rejected `400`/`401`/`404`/`429`/`503` calls).
+
+---
+
+## K. PS5 Compatibility Matrix
+
+Comparison against the ORBIT-PS5 v0.3.0 Stage 2 transport capabilities stated in the task brief. *(ORBIT-PS5 source files are not present in this repository; PS5-internal parser details are marked UNVERIFIED.)*
+
+| Capability / Behavior | Android Host Actual Behavior | PS5 Stage 2 Requirement | Status | Notes / Impact |
+| :--- | :--- | :--- | :--- | :--- |
+| Endpoint paths (`/health`, `/v1/models`, `/v1/chat/completions`, `/v1/completions/cancel`) | Implemented verbatim | OpenAI-compatible HTTP | **Compatible** | Confirmed in `OrbitHttpServer.kt` |
+| Bearer authentication | `Authorization: Bearer <token>`, `MessageDigest.isEqual`, `401 invalid_api_key` | Bearer-token auth | **Compatible** | Token is 48 hex chars |
+| SSE framing & `Content-Type` | `text/event-stream; charset=UTF-8`, `data: <json>\n\n`, flushed per chunk | Streaming SSE | **Compatible** | No `event:`/`id:` fields |
+| Strict `[DONE]` termination | Emitted ONLY on normal `"stop"` / `"length"`; omitted on cancel/error/disconnect | Strict remote `[DONE]` enforcement | **Compatible** | Cancelled/errored streams cleanly fail `[DONE]` check |
+| Unknown request fields | Ignored (`ignoreUnknownKeys = true`) | OpenAI-compatible payloads | **Compatible** | Extra fields won't trigger `400` |
+| Opening `delta.role` chunk | **Never emitted** (content deltas start immediately) | OpenAI SSE chunk parsing | **Check / Potential Gap** | PS5 parser must not require `delta.role == "assistant"` before reading `delta.content` (**PS5 behavior UNVERIFIED**) |
+| `usage` in streaming | Included inside final `finish_reason` chunk unconditionally (`choices[0].delta = {}`) | OpenAI SSE chunk parsing | **Check / Potential Gap** | Not in a separate `choices: []` chunk |
+| `stop` parameter type | JSON **array of strings only** | OpenAI `stop` field | **Incompatible if string** | Sending `"stop": "\n"` causes `400 Bad Request` |
+| Reasoning / thinking stream | Raw `<think>...</think>` inside `delta.content`; **no** `reasoning_content` field | Clean text / voice / UI separation | **Incompatible if expecting separate field** | `AUTO` mode leaves Qwen 3/3.5 default template untouched; PS5 must explicitly send `"enable_thinking": false` or parse `<think>` tags itself |
+| Mid-stream error payload | `data: {"error":{...}}\n\n` (no `event: error`, no `[DONE]`) | Explicit incomplete-response handling | **Check / Potential Gap** | PS5 should extract `error.message` / `error.code` from `data:` JSON objects |
+| SSE keepalives / heartbeats | **None** | Separate streaming idle / header timeouts | **High Risk** | Zero bytes sent during prefill; Ktor CIO `connectionIdleTimeoutSeconds = 30` may drop long prefills or slow non-streaming responses |
+| Non-streaming (`stream: false`) | Zero bytes until full reply finishes | Header / read timeout | **High Risk at 6–9 tok/s** | 256–512 tokens at 6–9 tok/s = 28–85s (>30s CIO idle timeout). Use `stream: true` |
+| Prompt exceeds `max_ctx` | Returns `500 inference_error` (or SSE error chunk) | Explicit error handling | **Minor Mismatch** | Not mapped to `400` |
+| `429 slot_busy` semantics | Single shared inference slot (includes local Android Chat) | Conservative retry behavior | **Check / Potential Gap** | Do not treat as cloud quota backoff storm; `429` means active slot occupied |
+| `503 model_not_loaded` semantics | No model ready (unloaded / loading / error) | Conservative retry behavior | **Compatible w/ careful UX** | Do not retry rapidly; prompt user to check Android host |
+| Cancel during prefill | No `X-Request-Id` header before chunk 1; empty-body cancel is global | Cancellation | **Limitation** | PS5 must omit `request_id` to cancel during prefill, which can cancel a local phone chat if idle race occurs |
+| Post-cancel slot release race | `/v1/completions/cancel` returns `200` before `release(slot)` finishes | Retry / follow-up request | **Race Risk** | Immediate next request may hit `429 slot_busy` briefly |
+| HTTP transport encryption | Cleartext HTTP/1.1 only (no TLS) | LAN/hotspot transport | **Limitation** | Acceptable only on trusted private LAN/hotspot |
+
+### Timeout Implications at ~6–9 tokens/sec (Phone CPU, No KV Prefix Cache)
+- **Decode speed:** At 6–9 tok/s, inter-token gap is typically **~110–170 ms** (comfortably under a streaming idle timeout of 10–30s once decode starts). However, brief thermal throttling pauses or OS scheduling spikes can push individual tokens to 1–3s.
+- **Prefill (TTFT) dominates timeout risk:** Because `llama_memory_clear()` runs on **every request** (`orbit_llama_engine.cpp:345`), the full PS5 prompt (system prompt + personality + memory + game notes + conversation turns) is re-evaluated from scratch each turn.
+  - On CPU prefill (depending on prompt length & thermal state — exact tok/s on OnePlus 13R with `v0.3.0-m3` is **UNVERIFIED**), large prompts (e.g., 1,500–3,000 tokens) can take **15–45+ seconds before the first byte is flushed**.
+  - **Recommended PS5 Stage 3/4 timeout posture (baseline until device-measured):**
+    - Connection timeout: `5–10 s`
+    - Write timeout: `5–10 s`
+    - Header / TTFT timeout: **`60–90 s`** (must exceed worst-case cold prefill + brief thermal throttle)
+    - Streaming idle (between-chunk) timeout: **`30–45 s`** (must also cover worst-case prefill if the client applies streaming idle timeout before byte 1!)
+    - Non-streaming (`stream: false`): **Avoid**; if ever used, 512 tokens @ 6 tok/s ≈ 85s.
+- **Critical Android-side interaction:** Even if PS5 raises its header/idle timeouts to 60–90s, Android's Ktor CIO currently sets `connectionIdleTimeoutSeconds = 30` (`OrbitHttpServer.kt:539`). This must be verified on-device under a >30s prefill (and >30s non-streaming generation) to confirm whether CIO closes the socket prematurely.
+
+---
+
+## L. Required Integration Changes
+
+*(Planning recommendations only — **not** implemented in this task.)*
+
+### PS5-Side Changes Needed (Stage 3 / Integration)
+1. **Always send `"stream": true`** for chat inference to avoid multi-minute silent reads and 30s idle timeouts.
+2. **Always send `"enable_thinking": false`** explicitly (unless the PS5 specifically implements `<think>...</think>` stripping/parsing) so Qwen 3/3.5 does not leak chain-of-thought into voice/TTS or UI.
+3. **Send `"stop"` as a JSON array of strings** (never a bare string) and use `"max_tokens"` (not `"max_completion_tokens"`).
+4. **Do not require an opening `delta.role` chunk** in the SSE parser; accept `delta.content` from chunk #1.
+5. **Handle `usage` on the final `finish_reason` chunk** (not a separate empty-choices chunk) and handle `data: {"error":{...}}` payloads without expecting `event: error` or `[DONE]`.
+6. **Handle `429 slot_busy`, `503 model_not_loaded`, and `404 model_not_found` explicitly:**
+   - Do **not** blindly retry `503` or `404`.
+   - Treat `429 slot_busy` as single-slot contention (wait/backoff conservatively or inform user).
+   - After calling `POST /v1/completions/cancel`, allow a short grace period or handle transient `429 slot_busy` before starting a replacement request.
+7. **Support dynamic host URL & Bearer token configuration** (no hardcoded phone IP; DHCP/hotspot IPs change). Optionally call `GET /health` (unauthenticated) for fast liveness/model-loaded checks and `GET /v1/models` (authenticated) to confirm the exact `model_id` (or omit `model` to use whichever model is currently loaded).
+8. **Cancellation safety:** Track the `id` from the first SSE chunk if available, and pass `{"request_id": "<id>"}` to `POST /v1/completions/cancel` so cancellation cannot accidentally kill an unrelated local phone chat. Omit `request_id` only when cancelling a request that has not yet emitted chunk #1 (prefill phase).
+9. **Size timeouts for phone CPU inference without KV cache** (connection/write 5–10s, header/TTFT 60–90s, streaming idle 30–45s).
+
+### Optional / Future Android-Side Changes (Only If Testing Proves Necessary)
+1. **Emit SSE keepalive comments or raise Ktor CIO `connectionIdleTimeoutSeconds`** (currently `30` at `OrbitHttpServer.kt:539`) if long cold prefills (>30s) or non-streaming calls drop on-device.
+2. **Return `X-Request-Id` HTTP header on `POST /v1/chat/completions` start** so PS5 can safely target cancellation during prefill without risking cancelling a local Android chat.
+3. **Optional `POST /v1/completions/cancel` synchronous wait** (or `releasing` state) — not strictly required if PS5 tolerates brief `429` after cancel.
+4. **Optional `reasoning_content` splitting** — only needed if PS5 ever wants thinking mode enabled without parsing `<think>...</think>` itself.
+5. **Optional `400 context_length_exceeded` mapping** when `n_prompt >= max_ctx` instead of `500 inference_error`.
+
+---
+
+## M. Unverified Details and Limitations
+
+1. **ORBIT-PS5 Stage 2 source code is NOT in this repository (`UNVERIFIED`):** Exact PS5 SSE parser expectations (opening `delta.role`, `usage` placement, `data: {"error":...}` handling, `stop` serialization, timeout durations, retry conditions, whether `enable_thinking` is currently sent) must be verified directly in `toroidx/ORBIT-PS5`.
+2. **Android `v0.3.0-m3` CI & OnePlus 13R device verification are pending (`DOC-ONLY` / `UNVERIFIED`):** Per `android-host/docs/BUILD_STATUS.md:7-22`, M2 (`llama.cpp` `b13887` Qwen 3.5 4B + Windows LAN test) was confirmed on device, while M3 (`v0.3.0-m3`) has not yet been built/tested on the OnePlus 13R via manual `workflow_dispatch` CI.
+3. **Ktor 3.0.3 CIO `connectionIdleTimeoutSeconds = 30` behavior during blocking prefill (`UNVERIFIED` at runtime):** Whether CIO drops an active `respondBytesWriter` coroutine that sits silent for >30s waiting on the first token (before calling `writeFully`) requires direct runtime testing against Ktor CIO `3.0.3`.
+4. **Real prefill tok/s & TTFT on OnePlus 13R for PS5-sized prompts (`UNVERIFIED`):** Actual cold prefill latency for 1k–3k token PS5 prompts with Qwen 3.5 4B `Q4_K_M` (with `llama_memory_clear` on every request) is not recorded in source.
+5. **Exact `cpuThreads` impact on Ktor CIO responsiveness (`UNVERIFIED` on device):** Default `6` threads leaves 2 cores on SD 8 Gen 3; behavior under sustained thermal load is unmeasured.
+6. **Model-specific `<think>` behavior in `AUTO` mode (`UNVERIFIED` per model):** Depends on each GGUF's embedded chat template when `enable_thinking` is omitted.
+7. **Out-of-scope features (explicitly NOT implemented in M3):** KV/prefix caching (`n_rs_seq = 0`, disabled for Qwen 3.5 hybrid GDN layers), GPU offload (`gpu_layers = 0`, OpenCL/Vulkan/Hexagon not wired), vision `mmproj`, TLS/HTTPS, audio/voice endpoints, multi-slot concurrency, and session-scoped cancellation.
+
+---
+
+## N. Source Reference Index
+
+| File Path | Key Symbols / Purpose | Line Ranges Cited | Verification |
+| :--- | :--- | :--- | :--- |
+| `android-host/app/src/main/java/dev/orbit/inferencehost/network/OrbitHttpServer.kt` | `ServerConfig`, `ServerState`, `OrbitJson`, `configureOrbitApi`, `enforceAuth`, `respondOpenAiError`, `OrbitHttpServer`, Ktor CIO `connectionIdleTimeoutSeconds = 30` | `44-65`, `78-82`, `89-463`, `465-501`, `506-636` | CONFIRMED |
+| `android-host/app/src/main/java/dev/orbit/inferencehost/network/ApiDtos.kt` | `HealthResponseDto`, `HealthDiagnosticsDto`, `ModelsListResponseDto`, `ModelItemDto`, `ChatTemplateKwargsDto`, `ChatCompletionRequestDto`, `ChatMessageRequestDto.extractText`, `ChatCompletionResponseDto`, `ChatCompletionChunkDto`, `ChatDeltaDto`, `UsageDto`, `CancelRequestDto`, `CancelResponseDto`, `OpenAiErrorEnvelopeDto` | `11-184` | CONFIRMED |
+| `android-host/app/src/main/java/dev/orbit/inferencehost/network/NetworkAddressDiscovery.kt` | `LOOPBACK_IP`, `listLocalLanCandidates`, `selectPreferredBindAddress`, interface priority & exclusions | `17-92` | CONFIRMED |
+| `android-host/app/src/main/java/dev/orbit/inferencehost/security/AuthVerifier.kt` | `extractBearerToken`, `isAuthorized`, `constantTimeEquals` (`MessageDigest.isEqual`), `isLoopbackAddress` | `9-37` | CONFIRMED |
+| `android-host/app/src/main/java/dev/orbit/inferencehost/security/PairingTokenManager.kt` | `SharedPrefsTokenBlobStore`, `PairingTokenManager`, `TOKEN_BYTES = 24`, `MIN_TOKEN_LENGTH = 32`, `rotateToken` | `12-83` | CONFIRMED |
+| `android-host/app/src/main/java/dev/orbit/inferencehost/security/KeystoreTokenCipher.kt` | `AndroidKeystoreTokenCipher` (`AES/GCM/NoPadding`, 256-bit key, 128-bit GCM tag) | `25-78` | CONFIRMED |
+| `android-host/app/src/main/java/dev/orbit/inferencehost/engine/SingleSlotInferenceCoordinator.kt` | `ActiveSlot`, `tryAcquire`, `release`, `cancelActive` | `13-69` | CONFIRMED |
+| `android-host/app/src/main/java/dev/orbit/inferencehost/engine/InferenceModels.kt` | `EngineBackend`, `EngineState`, `ThinkingMode`, `EngineConfig`, `LoadedModelInfo`, `GenerationRequest`, `EngineException`, `CancellationSignal` | `6-150` | CONFIRMED |
+| `android-host/app/src/main/java/dev/orbit/inferencehost/engine/InferenceEngine.kt` | `InferenceEngine.isModelLoaded()` default definition | `9-34` | CONFIRMED |
+| `android-host/app/src/main/java/dev/orbit/inferencehost/engine/LlamaCppEngine.kt` | `loadModel`, `unloadModel`, `generate`, `lifecycleMutex`, `cancelSignal.onCancel`, UTF-8 decoding, `cancelLoad` | `58-387` | CONFIRMED |
+| `android-host/app/src/main/java/dev/orbit/inferencehost/engine/NativeBridge.kt` | JNI entry points (`nativeLoadModel`, `nativeGenerate`, `nativeRequestCancel`, `nativeClearCancel`, etc.) | `23-227` | CONFIRMED |
+| `android-host/app/src/main/cpp/orbit_llama_engine.hpp` | `NativeLoadConfig`, `NativeModelMetadata`, `NativeGenerationParams`, `NativeGenerationResult`, `OrbitLlamaEngine` | `17-118` | CONFIRMED |
+| `android-host/app/src/main/cpp/orbit_llama_engine.cpp` | `abort_callback`, `load_model` (`n_gpu_layers = 0`, `n_rs_seq = 0`), `build_prompt`, `generate` (`llama_memory_clear`, `n_prompt >= max_ctx`, `llama_sampler_init_penalties`, `top_p` clamp, greedy threshold, `<think>\n` prefill emit, stop matching, metrics) | `118-121`, `160-170`, `181-279`, `281-313`, `315-629` | CONFIRMED |
+| `android-host/app/src/main/cpp/orbit_chat_helpers.cpp` | `format_chatml`, `is_thinking_template_or_arch`, `apply_thinking_prompt_suffix`, `complete_utf8_prefix_len`, `find_stop_sequence` | `47-158` | CONFIRMED |
+| `android-host/app/src/main/cpp/orbit_jni_bridge.cpp` | JNI marshaling & JSON formatting for metadata/generation result, `nativeRequestCancel` / `nativeClearCancel` | `169-335` | CONFIRMED |
+| `android-host/app/src/main/java/dev/orbit/inferencehost/diagnostics/SystemDiagnosticsProvider.kt` | `snapshot`, `toHealthDiagnostics`, RAM/PSS/thermal/battery telemetry | `30-114` | CONFIRMED |
+| `android-host/app/src/main/java/dev/orbit/inferencehost/service/OrbitInferenceService.kt` | `ACTION_START`/`ACTION_STOP`, `ServerConfig` wiring, `specialUse` foreground service, Wi-Fi lock toggle | `25-175` | CONFIRMED |
+| `android-host/app/src/main/java/dev/orbit/inferencehost/service/PowerLockController.kt` | `PARTIAL_WAKE_LOCK` (10-min safety timeout), `WIFI_MODE_FULL_LOW_LATENCY` | `13-74` | CONFIRMED |
+| `android-host/app/src/main/java/dev/orbit/inferencehost/OrbitHostApp.kt` | Shared `engine`, `coordinator`, `sessionController`, `httpServer`, `diagnosticsProvider` wiring | `39-78` | CONFIRMED |
+| `android-host/app/src/main/java/dev/orbit/inferencehost/chat/OrbitSessionController.kt` | Local Android chat sharing `SingleSlotInferenceCoordinator`, history `<think>` stripping | `35-251` | CONFIRMED |
+| `android-host/app/src/main/java/dev/orbit/inferencehost/chat/ReasoningParser.kt` | Client-side-only `<think>...</think>` parser (not used in HTTP server) | `18-104` | CONFIRMED |
+| `android-host/app/src/main/java/dev/orbit/inferencehost/models/HostSettings.kt` | Default settings (`allowLanBinding = false`, `port = 8080`, `requireAuthOnLoopback = true`, `contextLength = 4096`, `cpuThreads = 6`, clamped ranges) | `8-110` | CONFIRMED |
+| `android-host/app/src/main/java/dev/orbit/inferencehost/models/GgufValidator.kt` | `sanitizeFileName`, `deriveModelId` | `60-76` | CONFIRMED |
+| `android-host/app/src/main/AndroidManifest.xml` | Permissions, `allowBackup="false"`, `dataExtractionRules="@null"`, `specialUse` service declaration | `1-44` | CONFIRMED |
+| `android-host/app/src/main/res/xml/network_security_config.xml` | Outbound cleartext config (allows only `127.0.0.1` / `localhost`) | `1-9` | CONFIRMED |
+| `android-host/gradle/libs.versions.toml` | Ktor `3.0.3`, Kotlin `2.0.21`, `kotlinx-serialization-json` `1.7.3` | `1-47` | CONFIRMED |
+| `android-host/app/build.gradle.kts` | `versionCode = 3`, `versionName = "0.3.0-m3"`, `minSdk = 29`, `targetSdk = 35`, `arm64-v8a` | `8-42` | CONFIRMED |
+| `android-host/app/src/test/java/dev/orbit/inferencehost/OrbitHttpServerTest.kt` | Unit tests verifying `/health`, `/v1/models`, `/v1/chat/completions`, `/v1/completions/cancel`, `401`, `404`, `408`, `429`, `500`, `503`, `repeat_penalty`, `enable_thinking` | `42-363` | CONFIRMED |
+| `android-host/docs/API_SPECIFICATION.md` | Existing M3 API documentation (cross-checked against code) | `1-117` | DOC-ONLY |
+| `android-host/docs/BUILD_STATUS.md` | M2 vs M3 host/CI/device verification status | `1-23` | DOC-ONLY |

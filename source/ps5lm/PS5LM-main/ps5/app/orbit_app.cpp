@@ -418,6 +418,8 @@ bool OrbitApp::init(const std::string& data_root,
   config_.provider.max_retries = 1;
   config_.provider.retry_backoff_ms = 250;
   config_.provider.auto_fallback_offline = true;
+  config_.active_target_mode = orbit::ProviderTargetMode::LocalPs5;
+  config_.remote_host = orbit::RemoteHostConfig{};
 
   if (file_exists(paths.config_file)) {
     std::string cfg_err;
@@ -426,7 +428,7 @@ bool OrbitApp::init(const std::string& data_root,
     }
   }
 
-  // Enforce integrated runtime ownership: loopback llama-server-impl and title-scoped storage.
+  // Enforce integrated local runtime ownership WITHOUT clobbering persisted remote_host settings.
   config_.memory_path = paths.memory_file;
   config_.games_path = paths.game_notes_file;
   config_.conversation_id = "ps5-main";
@@ -435,6 +437,45 @@ bool OrbitApp::init(const std::string& data_root,
   config_.provider.path_prefix = "/v1";
   config_.provider.model.clear();
   config_.provider.api_key.clear();  // Never loaded from or persisted to orbit_config.json.
+  orbit::sanitize_remote_host_config(config_.remote_host);
+
+  // Load remote API key from dedicated 0600 token file first, else env var fallback.
+  remote_api_key_.clear();
+  remote_api_key_source_ = "none";
+  if (file_exists(paths.remote_token_file)) {
+    std::string tok_err;
+    if (orbit::load_secret_token_file(paths.remote_token_file, remote_api_key_, tok_err)) {
+      remote_api_key_source_ = "token-file";
+    } else {
+      platform_.log("remote token file warning: " + tok_err);
+    }
+  }
+  if (remote_api_key_.empty()) {
+    std::string env_key = orbit::resolve_remote_api_key_from_env(config_.remote_host);
+    if (!env_key.empty()) {
+      remote_api_key_ = std::move(env_key);
+      remote_api_key_source_ = "env";
+    }
+  }
+
+  // Reset transient remote runtime status on boot (never assume Connected before testing).
+  remote_discovered_model_.clear();
+  remote_discovered_models_.clear();
+  remote_endpoint_status_ = orbit::EndpointStatus{};
+  remote_endpoint_status_.state = orbit::EndpointState::Disconnected;
+  remote_status_message_ = config_.remote_host.enabled ? "Disconnected (not tested)"
+                                                       : "Disconnected (disabled)";
+  remote_last_test_ok_ = false;
+  remote_last_test_ms_ = -1;
+  remote_last_error_category_ = "none";
+  remote_last_error_.clear();
+  remote_last_latency_ms_ = -1;
+  remote_last_http_status_ = 0;
+  remote_last_prompt_tokens_ = 0;
+  remote_last_completion_tokens_ = 0;
+  remote_last_total_tokens_ = 0;
+  remote_last_usage_reported_ = false;
+  remote_last_finish_reason_.clear();
 
   // Persist initial defaults if config file does not yet exist.
   if (!file_exists(paths.config_file)) {
@@ -505,9 +546,12 @@ bool OrbitApp::init(const std::string& data_root,
     platform_.log("conversation load warning (v2): " + conv_load_err);
   }
 
-  // Create HTTP transport + OpenAI-compatible provider targeting loopback llama-server-impl.
+  // Create HTTP transport + separate OpenAI-compatible providers for LocalPs5 loopback
+  // and optional RemoteLanHost Android API (zero duplicate provider implementation).
   transport_ = std::make_unique<orbit::PosixHttpTransport>();
   llm_provider_ = std::make_unique<orbit::OpenAiHttpProvider>(*transport_, config_.provider);
+  remote_provider_ = std::make_unique<orbit::OpenAiHttpProvider>(
+      *transport_, orbit::build_remote_provider_config(config_.remote_host, remote_api_key_));
   offline_provider_ = std::make_unique<orbit::OfflineFallbackProvider>();
 
   // Phase 2.5E: initialize offline game knowledge store, retriever, importer, and
@@ -636,7 +680,11 @@ bool OrbitApp::init(const std::string& data_root,
   last_endpoint_status_ = orbit::EndpointStatus{};
   last_endpoint_status_.state = orbit::EndpointState::Disconnected;
   last_endpoint_status_.message = "Waiting for local llama-server runtime";
-  set_status_banner_locked("ORBIT core ready (waiting for local model)");
+  set_status_banner_locked(
+      config_.active_target_mode == orbit::ProviderTargetMode::RemoteLanHost
+          ? (config_.remote_host.enabled ? "Remote host selected (not tested)"
+                                         : "Remote host disabled")
+          : "ORBIT core ready (waiting for local model)");
 
   refresh_snapshot_locked();
   initialized_.store(true);
@@ -644,8 +692,11 @@ bool OrbitApp::init(const std::string& data_root,
                 std::string(conversation_ ? conversation_->memory_backend_name() : "none") +
                 " migration_verified=" + (memory_migration_verified_ ? "yes" : "no") +
                 " legacy_writes_retired=" + (legacy_writes_retired_ ? "yes" : "no") +
-                " endpoint=127.0.0.1:" + std::to_string(server_port_) +
-                "/v1 memories=" + std::to_string(cached_memories_count_) +
+                " active_provider=" + orbit::to_string(config_.active_target_mode) +
+                " local_endpoint=127.0.0.1:" + std::to_string(server_port_) +
+                "/v1 remote_enabled=" + (config_.remote_host.enabled ? "yes" : "no") +
+                " remote_auth=" + remote_api_key_source_ +
+                " memories=" + std::to_string(cached_memories_count_) +
                 " messages=" + std::to_string(cached_messages_count_) +
                 " games=" + std::to_string(cached_games_count_) +
                 " tone=" + orbit::tone_to_string(config_.personality.tone));
@@ -685,7 +736,9 @@ void OrbitApp::sync_runtime_endpoint(std::uint16_t port,
     last_endpoint_status_.active_model = !loaded_model_hint_.empty() ? loaded_model_hint_
                                        : discovered_model_;
     last_endpoint_status_.message = "Local llama-server ready on 127.0.0.1:" + std::to_string(server_port_);
-    set_status_banner_locked("Local inference ready");
+    if (config_.active_target_mode == orbit::ProviderTargetMode::LocalPs5) {
+      set_status_banner_locked("Local inference ready");
+    }
     if (multimodal_) {
       auto cap = multimodal_->capability();
       cap.server_serving = true;
@@ -706,7 +759,9 @@ void OrbitApp::sync_runtime_endpoint(std::uint16_t port,
     last_endpoint_status_.message = loaded_model_hint_.empty()
                                         ? "No local model loaded (offline fallback available)"
                                         : "Loading local model (" + loaded_model_hint_ + ")";
-    set_status_banner_locked(last_endpoint_status_.message);
+    if (config_.active_target_mode == orbit::ProviderTargetMode::LocalPs5) {
+      set_status_banner_locked(last_endpoint_status_.message);
+    }
     if (was_serving) {
       vision_model_capable_.store(false);
       if (llm_provider_) llm_provider_->set_vision_supported(false);
@@ -757,27 +812,75 @@ orbit::SendTurnResult OrbitApp::ask_sync(const std::string& user_text,
   std::string conv_id;
   bool auto_fallback = true;
   bool need_probe = false;
+  bool use_remote = false;
+  std::string remote_config_err;
   {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (shutting_down_.load() || !conversation_ || !llm_provider_ || !offline_provider_) {
+    if (shutting_down_.load() || !conversation_ || !llm_provider_ || !remote_provider_ ||
+        !offline_provider_) {
       result.ok = false;
       result.error = "ORBIT core shutting down";
       return result;
     }
-    orbit::ProviderConfig live_cfg = config_.provider;
-    live_cfg.api_key = runtime_api_key_;
-    llm_provider_->update_config(live_cfg);
+
+    use_remote = (config_.active_target_mode == orbit::ProviderTargetMode::RemoteLanHost);
+    if (use_remote) {
+      if (!config_.remote_host.enabled) {
+        remote_config_err = "Remote Android host is disabled (enable it in Settings -> Connectivity)";
+      } else {
+        std::string label;
+        if (!orbit::build_remote_endpoint_label(config_.remote_host, label, &remote_config_err)) {
+          if (remote_config_err.empty()) {
+            remote_config_err = "Invalid remote host or port configuration";
+          }
+        }
+      }
+      if (!remote_config_err.empty()) {
+        // Explicit remote failure: NEVER fall back silently to LocalPs5 or offline recall.
+        result.ok = false;
+        result.error = remote_config_err;
+        result.provider_status.state = orbit::EndpointState::Disconnected;
+        result.provider_status.message = remote_config_err;
+        last_error_ = remote_config_err;
+        remote_last_error_ = remote_config_err;
+        remote_last_error_category_ = "invalid_config";
+        remote_endpoint_status_ = result.provider_status;
+        remote_status_message_ = remote_config_err;
+        set_status_banner_locked("Remote host error: " + truncate_for_log(remote_config_err, 56));
+        refresh_snapshot_locked();
+        std::string status_err;
+        atomic_write_text(platform_.paths().status_file, write_status_report_locked(), status_err);
+        emit_core_state(orbit::CoreState::Idle);
+        return result;
+      }
+      // Snapshot-sync only if idle so in-flight remote calls are never mutated concurrently.
+      if (!remote_provider_->is_request_in_flight()) {
+        remote_provider_->update_config_if_idle(
+            orbit::build_remote_provider_config(config_.remote_host, remote_api_key_));
+      }
+      primary = remote_provider_.get();
+      fallback = nullptr;
+      auto_fallback = false;
+      need_probe = false;  // Never run model discovery per inference request.
+      set_status_banner_locked("Thinking (remote)...");
+    } else {
+      orbit::ProviderConfig live_cfg = config_.provider;
+      live_cfg.api_key = runtime_api_key_;
+      llm_provider_->update_config(live_cfg);
+      primary = server_serving_.load() ? static_cast<orbit::IInferenceProvider*>(llm_provider_.get())
+                                       : static_cast<orbit::IInferenceProvider*>(offline_provider_.get());
+      fallback = offline_provider_.get();
+      auto_fallback = config_.provider.auto_fallback_offline;
+      need_probe = server_serving_.load() && discovered_model_.empty();
+      set_status_banner_locked("Thinking...");
+    }
 
     conversation_->set_core_state(orbit::CoreState::Thinking);
     cached_core_state_ = orbit::CoreState::Thinking;
     active_prompt_ = user_text;
     streaming_text_.clear();
     last_error_.clear();
-    set_status_banner_locked("Thinking...");
     conv = conversation_.get();
-    primary = server_serving_.load() ? static_cast<orbit::IInferenceProvider*>(llm_provider_.get())
-                                     : static_cast<orbit::IInferenceProvider*>(offline_provider_.get());
-    fallback = offline_provider_.get();
     kb_builder = knowledge_ctx_builder_.get();
     kb_cfg = knowledge_config_;
     mem_builder = memory_ctx_builder_.get();
@@ -790,8 +893,6 @@ orbit::SendTurnResult OrbitApp::ask_sync(const std::string& user_text,
                                 ? game_notes_->active_game()->id
                                 : std::string());
     conv_id = config_.conversation_id;
-    auto_fallback = config_.provider.auto_fallback_offline;
-    need_probe = server_serving_.load() && discovered_model_.empty();
   }
 
   // Retrieve bounded personal memory using OrbitApp::active_game_id_ strictly.
@@ -810,7 +911,7 @@ orbit::SendTurnResult OrbitApp::ask_sync(const std::string& user_text,
   std::string prompt_label = truncate_for_log(user_text, 40);
   {
     std::lock_guard<std::mutex> lock(mutex_);
-    needs_gpu = (primary != offline_provider_.get());
+    needs_gpu = (!use_remote && primary != offline_provider_.get());
   }
 
   struct TicketGuard {
@@ -899,7 +1000,26 @@ orbit::SendTurnResult OrbitApp::ask_sync(const std::string& user_text,
     if (conversation_) {
       conversation_->set_core_state(orbit::CoreState::Idle);
     }
-    if (llm_provider_) {
+    if (use_remote) {
+      if (remote_provider_) {
+        const auto diag = remote_provider_->diagnostics();
+        remote_last_error_category_ = diag.last_error_category;
+        remote_last_error_ = orbit::OpenAiHttpProvider::redact_secret(
+            diag.last_error_message, remote_api_key_);
+        remote_last_latency_ms_ = diag.last_latency_ms;
+        remote_last_http_status_ = diag.last_http_status;
+        if (diag.last_usage_reported) {
+          remote_last_prompt_tokens_ = diag.last_prompt_tokens;
+          remote_last_completion_tokens_ = diag.last_completion_tokens;
+          remote_last_total_tokens_ = diag.last_total_tokens;
+          remote_last_usage_reported_ = true;
+        }
+        if (!diag.last_finish_reason.empty()) {
+          remote_last_finish_reason_ = diag.last_finish_reason;
+        }
+      }
+      remote_endpoint_status_ = result.provider_status;
+    } else if (llm_provider_) {
       discovered_model_ = llm_provider_->discovered_model();
     }
     last_retrieved_refs_ = kb_ctx.has_context() ? kb_ctx.entries_included : 0;
@@ -909,21 +1029,40 @@ orbit::SendTurnResult OrbitApp::ask_sync(const std::string& user_text,
     if (result.ok) {
       last_error_.clear();
       last_assistant_reply_ = result.assistant_message.content;
-      last_endpoint_status_ = result.provider_status;
-      if (result.assistant_message.is_fallback) {
-        set_status_banner_locked("Offline fallback replied");
+      if (use_remote) {
+        remote_last_error_.clear();
+        remote_last_error_category_ = "none";
+        remote_status_message_ = "Connected";
+        set_status_banner_locked("Android remote host replied");
       } else {
-        set_status_banner_locked("Local model replied");
-      }
-      if (!server_serving_.load() && primary == offline_provider_.get()) {
-        // Make fallback labeling explicit even when offline provider acted as primary.
-        last_endpoint_status_.state = orbit::EndpointState::Disconnected;
-        last_endpoint_status_.message = "Served by offline recall (no local model loaded)";
+        last_endpoint_status_ = result.provider_status;
+        if (result.assistant_message.is_fallback) {
+          set_status_banner_locked("Offline fallback replied");
+        } else {
+          set_status_banner_locked("Local model replied");
+        }
+        if (!server_serving_.load() && primary == offline_provider_.get()) {
+          // Make fallback labeling explicit even when offline provider acted as primary.
+          last_endpoint_status_.state = orbit::EndpointState::Disconnected;
+          last_endpoint_status_.message = "Served by offline recall (no local model loaded)";
+        }
       }
     } else {
-      last_error_ = result.error;
-      last_endpoint_status_ = result.provider_status;
-      set_status_banner_locked("Inference error: " + truncate_for_log(result.error, 64));
+      const std::string safe_err = use_remote
+                                       ? orbit::OpenAiHttpProvider::redact_secret(
+                                             result.error, remote_api_key_)
+                                       : orbit::OpenAiHttpProvider::redact_secret(
+                                             result.error, runtime_api_key_);
+      last_error_ = safe_err;
+      result.error = safe_err;
+      if (use_remote) {
+        remote_last_error_ = safe_err;
+        remote_status_message_ = safe_err;
+        set_status_banner_locked("Remote host error: " + truncate_for_log(safe_err, 56));
+      } else {
+        last_endpoint_status_ = result.provider_status;
+        set_status_banner_locked("Inference error: " + truncate_for_log(safe_err, 64));
+      }
     }
     if (result.storage_warning) {
       last_memory_error_ = result.storage_error;
@@ -1000,12 +1139,15 @@ bool OrbitApp::submit_ask_async(const std::string& user_text, std::string* rejec
 
   const bool started = worker_->start([this, user_text]() {
     const auto res = ask_sync(user_text);
+    const bool is_remote = (provider_mode() == orbit::ProviderTargetMode::RemoteLanHost);
     if (res.ok) {
-      platform_.notify(res.assistant_message.is_fallback
-                           ? "ORBIT (offline): reply ready"
-                           : "ORBIT: reply ready");
+      platform_.notify(is_remote ? "ORBIT (remote): reply ready"
+                                 : (res.assistant_message.is_fallback
+                                        ? "ORBIT (offline): reply ready"
+                                        : "ORBIT: reply ready"));
     } else {
-      platform_.notify("ORBIT: request failed, see app.log");
+      platform_.notify(is_remote ? "ORBIT (remote): request failed, see app.log"
+                                 : "ORBIT: request failed, see app.log");
     }
     busy_.store(false);
   });
@@ -1314,18 +1456,62 @@ OrbitUiSnapshot OrbitApp::ui_snapshot() const {
   if (voice_ui_) {
     snap.voice = voice_ui_->snapshot();
   }
+  snap.active_provider_mode = config_.active_target_mode;
+  snap.remote_enabled = config_.remote_host.enabled;
+  snap.remote_host = config_.remote_host.host;
+  snap.remote_port = config_.remote_host.port;
+  snap.remote_path_prefix = config_.remote_host.path_prefix;
+  if (!orbit::build_remote_endpoint_label(config_.remote_host, snap.remote_endpoint_label)) {
+    snap.remote_endpoint_label.clear();
+  }
+  snap.remote_model = config_.remote_host.model;
+  snap.remote_discovered_model = remote_discovered_model_;
+  snap.remote_discovered_models = remote_discovered_models_;
+  snap.remote_api_key_configured = !remote_api_key_.empty();
+  snap.remote_api_key_source = remote_api_key_source_;
+  snap.remote_endpoint_state = remote_endpoint_status_.state;
+  snap.remote_status_message = remote_status_message_;
+  snap.remote_op_in_flight = remote_op_active_.load();
+  snap.remote_request_in_flight = remote_provider_ && remote_provider_->is_request_in_flight();
+  snap.remote_last_test_ok = remote_last_test_ok_;
+  snap.remote_last_test_ms = remote_last_test_ms_;
+  snap.remote_last_error_category = remote_last_error_category_;
+  snap.remote_last_error = remote_last_error_;
+  snap.remote_last_latency_ms = remote_last_latency_ms_;
+  snap.remote_last_http_status = remote_last_http_status_;
+  snap.remote_last_prompt_tokens = remote_last_prompt_tokens_;
+  snap.remote_last_completion_tokens = remote_last_completion_tokens_;
+  snap.remote_last_total_tokens = remote_last_total_tokens_;
+  snap.remote_last_usage_reported = remote_last_usage_reported_;
+  snap.remote_last_finish_reason = remote_last_finish_reason_;
+  snap.remote_cancel_verified = false;
   return snap;
 }
 
 std::string OrbitApp::status_summary() const {
   std::lock_guard<std::mutex> lock(mutex_);
+  std::string remote_ep;
+  if (!orbit::build_remote_endpoint_label(config_.remote_host, remote_ep)) {
+    remote_ep = "(unconfigured)";
+  }
   std::ostringstream oss;
   oss << "init=" << (initialized_.load() ? "yes" : "no")
+      << " active_provider=" << orbit::to_string(config_.active_target_mode)
       << " serving=" << (server_serving_.load() ? "yes" : "no")
       << " busy=" << (busy_.load() ? "yes" : "no")
       << " endpoint=127.0.0.1:" << server_port_ << "/v1"
       << " state=" << orbit::to_string(last_endpoint_status_.state)
       << " model=" << (loaded_model_hint_.empty() ? "(none)" : loaded_model_hint_)
+      << " remote_enabled=" << (config_.remote_host.enabled ? "yes" : "no")
+      << " remote_endpoint=" << remote_ep
+      << " remote_state=" << orbit::to_string(remote_endpoint_status_.state)
+      << " remote_model="
+      << (!config_.remote_host.model.empty()
+              ? config_.remote_host.model
+              : (remote_discovered_model_.empty() ? "(auto)" : remote_discovered_model_))
+      << " remote_auth=" << remote_api_key_source_
+      << " remote_err=" << remote_last_error_category_
+      << " remote_cancel_verified=no"
       << " tone=" << orbit::tone_to_string(config_.personality.tone)
       << " memories=" << cached_memories_count_
       << " messages=" << cached_messages_count_
@@ -1820,7 +2006,7 @@ bool OrbitApp::write_status_file(std::string& error_out) const {
 
 void OrbitApp::shutdown() {
   if (!initialized_.load() && !worker_active_.load() && !import_worker_active_.load() &&
-      !lan_ingest_.is_running()) {
+      !remote_op_active_.load() && !lan_ingest_.is_running()) {
     return;
   }
   shutting_down_.store(true);
@@ -1835,6 +2021,7 @@ void OrbitApp::shutdown() {
   if (voice_core_) voice_core_->shutdown();
   join_worker_if_needed();
   join_import_worker_if_needed();
+  join_remote_op_worker_if_needed();
 
   std::lock_guard<std::mutex> turn_lock(turn_mutex_);
   std::lock_guard<std::mutex> lock(mutex_);
@@ -1861,6 +2048,7 @@ void OrbitApp::shutdown() {
     platform_.log("core shutdown complete");
   }
   runtime_api_key_.clear();
+  remote_api_key_.clear();
   initialized_.store(false);
 }
 
@@ -1878,6 +2066,14 @@ void OrbitApp::join_import_worker_if_needed() {
     import_worker_.reset();
   }
   import_worker_active_.store(false);
+}
+
+void OrbitApp::join_remote_op_worker_if_needed() {
+  if (remote_op_worker_) {
+    remote_op_worker_->join();
+    remote_op_worker_.reset();
+  }
+  remote_op_active_.store(false);
 }
 
 void OrbitApp::set_status_banner_locked(const std::string& banner) {
@@ -2686,9 +2882,14 @@ bool OrbitApp::save_config_without_secret_locked(std::string& error_out) const {
 }
 
 std::string OrbitApp::write_status_report_locked() const {
+  std::string remote_ep;
+  if (!orbit::build_remote_endpoint_label(config_.remote_host, remote_ep)) {
+    remote_ep = "(unconfigured)";
+  }
   std::ostringstream oss;
   oss << "ORBIT Native Core Status\n"
       << "storage_root: " << platform_.paths().root << "\n"
+      << "active_provider: " << orbit::to_string(config_.active_target_mode) << "\n"
       << "backend: " << (conversation_ ? conversation_->memory_backend_name() : "none") << "\n"
       << "memory_v2_authoritative: " << ((conversation_ && conversation_->is_v2_authoritative()) ? "true" : "false") << "\n"
       << "memory_only_mode: " << ((memory_store_v2_ && memory_store_v2_->is_memory_only_mode()) ? "true" : "false") << "\n"
@@ -2697,7 +2898,7 @@ std::string OrbitApp::write_status_report_locked() const {
       << "legacy_writes_retired: " << (legacy_writes_retired_ ? "true" : "false") << "\n"
       << (memory_migration_error_.empty() ? std::string() : ("memory_migration_error: " + memory_migration_error_ + "\n"))
       << (last_memory_error_.empty() ? std::string() : ("last_memory_error: " + last_memory_error_ + "\n"))
-      << "endpoint: 127.0.0.1:" << server_port_ << "/v1\n"
+      << "local_endpoint: 127.0.0.1:" << server_port_ << "/v1\n"
       << "server_serving: " << (server_serving_.load() ? "true" : "false") << "\n"
       << "endpoint_state: " << orbit::to_string(last_endpoint_status_.state) << "\n"
       << "endpoint_message: " << last_endpoint_status_.message << "\n"
@@ -2705,6 +2906,25 @@ std::string OrbitApp::write_status_report_locked() const {
       << "discovered_model: "
       << (discovered_model_.empty() ? "(none)" : discovered_model_) << "\n"
       << "auth_mode: " << (runtime_api_key_.empty() ? "none" : "bearer-in-memory") << "\n"
+      << "remote_enabled: " << (config_.remote_host.enabled ? "true" : "false") << "\n"
+      << "remote_host: " << (config_.remote_host.host.empty() ? "(unset)" : config_.remote_host.host) << "\n"
+      << "remote_port: " << config_.remote_host.port << "\n"
+      << "remote_endpoint: " << remote_ep << "\n"
+      << "remote_state: " << orbit::to_string(remote_endpoint_status_.state) << "\n"
+      << "remote_status: " << remote_status_message_ << "\n"
+      << "remote_model: "
+      << (!config_.remote_host.model.empty()
+              ? config_.remote_host.model
+              : (remote_discovered_model_.empty() ? "(auto)" : remote_discovered_model_)) << "\n"
+      << "remote_auth_source: " << remote_api_key_source_ << "\n"
+      << "remote_last_test_ok: " << (remote_last_test_ok_ ? "true" : "false") << "\n"
+      << "remote_last_error_category: " << remote_last_error_category_ << "\n"
+      << "remote_last_latency_ms: " << remote_last_latency_ms_ << "\n"
+      << "remote_last_http_status: " << remote_last_http_status_ << "\n"
+      << "remote_last_prompt_tokens: " << remote_last_prompt_tokens_ << "\n"
+      << "remote_last_completion_tokens: " << remote_last_completion_tokens_ << "\n"
+      << "remote_last_total_tokens: " << remote_last_total_tokens_ << "\n"
+      << "remote_cancel_verified: false\n"
       << "tone: " << orbit::tone_to_string(config_.personality.tone) << "\n"
       << "memories: " << cached_memories_count_ << "\n"
       << "messages: " << cached_messages_count_ << "\n"
@@ -2714,8 +2934,14 @@ std::string OrbitApp::write_status_report_locked() const {
       << "knowledge_last_refs: " << last_retrieved_refs_ << "\n"
       << "knowledge_last_skipped: " << (last_retrieval_skipped_ ? "true" : "false") << "\n"
       << "banner: " << status_banner_ << "\n";
+  if (!remote_last_error_.empty()) {
+    oss << "remote_last_error: "
+        << orbit::OpenAiHttpProvider::redact_secret(remote_last_error_, remote_api_key_) << "\n";
+  }
   if (!last_error_.empty()) {
-    oss << "last_error: " << last_error_ << "\n";
+    const std::string safe_err = orbit::OpenAiHttpProvider::redact_secret(
+        orbit::OpenAiHttpProvider::redact_secret(last_error_, runtime_api_key_), remote_api_key_);
+    oss << "last_error: " << safe_err << "\n";
   }
   if (!last_assistant_reply_.empty()) {
     oss << "last_reply:\n" << last_assistant_reply_ << "\n";
@@ -2725,6 +2951,427 @@ std::string OrbitApp::write_status_report_locked() const {
     oss << "\n" << multimodal_->diagnostics_report();
   }
   return oss.str();
+}
+
+// ---- Stage 4: Remote Android Host runtime integration ----
+
+bool OrbitApp::sync_remote_endpoint_locked(std::string* error_out) {
+  orbit::sanitize_remote_host_config(config_.remote_host);
+  if (!remote_provider_) {
+    if (error_out) *error_out = "Remote provider is not initialized";
+    return false;
+  }
+  if (remote_provider_->is_request_in_flight()) {
+    if (error_out) *error_out = "Cannot update remote configuration while a request is active";
+    return false;
+  }
+  const orbit::ProviderConfig pc =
+      orbit::build_remote_provider_config(config_.remote_host, remote_api_key_);
+  if (!remote_provider_->update_config_if_idle(pc)) {
+    if (error_out) *error_out = "Remote provider is currently busy";
+    return false;
+  }
+  return true;
+}
+
+orbit::ProviderTargetMode OrbitApp::provider_mode() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return config_.active_target_mode;
+}
+
+bool OrbitApp::set_provider_mode(orbit::ProviderTargetMode mode, std::string& error_out) {
+  error_out.clear();
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!initialized_.load()) {
+    error_out = "ORBIT core is not initialized";
+    return false;
+  }
+  if (busy_.load() || (remote_provider_ && remote_provider_->is_request_in_flight())) {
+    error_out = "Cannot switch provider while a request is in progress";
+    return false;
+  }
+  config_.active_target_mode = mode;
+  last_error_.clear();
+  if (mode == orbit::ProviderTargetMode::RemoteLanHost) {
+    set_status_banner_locked(config_.remote_host.enabled
+                                 ? (remote_endpoint_status_.state == orbit::EndpointState::Connected
+                                        ? "Android remote host ready"
+                                        : "Remote host selected (not connected)")
+                                 : "Remote host disabled");
+  } else {
+    set_status_banner_locked(server_serving_.load()
+                                 ? "Local inference ready"
+                                 : "No local model loaded (offline fallback available)");
+  }
+  const bool ok = save_config_without_secret_locked(error_out);
+  std::string status_err;
+  atomic_write_text(platform_.paths().status_file, write_status_report_locked(), status_err);
+  if (ok) {
+    platform_.log("provider mode switched: " + std::string(orbit::to_string(mode)));
+  }
+  return ok;
+}
+
+orbit::RemoteHostConfig OrbitApp::remote_host_config() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return config_.remote_host;
+}
+
+bool OrbitApp::update_remote_host_config(const orbit::RemoteHostConfig& cfg,
+                                         std::string& error_out) {
+  error_out.clear();
+  orbit::RemoteHostConfig next = cfg;
+  orbit::sanitize_remote_host_config(next);
+  if (next.enabled || !next.host.empty()) {
+    std::string ep_label;
+    if (!orbit::build_remote_endpoint_label(next, ep_label, &error_out)) {
+      return false;
+    }
+  } else if (next.port == 0) {
+    error_out = "Remote port must be between 1 and 65535";
+    return false;
+  }
+
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!initialized_.load()) {
+    error_out = "ORBIT core is not initialized";
+    return false;
+  }
+  if (remote_provider_ && remote_provider_->is_request_in_flight()) {
+    error_out = "Cannot update remote configuration while a remote request is active";
+    return false;
+  }
+  const bool endpoint_changed = (next.host != config_.remote_host.host) ||
+                                (next.port != config_.remote_host.port) ||
+                                (next.path_prefix != config_.remote_host.path_prefix);
+  const bool model_changed = (next.model != config_.remote_host.model);
+  config_.remote_host = next;
+  if (!sync_remote_endpoint_locked(&error_out)) {
+    return false;
+  }
+  if (endpoint_changed || model_changed) {
+    if (endpoint_changed) {
+      remote_discovered_models_.clear();
+      remote_discovered_model_.clear();
+    }
+    remote_endpoint_status_ = orbit::EndpointStatus{};
+    remote_endpoint_status_.state = orbit::EndpointState::Disconnected;
+    remote_status_message_ = config_.remote_host.enabled ? "Disconnected (re-test required)"
+                                                         : "Disconnected (disabled)";
+    remote_last_test_ok_ = false;
+    remote_last_error_.clear();
+    remote_last_error_category_ = "none";
+  } else if (!config_.remote_host.enabled) {
+    remote_endpoint_status_.state = orbit::EndpointState::Disconnected;
+    remote_status_message_ = "Disconnected (disabled)";
+  }
+  const bool ok = save_config_without_secret_locked(error_out);
+  std::string status_err;
+  atomic_write_text(platform_.paths().status_file, write_status_report_locked(), status_err);
+  if (ok) {
+    std::string ep_label;
+    (void)orbit::build_remote_endpoint_label(config_.remote_host, ep_label);
+    platform_.log("remote host config saved: enabled=" +
+                  std::string(config_.remote_host.enabled ? "yes" : "no") +
+                  " endpoint=" + (ep_label.empty() ? "(unset)" : ep_label) +
+                  " model=" + (config_.remote_host.model.empty() ? "(auto)" : config_.remote_host.model));
+  }
+  return ok;
+}
+
+bool OrbitApp::set_remote_api_key(const std::string& api_key,
+                                  bool persist_token_file,
+                                  std::string& error_out) {
+  error_out.clear();
+  if (api_key.empty()) {
+    error_out = "API key cannot be empty (use clear_remote_api_key to remove)";
+    return false;
+  }
+
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!initialized_.load()) {
+    error_out = "ORBIT core is not initialized";
+    return false;
+  }
+  if (remote_provider_ && remote_provider_->is_request_in_flight()) {
+    error_out = "Cannot update remote API key while a remote request is active";
+    return false;
+  }
+  if (persist_token_file) {
+    if (!orbit::save_secret_token_file(platform_.paths().remote_token_file, api_key, error_out)) {
+      return false;
+    }
+    remote_api_key_source_ = "token-file";
+  } else {
+    remote_api_key_source_ = "memory";
+  }
+  remote_api_key_ = api_key;
+  if (!sync_remote_endpoint_locked(&error_out)) {
+    return false;
+  }
+  remote_endpoint_status_.state = orbit::EndpointState::Disconnected;
+  remote_status_message_ = "API key updated (test connection to verify)";
+  remote_last_test_ok_ = false;
+  remote_last_error_.clear();
+  remote_last_error_category_ = "none";
+  std::string status_err;
+  atomic_write_text(platform_.paths().status_file, write_status_report_locked(), status_err);
+  platform_.log("remote API key updated (source=" + remote_api_key_source_ + ")");
+  return true;
+}
+
+bool OrbitApp::clear_remote_api_key(std::string& error_out) {
+  error_out.clear();
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!initialized_.load()) {
+    error_out = "ORBIT core is not initialized";
+    return false;
+  }
+  if (remote_provider_ && remote_provider_->is_request_in_flight()) {
+    error_out = "Cannot clear remote API key while a remote request is active";
+    return false;
+  }
+  if (!orbit::clear_secret_token_file(platform_.paths().remote_token_file, error_out)) {
+    return false;
+  }
+  remote_api_key_.clear();
+  remote_api_key_source_ = "none";
+  (void)sync_remote_endpoint_locked();
+  remote_endpoint_status_.state = orbit::EndpointState::Disconnected;
+  remote_status_message_ = "API key cleared";
+  remote_last_test_ok_ = false;
+  std::string status_err;
+  atomic_write_text(platform_.paths().status_file, write_status_report_locked(), status_err);
+  platform_.log("remote API key cleared");
+  return true;
+}
+
+bool OrbitApp::has_remote_api_key() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return !remote_api_key_.empty();
+}
+
+std::string OrbitApp::remote_api_key_source() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return remote_api_key_source_;
+}
+
+bool OrbitApp::set_remote_model(const std::string& model_id, std::string& error_out) {
+  error_out.clear();
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!initialized_.load()) {
+    error_out = "ORBIT core is not initialized";
+    return false;
+  }
+  if (remote_provider_ && remote_provider_->is_request_in_flight()) {
+    error_out = "Cannot change remote model while a remote request is active";
+    return false;
+  }
+  config_.remote_host.model = model_id;
+  if (!sync_remote_endpoint_locked(&error_out)) {
+    return false;
+  }
+  const bool ok = save_config_without_secret_locked(error_out);
+  if (ok) {
+    platform_.log("remote model selection updated: " + (model_id.empty() ? "(auto)" : model_id));
+  }
+  return ok;
+}
+
+orbit::ConnectionTestResult OrbitApp::test_remote_connection() {
+  orbit::ConnectionTestResult out;
+  orbit::OpenAiHttpProvider* rp = nullptr;
+  std::string key_copy;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!initialized_.load() || !remote_provider_) {
+      out.error_category = "invalid_config";
+      out.message = "ORBIT core is not initialized";
+      out.status.state = orbit::EndpointState::Disconnected;
+      out.status.message = out.message;
+      return out;
+    }
+    std::string ep_label, cfg_err;
+    if (!orbit::build_remote_endpoint_label(config_.remote_host, ep_label, &cfg_err)) {
+      out.error_category = "invalid_config";
+      out.message = cfg_err;
+      out.status.state = orbit::EndpointState::Disconnected;
+      out.status.message = cfg_err;
+      remote_endpoint_status_ = out.status;
+      remote_status_message_ = cfg_err;
+      remote_last_test_ok_ = false;
+      remote_last_error_category_ = "invalid_config";
+      remote_last_error_ = cfg_err;
+      return out;
+    }
+    if (!remote_provider_->is_request_in_flight()) {
+      (void)sync_remote_endpoint_locked();
+    }
+    remote_endpoint_status_.state = orbit::EndpointState::Connecting;
+    remote_status_message_ = "Connecting to " + ep_label;
+    rp = remote_provider_.get();
+    key_copy = remote_api_key_;
+  }
+
+  out = rp->test_connection();
+  out.message = orbit::OpenAiHttpProvider::redact_secret(out.message, key_copy);
+  out.status.message = orbit::OpenAiHttpProvider::redact_secret(out.status.message, key_copy);
+
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    remote_endpoint_status_ = out.status;
+    remote_last_test_ok_ = out.ok;
+    remote_last_test_ms_ = out.total_latency_ms;
+    remote_last_latency_ms_ = out.total_latency_ms;
+    remote_last_http_status_ = out.status.http_status;
+    remote_last_error_category_ = out.ok ? "none" : out.error_category;
+    remote_last_error_ = out.ok ? std::string() : out.message;
+    if (out.discovery.ok || !out.discovery.models.empty()) {
+      remote_discovered_models_ = out.discovery.models;
+    }
+    if (out.ok) {
+      remote_discovered_model_ = out.selected_model;
+      remote_status_message_ = "Connected";
+    } else {
+      remote_status_message_ = out.message.empty() ? "Disconnected" : out.message;
+    }
+    std::string status_err;
+    atomic_write_text(platform_.paths().status_file, write_status_report_locked(), status_err);
+  }
+  platform_.log("remote connection test: ok=" + std::string(out.ok ? "yes" : "no") +
+                " state=" + orbit::to_string(out.status.state) +
+                " category=" + out.error_category +
+                " latency_ms=" + std::to_string(out.total_latency_ms) +
+                " model=" + (out.selected_model.empty() ? "(none)" : out.selected_model));
+  return out;
+}
+
+orbit::ModelDiscoveryResult OrbitApp::discover_remote_models() {
+  orbit::ModelDiscoveryResult out;
+  orbit::OpenAiHttpProvider* rp = nullptr;
+  std::string key_copy;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!initialized_.load() || !remote_provider_) {
+      out.error = "ORBIT core is not initialized";
+      out.status.state = orbit::EndpointState::Disconnected;
+      out.status.message = out.error;
+      return out;
+    }
+    std::string ep_label, cfg_err;
+    if (!orbit::build_remote_endpoint_label(config_.remote_host, ep_label, &cfg_err)) {
+      out.error = cfg_err;
+      out.status.state = orbit::EndpointState::Disconnected;
+      out.status.message = cfg_err;
+      remote_endpoint_status_ = out.status;
+      remote_status_message_ = cfg_err;
+      remote_last_error_category_ = "invalid_config";
+      remote_last_error_ = cfg_err;
+      return out;
+    }
+    if (!remote_provider_->is_request_in_flight()) {
+      (void)sync_remote_endpoint_locked();
+    }
+    remote_endpoint_status_.state = orbit::EndpointState::Connecting;
+    remote_status_message_ = "Discovering models on " + ep_label;
+    rp = remote_provider_.get();
+    key_copy = remote_api_key_;
+  }
+
+  out = rp->discover_models();
+  out.error = orbit::OpenAiHttpProvider::redact_secret(out.error, key_copy);
+  out.status.message = orbit::OpenAiHttpProvider::redact_secret(out.status.message, key_copy);
+
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto diag = rp->diagnostics();
+    remote_endpoint_status_ = out.status;
+    remote_last_latency_ms_ = out.status.latency_ms;
+    remote_last_http_status_ = out.status.http_status;
+    remote_last_error_category_ =
+        (out.status.state == orbit::EndpointState::Connected) ? "none" : diag.last_error_category;
+    remote_last_error_ =
+        (out.status.state == orbit::EndpointState::Connected)
+            ? std::string()
+            : (!out.error.empty() ? out.error : out.status.message);
+    remote_discovered_models_ = out.models;
+    if (out.status.state == orbit::EndpointState::Connected) {
+      remote_discovered_model_ = out.selected_model;
+      remote_status_message_ = "Connected (" + std::to_string(out.models.size()) + " model" +
+                               (out.models.size() == 1 ? "" : "s") + ")";
+    } else {
+      remote_discovered_model_.clear();
+      remote_status_message_ = !out.error.empty() ? out.error : out.status.message;
+    }
+    std::string status_err;
+    atomic_write_text(platform_.paths().status_file, write_status_report_locked(), status_err);
+  }
+  platform_.log("remote model discovery: ok=" + std::string(out.ok ? "yes" : "no") +
+                " state=" + orbit::to_string(out.status.state) +
+                " count=" + std::to_string(out.models.size()) +
+                " selected=" + (out.selected_model.empty() ? "(none)" : out.selected_model));
+  return out;
+}
+
+bool OrbitApp::start_remote_connection_test_async(std::string* rejected_reason) {
+  if (!initialized_.load() || shutting_down_.load()) {
+    if (rejected_reason) *rejected_reason = "ORBIT core is not active";
+    return false;
+  }
+  bool expected = false;
+  if (!remote_op_active_.compare_exchange_strong(expected, true)) {
+    if (rejected_reason) *rejected_reason = "Remote operation already in progress";
+    return false;
+  }
+  join_remote_op_worker_if_needed();
+  remote_op_active_.store(true);
+  remote_op_worker_ = std::make_unique<WorkerState>();
+  const bool started = remote_op_worker_->start([this]() {
+    const auto res = test_remote_connection();
+    remote_op_active_.store(false);
+    platform_.notify(res.ok ? ("ORBIT: Android host connected (" + res.selected_model + ")")
+                            : ("ORBIT: Remote host test failed — " + res.message));
+  });
+  if (!started) {
+    remote_op_active_.store(false);
+    remote_op_worker_.reset();
+    if (rejected_reason) *rejected_reason = "Failed to spawn remote connection test worker";
+    return false;
+  }
+  return true;
+}
+
+bool OrbitApp::start_remote_model_discovery_async(std::string* rejected_reason) {
+  if (!initialized_.load() || shutting_down_.load()) {
+    if (rejected_reason) *rejected_reason = "ORBIT core is not active";
+    return false;
+  }
+  bool expected = false;
+  if (!remote_op_active_.compare_exchange_strong(expected, true)) {
+    if (rejected_reason) *rejected_reason = "Remote operation already in progress";
+    return false;
+  }
+  join_remote_op_worker_if_needed();
+  remote_op_active_.store(true);
+  remote_op_worker_ = std::make_unique<WorkerState>();
+  const bool started = remote_op_worker_->start([this]() {
+    const auto res = discover_remote_models();
+    remote_op_active_.store(false);
+    if (res.status.state == orbit::EndpointState::Connected) {
+      platform_.notify("ORBIT: Discovered " + std::to_string(res.models.size()) +
+                       " remote model(s)");
+    } else {
+      platform_.notify("ORBIT: Model discovery failed — " +
+                       (!res.error.empty() ? res.error : res.status.message));
+    }
+  });
+  if (!started) {
+    remote_op_active_.store(false);
+    remote_op_worker_.reset();
+    if (rejected_reason) *rejected_reason = "Failed to spawn model discovery worker";
+    return false;
+  }
+  return true;
 }
 
 // ---- Phase 2.6D.4: Native Memory UI queries & mutations ----

@@ -38,21 +38,22 @@
 | `contentId` | `UP9000-PPSA94700_00-ORBITCOMPANION01` | **Immutable** — must stay identical across all updates |
 | `conceptId` | `94700` | **Immutable** |
 | `masterVersion` | `01.00` | Keep stable for base compatibility |
-| `contentVersion` | `01.002.004` (`param.json`) | **Resolved** — matches `ORBIT_VERSION "0.2.4"` |
+| `contentVersion` | `01.003.000` (`param.json`) | **Resolved** — matches `ORBIT_VERSION "0.3.0"` |
 
 ### `contentVersion` Rule (Now Standardized)
 - `source/ps5lm/PS5LM-main/scripts/release-app.sh` and `scripts/verify-orbit-artifact.sh` enforce:
   ```text
   NN.NNN.NNN = (major + 1).minor.patch
   ```
-  For `ORBIT_VERSION "0.2.4"` (`version.hpp:6`), the required `contentVersion` is **`01.002.004`**.
+  For `ORBIT_VERSION "0.3.0"` (`version.hpp:6`), the required `contentVersion` is **`01.003.000`**.
 - **Version history & release alignment:**
   - Initial test build: `00.021.000`
   - Phase 2.3 pre-sync alignment: `ORBIT_VERSION "0.2.1"` → `"01.002.001"`
   - Phase 2.4–2.5 release build: `ORBIT_VERSION "0.2.2"` → `"01.002.002"`
   - Phase 2.6 build: `ORBIT_VERSION "0.2.3"` → `"01.002.003"`
-  - Current Phase 2.7 build: `ORBIT_VERSION "0.2.4"` → **`"01.002.004"`** (strictly greater than prior builds; `scripts/test-version-consistency.sh` enforces dashboard, log, diagnostic, `param.json`, changelog, script, and doc consistency).
-- **Future increments:** `0.2.5` → `01.002.005`, `0.3.0` → `01.003.000`, `1.0.0` → `02.000.000`. Do **not** decrease `contentVersion`.
+  - Phase 2.7 build: `ORBIT_VERSION "0.2.4"` → `"01.002.004"`
+  - Current Stage 3 build: `ORBIT_VERSION "0.3.0"` → **`"01.003.000"`** (strictly greater than prior builds; `scripts/test-version-consistency.sh` enforces dashboard, log, diagnostic, `param.json`, changelog, script, and doc consistency).
+- **Future increments:** `0.3.1` → `01.003.001`, `0.4.0` → `01.004.000`, `1.0.0` → `02.000.000`. Do **not** decrease `contentVersion`.
 
 ---
 

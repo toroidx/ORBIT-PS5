@@ -28,6 +28,7 @@ struct Ps5StoragePaths {
   std::string status_file;
   std::string capture_dir;
   std::string ingest_token_file;
+  std::string remote_token_file;
 
   // Persistent offline game knowledge directory (<root>/knowledge).
   // Kept strictly separate from replaceable /app0 and from memory/game notes files.

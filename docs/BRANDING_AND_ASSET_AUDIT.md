@@ -1,6 +1,6 @@
 # ORBIT — Branding, Visual Asset & Residual Reference Audit
 
-**Scope:** Phase 2.3 release audit (current version: `ORBIT_VERSION "0.2.4"`, `param.json` `contentVersion: "01.002.004"`).  
+**Scope:** Phase 2.3 release audit (current version: `ORBIT_VERSION "0.3.0"`, `param.json` `contentVersion: "01.003.000"`).  
 **App Identity (Unchanged):** `PPSA94700` · `UP9000-PPSA94700_00-ORBITCOMPANION01` · `ORBIT` · Concept ID `94700`  
 **Constraint:** GPL-3.0-or-later notices, copyright headers, upstream attributions, Target A, the 75 PS5LM patches, and `/data/ORBIT` storage separation are preserved.
 
@@ -34,7 +34,7 @@ All identified user-facing `PS5LM` labels and stale `/data/PS5LM/` runtime paths
 - **`ps5/app/main.cpp`** — Uses `ORBIT_VERSION` in reports; prefers `ORBIT_SCREEN`, `ORBIT_WORKER_SCREEN`, `ORBIT_RPC_CACHE_GB`, `ORBIT_PARK_GB`, and `ORBIT_BUSY_FPS` via `getenv_orbit()` with legacy `PS5LM_*` fallbacks; uses `data_path(...)` for fleet cache/park/request files; updates fleet notification & log prefixes to `ORBIT`.
 - **`ps5/app/preview_main.cpp`** — PC preview mock paths, logs, and comments updated to `ORBIT` / `/data/ORBIT/`.
 - **`ps5/app/storage.hpp`, `settings.hpp`, `log.hpp`** — Updated stale header comments from `/data/PS5LM` / `ps5lm-app:` to `/data/ORBIT` / `orbit-app:` (`log.hpp` output was already `orbit-app:`).
-- **`scripts/release-app.sh` & `CHANGELOG.md`** — Reads `ORBIT_VERSION` (fallback `PS5LM_VERSION`), targets `PPSA94700`, packages `orbit-app-v<version>.zip`, includes `[0.2.4]` (and `[0.2.3]`/`[0.2.2]`/`[0.2.1]`) changelog entries, and enforces `contentVersion: "01.002.004"`.
+- **`scripts/release-app.sh` & `CHANGELOG.md`** — Reads `ORBIT_VERSION` (fallback `PS5LM_VERSION`), targets `PPSA94700`, packages `orbit-app-v<version>.zip`, includes `[0.3.0]` (and `[0.2.4]`/`[0.2.3]`/`[0.2.2]`/`[0.2.1]`) changelog entries, and enforces `contentVersion: "01.003.000"`.
 
 ---
 
@@ -45,7 +45,7 @@ Retained intentionally for license compliance, copyright integrity, and honest a
 - All `SPDX-License-Identifier: GPL-3.0-or-later` headers, `LICENSES.md`, `ORBIT_FORK.md`.
 - `source/ps5lm/PS5LM-main/payloads/ps5lm-ftpsrv-LICENSE.txt` and `ps5lm-ftpsrv-NOTICE.txt` (describes `patches/ftpsrv/` modifications).
 - `source/ps5lm/PS5LM-main/CHANGELOG.md` entries `[0.13.0]` and earlier (upstream PS5LM history by cobanov).
-- `source/ps5lm/PS5LM-main/ps5/app/main.cpp` startup log provenance: `ORBIT version 0.2.4 (foundation: PS5LM 0.13.0)` (printed dynamically via `ORBIT_VERSION`).
+- `source/ps5lm/PS5LM-main/ps5/app/main.cpp` startup log provenance: `ORBIT version 0.3.0 (foundation: PS5LM 0.13.0)` (printed dynamically via `ORBIT_VERSION`).
 - `source/ps5lm/PS5LM-main/docs/*`, `docs/ORBIT_FORK_ARCHITECTURE.md`, and upstream benchmark citations in `docs/PHASE_2_3_MODEL_RUNTIME_REPORT.md` and `docs/BUILD_STATUS.md`.
 
 ---

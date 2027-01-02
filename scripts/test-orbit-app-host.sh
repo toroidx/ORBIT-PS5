@@ -141,5 +141,7 @@ link_and_run voice_core_tests                    "$ORBIT_CORE/tests/voice_core_t
 link_and_run stt_tests                           "$ORBIT_CORE/tests/stt_tests.cpp"                           "$RM_OBJ" "$VC_OBJ" "$RESAMP_OBJ" "$WHISPER_OBJ"
 link_and_run tts_tests                           "$ORBIT_CORE/tests/tts_tests.cpp"                           "$RM_OBJ" "$VC_OBJ" "$RESAMP_OBJ" "$TTS_OBJ"
 link_and_run voice_ui_tests                      "$ORBIT_CORE/tests/voice_ui_tests.cpp"                      "${CORE_OBJS[@]}" "$ADAPTER_OBJ" "$APP_OBJ"
+link_and_run android_api_stage3_tests            "$ORBIT_CORE/tests/android_api_stage3_tests.cpp"            "${CORE_OBJS[@]}"
+link_and_run stage4_runtime_integration_tests      "$ORBIT_CORE/tests/stage4_runtime_integration_tests.cpp"      "${CORE_OBJS[@]}" "$ADAPTER_OBJ" "$APP_OBJ"
 
 bash "$REPO_ROOT/scripts/test-version-consistency.sh"

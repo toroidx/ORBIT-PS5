@@ -90,12 +90,81 @@ struct GameProfile {
   std::vector<GameGuide> guides;
 };
 
+enum class ProviderTargetMode {
+  LocalPs5,
+  RemoteLanHost,
+};
+
+inline const char* to_string(ProviderTargetMode mode) {
+  switch (mode) {
+    case ProviderTargetMode::LocalPs5:
+      return "local_ps5";
+    case ProviderTargetMode::RemoteLanHost:
+      return "remote_lan_host";
+  }
+  return "local_ps5";
+}
+
+inline bool parse_provider_target_mode(const std::string& s, ProviderTargetMode& out) {
+  if (s == "local_ps5" || s == "local") {
+    out = ProviderTargetMode::LocalPs5;
+    return true;
+  }
+  if (s == "remote_lan_host" || s == "remote") {
+    out = ProviderTargetMode::RemoteLanHost;
+    return true;
+  }
+  return false;
+}
+
+enum class TransportErrorKind {
+  None,
+  InvalidRequest,
+  Cancelled,
+  ConnectTimeout,
+  WriteTimeout,
+  HeaderTimeout,
+  ReadTimeout,
+  NetworkError,
+  ProtocolError,
+  Busy,
+};
+
+inline const char* to_string(TransportErrorKind kind) {
+  switch (kind) {
+    case TransportErrorKind::None:
+      return "none";
+    case TransportErrorKind::InvalidRequest:
+      return "invalid_request";
+    case TransportErrorKind::Cancelled:
+      return "cancelled";
+    case TransportErrorKind::ConnectTimeout:
+      return "connect_timeout";
+    case TransportErrorKind::WriteTimeout:
+      return "write_timeout";
+    case TransportErrorKind::HeaderTimeout:
+      return "header_timeout";
+    case TransportErrorKind::ReadTimeout:
+      return "read_timeout";
+    case TransportErrorKind::NetworkError:
+      return "network_error";
+    case TransportErrorKind::ProtocolError:
+      return "protocol_error";
+    case TransportErrorKind::Busy:
+      return "busy";
+  }
+  return "none";
+}
+
 enum class EndpointState {
   Disconnected,
   Connecting,
   Connected,
   ModelUnavailable,
   AuthFailed,
+  Busy,
+  ServerError,
+  ClientError,
 };
 
 inline const char* to_string(EndpointState state) {
@@ -110,6 +179,12 @@ inline const char* to_string(EndpointState state) {
       return "model_unavailable";
     case EndpointState::AuthFailed:
       return "auth_failed";
+    case EndpointState::Busy:
+      return "busy";
+    case EndpointState::ServerError:
+      return "server_error";
+    case EndpointState::ClientError:
+      return "client_error";
   }
   return "disconnected";
 }
@@ -135,9 +210,24 @@ struct ProviderConfig {
   bool stream = true;
   int connect_timeout_ms = 4000;
   int read_timeout_ms = 30000;
+  // Separate Stage 2/3 timeouts (0 = derive safe defaults per target_mode).
+  int write_timeout_ms = 0;
+  int header_timeout_ms = 0;
+  int stream_idle_timeout_ms = 0;
   int max_retries = 2;
   int retry_backoff_ms = 400;
   bool auto_fallback_offline = true;
+  // Stage 3 Android-host API compatibility options (defaults preserve LocalPs5 behavior).
+  ProviderTargetMode target_mode = ProviderTargetMode::LocalPs5;
+  bool has_top_p = false;
+  double top_p = 0.95;
+  bool has_repeat_penalty = false;
+  double repeat_penalty = 1.0;
+  std::vector<std::string> stop_sequences;
+  // Explicitly emit "enable_thinking": false on RemoteLanHost requests.
+  bool send_enable_thinking_false = true;
+  // Remote cancellation remains unverified/disabled until Android exposes prefill request IDs.
+  bool remote_cancel_verified = false;
 };
 
 }  // namespace orbit

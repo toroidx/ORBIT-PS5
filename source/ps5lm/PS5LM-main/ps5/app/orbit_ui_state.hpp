@@ -91,8 +91,26 @@ struct RuntimeStatusView {
   bool is_ready = false;
 };
 
-// Derives an honest UI status strictly from real llama-server and OrbitApp state.
-// Never reports "Ready" when uninitialized, stopped, failed, or without a model.
+inline const char* provider_mode_display_label(orbit::ProviderTargetMode mode) {
+  return mode == orbit::ProviderTargetMode::RemoteLanHost ? "Android Remote Host" : "Local PS5";
+}
+
+inline const char* remote_endpoint_state_label(orbit::EndpointState state) {
+  switch (state) {
+    case orbit::EndpointState::Disconnected:     return "Disconnected";
+    case orbit::EndpointState::Connecting:       return "Connecting";
+    case orbit::EndpointState::Connected:        return "Connected";
+    case orbit::EndpointState::ModelUnavailable: return "Model unavailable";
+    case orbit::EndpointState::AuthFailed:       return "Authentication failed";
+    case orbit::EndpointState::Busy:             return "Server busy";
+    case orbit::EndpointState::ServerError:      return "Server error";
+    case orbit::EndpointState::ClientError:      return "Client error";
+  }
+  return "Disconnected";
+}
+
+// Derives an honest UI status strictly from real llama-server / Android remote host and OrbitApp state.
+// Never reports "Ready" or "Connected" when uninitialized, stopped, failed, or without a model.
 inline RuntimeStatusView derive_runtime_status(bool server_loading,
                                                bool server_failed,
                                                bool server_serving,
@@ -106,6 +124,63 @@ inline RuntimeStatusView derive_runtime_status(bool server_loading,
     v.title = "Initializing";
     v.detail = snap.status_banner.empty() ? "Starting ORBIT core" : snap.status_banner;
     v.is_loading = true;
+    return v;
+  }
+  if (snap.active_provider_mode == orbit::ProviderTargetMode::RemoteLanHost) {
+    const std::string ep = !snap.remote_endpoint_label.empty()
+                               ? snap.remote_endpoint_label
+                               : "not configured";
+    if (snap.busy) {
+      v.severity = RuntimeSeverity::active;
+      v.title = core_state_label(snap.core_state, true);
+      v.detail = "Streaming from Android host (" + ep + ")";
+      return v;
+    }
+    if (snap.remote_op_in_flight || snap.remote_endpoint_state == orbit::EndpointState::Connecting) {
+      v.severity = RuntimeSeverity::loading;
+      v.title = "Connecting";
+      v.detail = "Testing Android host (" + ep + ")";
+      v.is_loading = true;
+      return v;
+    }
+    if (!snap.remote_enabled) {
+      v.severity = RuntimeSeverity::offline;
+      v.title = "Disconnected";
+      v.detail = "Remote host disabled in Settings -> Connectivity";
+      v.is_offline = true;
+      return v;
+    }
+    if (snap.remote_endpoint_state == orbit::EndpointState::Connected) {
+      v.severity = RuntimeSeverity::ok;
+      v.title = "Connected";
+      v.detail = "Android remote host ready at " + ep;
+      v.is_ready = true;
+      return v;
+    }
+    if (snap.remote_endpoint_state == orbit::EndpointState::AuthFailed ||
+        snap.remote_endpoint_state == orbit::EndpointState::ModelUnavailable ||
+        snap.remote_endpoint_state == orbit::EndpointState::Busy ||
+        snap.remote_endpoint_state == orbit::EndpointState::ServerError ||
+        snap.remote_endpoint_state == orbit::EndpointState::ClientError) {
+      v.severity = RuntimeSeverity::error;
+      v.title = remote_endpoint_state_label(snap.remote_endpoint_state);
+      v.detail = !snap.remote_last_error.empty() ? snap.remote_last_error : snap.remote_status_message;
+      v.is_error = true;
+      return v;
+    }
+    if (!snap.last_error.empty()) {
+      v.severity = RuntimeSeverity::error;
+      v.title = "Remote Error";
+      v.detail = snap.last_error;
+      v.is_error = true;
+      return v;
+    }
+    v.severity = RuntimeSeverity::offline;
+    v.title = "Disconnected";
+    v.detail = !snap.remote_status_message.empty()
+                   ? snap.remote_status_message
+                   : "Test connection in Settings -> Connectivity";
+    v.is_offline = true;
     return v;
   }
   if (server_failed) {

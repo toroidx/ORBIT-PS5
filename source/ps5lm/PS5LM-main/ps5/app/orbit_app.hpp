@@ -429,6 +429,34 @@ struct OrbitUiSnapshot {
   bool memory_op_in_progress = false;
   // Phase 2.7F Push-to-Talk, STT review, and opt-in TTS status (zero raw PCM).
   orbit::voice::VoiceUiSnapshot voice;
+  // Stage 4 Android remote inference host state & safe diagnostics (NEVER includes raw API key).
+  orbit::ProviderTargetMode active_provider_mode = orbit::ProviderTargetMode::LocalPs5;
+  bool remote_enabled = false;
+  std::string remote_host;
+  std::uint16_t remote_port = 8080;
+  std::string remote_path_prefix = "/v1";
+  std::string remote_endpoint_label;
+  std::string remote_model;
+  std::string remote_discovered_model;
+  std::vector<std::string> remote_discovered_models;
+  bool remote_api_key_configured = false;
+  std::string remote_api_key_source = "none";  // none | token-file | env | memory
+  orbit::EndpointState remote_endpoint_state = orbit::EndpointState::Disconnected;
+  std::string remote_status_message = "Disconnected";
+  bool remote_op_in_flight = false;
+  bool remote_request_in_flight = false;
+  bool remote_last_test_ok = false;
+  std::int64_t remote_last_test_ms = -1;
+  std::string remote_last_error_category = "none";
+  std::string remote_last_error;
+  std::int64_t remote_last_latency_ms = -1;
+  int remote_last_http_status = 0;
+  std::uint64_t remote_last_prompt_tokens = 0;
+  std::uint64_t remote_last_completion_tokens = 0;
+  std::uint64_t remote_last_total_tokens = 0;
+  bool remote_last_usage_reported = false;
+  std::string remote_last_finish_reason;
+  bool remote_cancel_verified = false;
 };
 
 // Single application shell owning ORBIT state, config, memory, game notes,
@@ -705,12 +733,31 @@ class OrbitApp {
   void stop_voice_output();
   orbit::voice::VoiceUiSnapshot voice_snapshot() const;
 
+  // Stage 4 Remote Android Host runtime integration (reuses Stage 3 OpenAiHttpProvider).
+  orbit::ProviderTargetMode provider_mode() const;
+  bool set_provider_mode(orbit::ProviderTargetMode mode, std::string& error_out);
+  orbit::RemoteHostConfig remote_host_config() const;
+  bool update_remote_host_config(const orbit::RemoteHostConfig& cfg, std::string& error_out);
+  bool set_remote_api_key(const std::string& api_key,
+                          bool persist_token_file,
+                          std::string& error_out);
+  bool clear_remote_api_key(std::string& error_out);
+  bool has_remote_api_key() const;
+  std::string remote_api_key_source() const;
+  bool set_remote_model(const std::string& model_id, std::string& error_out);
+  orbit::ConnectionTestResult test_remote_connection();
+  orbit::ModelDiscoveryResult discover_remote_models();
+  bool start_remote_connection_test_async(std::string* rejected_reason = nullptr);
+  bool start_remote_model_discovery_async(std::string* rejected_reason = nullptr);
+
   Ps5PlatformBridge& platform() { return platform_; }
   const Ps5PlatformBridge& platform() const { return platform_; }
 
  private:
   void join_worker_if_needed();
   void join_import_worker_if_needed();
+  void join_remote_op_worker_if_needed();
+  bool sync_remote_endpoint_locked(std::string* error_out = nullptr);
   void set_status_banner_locked(const std::string& banner);
   void refresh_snapshot_locked();
   void refresh_knowledge_status_locked();
@@ -733,11 +780,13 @@ class OrbitApp {
   std::atomic<bool> server_serving_{false};
   std::atomic<bool> worker_active_{false};
   std::atomic<bool> import_worker_active_{false};
+  std::atomic<bool> remote_op_active_{false};
 
   // Opaque worker handles so we can request a larger stack on __PROSPERO__.
   struct WorkerState;
   std::unique_ptr<WorkerState> worker_;
   std::unique_ptr<WorkerState> import_worker_;
+  std::unique_ptr<WorkerState> remote_op_worker_;
 
   Ps5PlatformBridge platform_;
   orbit::RuntimeConfig config_;
@@ -799,7 +848,26 @@ class OrbitApp {
   std::unique_ptr<orbit::KnowledgeContextBuilder> knowledge_ctx_builder_;
   std::unique_ptr<orbit::PosixHttpTransport> transport_;
   std::unique_ptr<orbit::OpenAiHttpProvider> llm_provider_;
+  std::unique_ptr<orbit::OpenAiHttpProvider> remote_provider_;
   std::unique_ptr<orbit::OfflineFallbackProvider> offline_provider_;
+  // Stage 4 remote runtime state (remote_api_key_ is strictly in memory / 0600 token file).
+  std::string remote_api_key_;
+  std::string remote_api_key_source_ = "none";
+  std::string remote_discovered_model_;
+  std::vector<std::string> remote_discovered_models_;
+  orbit::EndpointStatus remote_endpoint_status_;
+  std::string remote_status_message_ = "Disconnected";
+  bool remote_last_test_ok_ = false;
+  std::int64_t remote_last_test_ms_ = -1;
+  std::string remote_last_error_category_ = "none";
+  std::string remote_last_error_;
+  std::int64_t remote_last_latency_ms_ = -1;
+  int remote_last_http_status_ = 0;
+  std::uint64_t remote_last_prompt_tokens_ = 0;
+  std::uint64_t remote_last_completion_tokens_ = 0;
+  std::uint64_t remote_last_total_tokens_ = 0;
+  bool remote_last_usage_reported_ = false;
+  std::string remote_last_finish_reason_;
   orbit::ResourceManager resources_{orbit::UnloadStrategy::RestartProcessLoadExec};
   orbit::InferenceScheduler scheduler_{resources_};
   orbit::VisualContextBuffer visual_buffer_{&resources_};

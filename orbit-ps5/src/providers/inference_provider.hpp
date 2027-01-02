@@ -64,9 +64,16 @@ struct InferenceResponse {
   std::string provider_id;
   std::string model_id;
   std::string error;
+  std::string error_code;
+  std::string error_type;
+  std::string finish_reason;
+  TransportErrorKind transport_error = TransportErrorKind::None;
   std::uint64_t prompt_tokens = 0;
   std::uint64_t completion_tokens = 0;
+  std::uint64_t total_tokens = 0;
   bool usage_reported = false;
+  bool stream_completed = false;
+  bool partial = false;
   EndpointStatus status;
 };
 

@@ -131,9 +131,12 @@ class Dashboard {
                     orbit_voice_ptt_start, orbit_voice_ptt_release, orbit_voice_cancel,
                     orbit_voice_reset, orbit_voice_edit, orbit_voice_submit,
                     orbit_voice_discard, orbit_voice_tts_toggle, orbit_voice_tts_stop,
+                    orbit_provider_mode, orbit_remote_toggle, orbit_remote_host, orbit_remote_port,
+                    orbit_remote_api_key_set, orbit_remote_api_key_clear, orbit_remote_model,
+                    orbit_remote_test_conn, orbit_remote_discover_models,
                     debug_report, storage_app, restart, exit_app } kind = none;
-        std::string path;   // a model, query, prompt text, memory text/ID, game ID, filename, tone preset, or download dir
-        int repo = -1, file = -1;  // market file, download/suggestion index, interval ms, scope/tab/offset, or flag
+        std::string path;   // a model, query, prompt text, memory text/ID, game ID, filename, tone preset, host, port, or token
+        int repo = -1, file = -1;  // market file, download/suggestion index, interval ms, scope/tab/offset, mode, or flag
         std::string extra;  // secondary payload (e.g., expected game_id / conversation_id / edit target id)
     };
     Request take_request() {
@@ -143,7 +146,8 @@ class Dashboard {
     }
 
   private:
-    enum class PromptTarget { none, chat, memory, memory_edit, memory_search, voice_review };
+    enum class PromptTarget { none, chat, memory, memory_edit, memory_search, voice_review,
+                              remote_host, remote_port, remote_api_key };
 
     void go_to(int page, hui::ui::Feedback * feedback);
     bool has_nested_context() const;

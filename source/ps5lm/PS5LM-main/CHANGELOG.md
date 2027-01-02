@@ -7,6 +7,24 @@ Entries below `[0.13.0]` document upstream PS5LM history by cobanov.
 
 ## [Unreleased]
 
+## [0.3.0] - 2027-01-02
+
+### Changed
+- Restored `ORBIT_VERSION` to `0.3.0` and PS5 `param.json` `contentVersion` to `01.003.000` (`(major+1).minor.patch` convention; Title ID `PPSA94700`, Content ID `UP9000-PPSA94700_00-ORBITCOMPANION01`, and `PS5LM_VERSION` alias unchanged).
+- Updated active identity, release, deployment, branding, runtime report, roadmap, and build status documentation for `0.3.0` / `01.003.000` (historical Phase 2.7 reports and `[0.2.4]` changelog entry untouched).
+
+### Added
+- **Stage 3 Android Host API Integration (`ORBIT-Android-Host v0.3.0-m3` contract)** in existing `orbit-ps5` provider/transport layers (no parallel provider stack, no Stage 4 `OrbitApp`/UI/config-persistence changes):
+  - Consolidated Stage 2 transport/provider seams: separated connect/write/header/stream-idle timeouts, typed `TransportErrorKind`, atomic single-flight guard (`InFlightGuard`), strict `[DONE]` requirement on `RemoteLanHost` (preserving EOF-without-`[DONE]` compatibility on `LocalPs5`), and `OpenAiHttpProvider::redact_secret()`.
+  - `RemoteLanHost` request compatibility (`stream=true`, `enable_thinking=false`, `max_tokens` clamped `1–4096`, optional `model`/`top_p`/`repeat_penalty`/`stop` array, no `max_completion_tokens`), SSE framing/usage/`finish_reason`/mid-stream error handling, streaming `<think>...</think>` suppression (fragmented & unterminated), HTTP `400`/`401`/`403`/`404`/`429`/`500`/`503` mapping with no remote `4xx`/`5xx` auto-retry, authenticated `discover_models()`, and `remote_cancel_verified=false` (never calls `/v1/completions/cancel`).
+  - Added `orbit-ps5/tests/android_api_stage3_tests.cpp` wired into `orbit-ps5/Makefile` and `scripts/test-orbit-app-host.sh`.
+- **Stage 4 Runtime Integration (`OrbitApp` + `Settings → Connectivity` + `0600` token storage)** wiring the Stage 3 `RemoteLanHost` provider into the native PS5 application shell:
+  - Added persisted `active_provider` and `remote_host` configuration in `orbit_config.json` (never stores `api_key`), strict IPv4/hostname and path-prefix validation, and dedicated `0600` token file helpers (`<data_root>/orbit_remote_token`) with `lstat`/symlink rejection, `O_NOFOLLOW`, atomic `.tmp`+rename, and env-var fallback.
+  - Extended `OpenAiHttpProvider` with `check_health()` (`GET /health`), `test_connection()` (`/health` then authenticated `/v1/models`), thread-safe config/diagnostic snapshots, `update_config_if_idle()`, and redacted `ProviderDiagnostics`.
+  - Integrated `remote_provider_` into `OrbitApp` with clean `LocalPs5` / `RemoteLanHost` routing, zero silent fallback on remote failure, honest `RemoteLanHost` states in `orbit_ui_state.hpp`, redacted status report entries, and `remote_cancel_verified=false`.
+  - Expanded `Dashboard` **Settings → Connectivity** (12 scrollable rows with pointer alignment and DualSense pickers/prompts; never displays raw API keys) and wired all 9 new request handlers in `main.cpp`.
+  - Added `orbit-ps5/tests/stage4_runtime_integration_tests.cpp` (149 checks against an in-process loopback HTTP server) to `scripts/test-orbit-app-host.sh` (25/25 host suites) and documented architecture, security caveats, and Android Ktor 3.0.3 CIO idle timeout limitations in `docs/STAGE_4_RUNTIME_INTEGRATION_REPORT.md`.
+
 ## [0.2.4] - 2026-12-31
 
 ### Changed

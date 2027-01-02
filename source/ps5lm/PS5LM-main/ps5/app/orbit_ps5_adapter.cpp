@@ -24,6 +24,7 @@ Ps5StoragePaths Ps5StoragePaths::from_root(const std::string& data_root) {
   p.status_file = join_path(data_root, "orbit_runtime_status.txt");
   p.capture_dir = join_path(data_root, "captures");
   p.ingest_token_file = join_path(data_root, "orbit_ingest_token");
+  p.remote_token_file = join_path(data_root, "orbit_remote_token");
   return p;
 }
 
